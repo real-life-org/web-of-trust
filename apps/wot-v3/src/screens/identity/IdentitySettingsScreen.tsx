@@ -2,7 +2,7 @@
 // name as your contacts see them), then the security rows (protection = password and biometrics, lock
 // now) with the seed hint, then "Delete identity" in a card of its own, red; in a build with the
 // interop probe, a developer row. Every row has its icon.
-import { useIdentity, useInteropProbe, useNav, useProfile } from '../../hooks'
+import { useIdentity, useInteropProbe, useLogins, useNav, useProfile } from '../../hooks'
 import { useI18n } from '../../i18n'
 import { ActionList, KeyIcon, ListHeader, LockIcon, PencilIcon, PersonAvatar, ShieldIcon, TrashIcon } from '../../ui/components'
 
@@ -21,6 +21,7 @@ export function IdentitySettingsScreen({ onChangeProtection, onDelete, onLock }:
   const mode = identity.status === 'unlocked' ? identity.protection : null
   const { probe } = useInteropProbe()
   const { send } = useNav()
+  const logins = useLogins()
   const me = profile.status === 'ready' ? profile.value : null
   const name = me?.name ?? t.contacts.unnamed
   return (
@@ -60,6 +61,23 @@ export function IdentitySettingsScreen({ onChangeProtection, onDelete, onLock }:
           />
           <p className="m-0 px-1 text-[13px] text-pretty text-muted-foreground">{t.profileTab.seedHint}</p>
         </section>
+        {/* the login at services (experimental): what the device holds, not where the person is logged in */}
+        {logins.length > 0 ? (
+          <section aria-labelledby="profile-logins" className="flex flex-col gap-2">
+            <SectionLabel id="profile-logins">{t.profileTab.logins}</SectionLabel>
+            <ul className="m-0 flex list-none flex-col overflow-hidden rounded-xl border border-border bg-card p-1.5">
+              {logins.map((s) => (
+                <li key={s.host} className="flex min-h-11 items-center gap-3.5 px-3 py-2.5 text-[15px]">
+                  <span className="flex-none [&_svg]:size-[18px] [&_svg]:stroke-[1.75]">
+                    <KeyIcon />
+                  </span>
+                  <span className="min-w-0 flex-1 truncate">{s.host}</span>
+                  {s.deactivated ? <span className="flex-none text-sm text-muted-foreground">{t.profileTab.loginDeactivated}</span> : null}
+                </li>
+              ))}
+            </ul>
+          </section>
+        ) : null}
         <section aria-labelledby="profile-identity" className="flex flex-col gap-2">
           <SectionLabel id="profile-identity">{t.profileTab.identity}</SectionLabel>
           <ActionList rows={[{ icon: <TrashIcon />, label: t.profileTab.delete, tone: 'destructive', onClick: onDelete }]} />

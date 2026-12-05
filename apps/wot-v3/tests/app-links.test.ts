@@ -76,7 +76,7 @@ describe('verified App Links (#489)', () => {
   })
 })
 
-describe('login requests of web apps (experimental)', () => {
+describe('login links of services (experimental)', () => {
   it('the verified intent filter takes https://web-of-trust.de/a and /a/, and the landing has a page for them', () => {
     const filter = manifest.slice(manifest.indexOf('android:autoVerify="true"'), manifest.indexOf('</intent-filter>', manifest.indexOf('android:autoVerify="true"')))
     expect(filter).toContain('android:path="/a"')
@@ -84,8 +84,8 @@ describe('login requests of web apps (experimental)', () => {
     expect(existsSync(here('../landing/public/a/index.html'))).toBe(true)
   })
   it('a login link is a deep link of the app; a path that only starts with /a is not', () => {
-    expect(isCardLink('https://web-of-trust.de/a#openid%3A%2F%2F%3Fx')).toBe(true)
-    expect(isCardLink('https://web-of-trust.de/a/#openid%3A%2F%2F%3Fx')).toBe(true)
+    expect(isCardLink('https://web-of-trust.de/a#client_id=x&request_uri=y')).toBe(true)
+    expect(isCardLink('https://web-of-trust.de/a/#client_id=x&request_uri=y')).toBe(true)
     expect(isCardLink('https://web-of-trust.de/a')).toBe(false)
     expect(isCardLink('https://web-of-trust.de/about#x')).toBe(false)
   })

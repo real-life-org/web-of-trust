@@ -25,10 +25,12 @@ vi.mock('@real-life/trust-protocol', async (importOriginal) => {
     createHolder: async (o: { store: Store }, ...rest: unknown[]) => {
       if (fault.downgrade) {
         // the device's own state as lib 0.14.0 (the 3.1 builds) wrote it: codec 5, which differs from
-        // codec 6 only in its version and the shared-connect slice (lib 0.16.0)
+        // the codec of today (7) in its version, the shared-connect slice (codec 6, lib 0.16.0) and the
+        // logins slice (codec 7, lib 0.28.0)
         const snap = await o.store.read()
         const own = { ...(snap.state as Record<string, unknown>) }
         delete own.sharedConnect
+        delete own.logins
         fault.seenCodec = (snap.state as Record<string, unknown>).codec
         if (!(await o.store.commit(snap.version, { ...own, codec: 5 })).ok) throw new Error('fixture commit')
       } else if (fault.state !== undefined) {
@@ -70,7 +72,7 @@ it.each(CASES)('%s: the opening answers state-unreadable with its cause, and an 
   }
 })
 
-it('a codec-5 state (lib 0.14.0, the 3.1 builds) opens under lib 0.16.0: migration 5 → 6', async () => {
+it('a codec-5 state (lib 0.14.0, the 3.1 builds) opens under the library of today: migrations 5 → 6 → 7', async () => {
   const clock = virtualClock(Date.parse('2026-10-26T10:00:00Z'), 'UTC')
   const A = await loopbackDevice({ carrier: memoryCarrier(), clock, id: 'A', name: 'A', words: LOOPBACK_PHRASES[0], seed: 26091 })
   try {
@@ -78,8 +80,8 @@ it('a codec-5 state (lib 0.14.0, the 3.1 builds) opens under lib 0.16.0: migrati
     expect((await A.port.runtime.unlock.passphrase(secret('harness passphrase'))).ok).toBe(true)
     fault.downgrade = true
     expect((await A.port.runtime.unlock.open()).ok).toBe(true)
-    // lib 0.16.0 itself writes codec 6; the state it found was set back to 5 and opened
-    expect(fault.seenCodec).toBe(6)
+    // the library itself writes codec 7; the state it found was set back to 5 and opened
+    expect(fault.seenCodec).toBe(7)
     expect(A.port.runtime.state.get()).toMatchObject({ status: 'unlocked' })
     // and the opening works on: a card can be shown
     expect((await A.port.trust.showCard().done).ok).toBe(true)

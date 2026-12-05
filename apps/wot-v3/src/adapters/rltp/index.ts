@@ -294,7 +294,12 @@ export function createRltpPort(deps: RltpDeps): RltpPort {
         }),
       ),
     introduce: unsupported,
-    answerLogin: async (raw, opts) => (session ? session.answerLogin(raw, opts) : (LOCKED as Result<never>)),
+    // the login at services (experimental): without a session the app is locked, and nothing is decided
+    openLogin: async (raw) => (session ? session.login.open(raw) : { kind: 'refused', reason: 'closed' }),
+    confirmLogin: async (id, give) => (session ? session.login.confirm(id, give) : { kind: 'undecided', code: 'closed' }),
+    cancelLogin: async (id) => (session ? session.login.cancel(id) : { kind: 'undecided', code: 'closed' }),
+    releaseLogin: (id) => session?.login.release(id),
+    logins: async () => (session ? session.logins() : (LOCKED as Result<never>)),
   }
 
   return {

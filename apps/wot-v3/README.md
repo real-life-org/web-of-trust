@@ -216,12 +216,15 @@ found and removed), `ScreenProtection`
 settings page, the per-app language on Android 13+). Card links `https://web-of-trust.de/c` open the
 app; they are verified App Links only once the landing serves `assetlinks.json`.
 
-Login into web apps (experimental): `https://web-of-trust.de/a#<openid:// request>` (an App Link, a
-Universal Link, the landing's `/a` page without the app) and the bare `openid://` request read by the
-verify page's scanner open a page that names the web app by its address, says that the identifier the
-web app sees does not stay valid, and answers a SIOPv2-shaped request (`src/lib/login-request.ts`,
-`src/flows/login.ts`, `src/adapters/rltp/login.ts`). The identity per origin comes from the library's
-`KeyProvider.loginIdentity` (0.21, deviation D6, trust-protocol#211); it is replaced at identity stage 3.
+Login at services (experimental): `https://web-of-trust.de/a#client_id=…&request_uri=…` (an App Link, a
+Universal Link, the landing's `/a` page without the app), also read by the verify page's scanner and its
+manual entry, opens a page that lets the library open the link (`holder.login.open`: the service's
+did:webvh log and its signed request are fetched and verified), names the service by the verified host,
+says that the identifier toward the service does not come back from the recovery words alone, and decides
+the request: log in, decline, or leave it open (`src/lib/login-link.ts`, `src/flows/login.ts`,
+`src/adapters/rltp/login.ts`, `src/port/login.ts`). The identifier per service is a did:vh log the library
+writes and keeps; the app builds no token and sends nothing by itself. The profile tab lists the services
+the device holds an identifier for.
 A same-device request returns to the browser through the platform's `BrowserPort`. Prototype and its
 reviews: port-experimente `src/lab/anmeldung/`. In the harness, `window.__wotDevice.openLink(url)` opens
 the app with a link.

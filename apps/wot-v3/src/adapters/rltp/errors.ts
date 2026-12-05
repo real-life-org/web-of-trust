@@ -1,5 +1,5 @@
 // Core refusals → port errors (architecture §2.6). One table over the complete ActError union of
-// the pinned library (0.18.0): a new code in a library update is a type error here, not a silent fallback.
+// the pinned library (0.40.0): a new code in a library update is a type error here, not a silent fallback.
 // Library code and rule reference go only into the diagnostic store; the port error carries the
 // DiagnosticId (wiring follows with the runtime).
 
@@ -77,6 +77,17 @@ export const ACT_ERRORS = {
   'keys-missing': BUG,
   // trust toward a shared-connect contact the two sides did not meet (A3)
   'not-met': r('not-met'),
+  // the engine's own prefix for gated acts (lib 0.33.0): the app mints no act id under it
+  'actid-reserved': BUG,
+  // the login at services (lib 0.33.0 and later): its acts run through holder.login, whose answers the
+  // adapter maps by itself (login.ts); none of these reaches a command of the app
+  'actid-foreign': GENERIC,
+  'outside-window': GENERIC,
+  'profile-changed': GENERIC,
+  'service-newer': GENERIC,
+  'service-moved': GENERIC,
+  'service-deactivated': GENERIC,
+  'service-unknown': GENERIC,
 } as const satisfies Record<ActError, Mapped>
 
 /** Refusals that say "not now", not "no": the library could not write its own log, or this device's

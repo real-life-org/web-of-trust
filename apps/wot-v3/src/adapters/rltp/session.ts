@@ -6,7 +6,7 @@
 import { cardOk, CHALLENGE_MAX_AGE, createHolder, CryptoUnavailableError, InfraError, sharedConnect as sc } from '@real-life/trust-protocol'
 import type { ActResult, ContactView, DeliveryItemView, DeliveryReport, GroupView, PendingJoinView, Holder, HolderEvent, ProfileView, PromptView, ReceiveResult, RetryPolicy, SharedConnectView } from '@real-life/trust-protocol'
 import { concludable } from '@real-life/trust-protocol/adapters/vti-mediator'
-import type { ActId, AppError, AppEvent, BackRead, CardPreview, ConnectionId, ContactId, DecisionResolution, EncounterOutcome, IntentHandle, LoginOutcome, MessageId, Result } from '../../port'
+import type { ActId, AppError, AppEvent, BackRead, CardPreview, ConnectionId, ContactId, DecisionResolution, EncounterOutcome, IntentHandle, LoginAnswer, LoginServiceView, MessageId, Result } from '../../port'
 import { revision, writableStore, type ReadStore } from '../../port'
 import type { DiagnosticEntry } from '../../port/diagnostics'
 import type { ClockPort, EntropyPort } from '../../platform/ports'
@@ -23,7 +23,8 @@ import { project, relayCache, type ReadModels } from './projection'
 import { createSealer } from './sealed'
 import { createSharedConnectCarriage, type SharedConnectCarriage } from './shared-connect-carriage'
 import { keysFromRootIkm } from './keys'
-import { answerLogin, type LoginKeys } from './login'
+import { loginDesk, loginTransport, servicesOf, type LoginDesk } from './login'
+import { LOGIN_APP_LINK } from '../../lib/login-link'
 import { idbHolderStore, type HolderStore } from './store-idb'
 import { entryDedupe, entryIds, entryInput, entryKey, type Entries } from './entries'
 import { challengeEnd, challengeOpen, depositKey, DRAIN_LIMIT_MS, type AnyLease, type Carriage, type CarrierOpening, type DisplayedCard } from './transport'
@@ -89,8 +90,10 @@ export interface Session {
   /** the inviter's camera read a back-code (shared-connect without a carrier, lib 0.22.0): the proposal of
    *  the own shown code it answers, as if a carrier had brought it; the confirmation opens */
   readBackCode(raw: string): Promise<Result<BackRead>>
-  /** EXPERIMENTAL: answer a login request of a web app (login.ts) with the identity toward it */
-  answerLogin(raw: string, opts: { name?: string | null; picture?: string | null }): Promise<Result<LoginOutcome>>
+  /** EXPERIMENTAL: the login at services over the library's holder.login (login.ts) */
+  readonly login: LoginDesk
+  /** the services this device holds an identifier for */
+  logins(): Promise<Result<readonly LoginServiceView[]>>
   /** read boundary of a conversation: the item `upTo` and everything before it count as read */
   markRead(key: string, upTo: string): void
   /** entries in the library's inbox not yet taken over (tests) */
@@ -207,7 +210,17 @@ export async function openSession(deps: SessionDeps): Promise<Session> {
 async function build(deps: SessionDeps, r: { store: HolderStore; app: AppDb; seal: { sealed: boolean }; unclosed: null | (() => Promise<void>) }, undo: (() => void | Promise<void>)[]): Promise<Session> {
   const { ns, clock, entropy } = deps
   const { store, app, seal } = r
-  const holder: Holder = await createHolder({ store, keys: keysFromRootIkm(deps.rootIkm), ...(deps.retry ? { retry: deps.retry } : {}) })
+  // effectiveNow (§3.4 N11): never behind a time this device already used, across restarts; the high
+  // mark is kept in app-db and raised with every journal write and every sync
+  // a failed read aborts the opening: never a smaller substitute for an unknown high mark (R2 R1-9)
+  let highWhen = (await app.get<{ high: number }>('kv', KV.clock))?.high ?? 0
+  const now = () => clock.now()
+  const when = () => (highWhen = Math.max(highWhen, now()))
+  // the login at services reads the same clock as every act (`when`): one time base, as the library asks
+  const holder: Holder = await createHolder(
+    { store, keys: keysFromRootIkm(deps.rootIkm), ...(deps.retry ? { retry: deps.retry } : {}) },
+    { login: { transport: loginTransport(), now: when, appLink: LOGIN_APP_LINK } },
+  )
   const gate: Gate<Holder> = createGate(holder, deps.generation)
   let holderClosed: Promise<void> | null = null
   /** the holder's own close, kept across attempts: a close that outlived the limit is awaited again,
@@ -313,12 +326,6 @@ async function build(deps: SessionDeps, r: { store: HolderStore; app: AppDb; sea
   /** events announced but not yet taken over, and the ids already taken (dedupe of act results) */
   let pending: HolderEvent[] = []
   const seen = new Set<string>()
-  // effectiveNow (§3.4 N11): never behind a time this device already used, across restarts; the high
-  // mark is kept in app-db and raised with every journal write and every sync
-  // a failed read aborts the opening: never a smaller substitute for an unknown high mark (R2 R1-9)
-  let highWhen = (await app.get<{ high: number }>('kv', KV.clock))?.high ?? 0
-  const now = () => clock.now()
-  const when = () => (highWhen = Math.max(highWhen, now()))
   /** the same time for a check that only reads (a preview, a deadline, a limit): never behind a time this
    *  device already used, and it raises the high mark not (only what is written moves it, `when`) */
   const timeNow = () => Math.max(highWhen, now())
@@ -1867,6 +1874,21 @@ async function build(deps: SessionDeps, r: { store: HolderStore; app: AppDb; sea
       await deps.transport.stop()
     })())
 
+  // The login at services (login.ts): the acts are the library's own, which keeps a decision in its
+  // journal; the table of opened requests lives as long as this opening.
+  const desk = loginDesk({
+    run: (fn) => gate.run((h) => (h.login ? fn(h.login) : Promise.reject(new Error('the holder has no login')))),
+    id: () => entropy.uuid(),
+  })
+  /** a decision may have written at the clock's time: the high mark is kept, as with every act. A failed
+   *  write of the mark changes nothing about the answer */
+  const marked = async (answer: Promise<LoginAnswer>): Promise<LoginAnswer> => {
+    const a = await answer
+    if (a.kind !== 'undecided') await app.write([clockWrite()]).catch(() => undefined)
+    return a
+  }
+  const login: LoginDesk = { ...desk, confirm: (id, give) => marked(desk.confirm(id, give)), cancel: (id) => marked(desk.cancel(id)) }
+
   const session: Session = {
     ns,
     generation: deps.generation,
@@ -1878,7 +1900,14 @@ async function build(deps: SessionDeps, r: { store: HolderStore; app: AppDb; sea
     previewCard,
     entryOf: (contactId: string) => entries(contactId),
     readBackCode,
-    answerLogin: (raw, opts) => answerLogin(keys as LoginKeys, raw, { ...opts, now: when() }),
+    login,
+    async logins() {
+      try {
+        return { ok: true, value: servicesOf(await gate.run((h) => h.logins())) }
+      } catch (e) {
+        return { ok: false, error: toAppError(e) }
+      }
+    },
     markRead,
     async inboxSize() {
       return (await gate.run((h) => h.inbox())).length

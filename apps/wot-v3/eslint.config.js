@@ -85,6 +85,18 @@ export default defineConfig([
       ],
     },
   },
+  {
+    // the login tests run the app against the library's own service side (`./login-service`, with a
+    // log from `./did-log`) and script the answers of `holder.login` by the library's own types and
+    // errors: the adapter's contract is with them
+    files: ['tests/rltp/login.test.ts', 'tests/rltp/login-service.ts'],
+    rules: {
+      'no-restricted-imports': [
+        'error',
+        { paths: ['@real-life/trust-protocol/testing', '@real-life/trust-protocol/internal'].map((name) => ({ name, message: LIB.message })), patterns: [CAPACITOR, HTML5_QRCODE] },
+      ],
+    },
+  },
   { files: ['**/src/platform/**'], ignores: ['**/src/platform/capacitor/**', '**/src/platform/web/**'], rules: restrict(LIB, CAPACITOR, HTML5_QRCODE, REACT) },
   { files: ['**/src/platform/web/**'], rules: restrict(LIB, CAPACITOR, REACT) },
   { files: ['**/src/platform/capacitor/**'], rules: restrict(LIB, HTML5_QRCODE, REACT) },
