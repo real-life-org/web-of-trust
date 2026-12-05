@@ -1,7 +1,7 @@
 Web of Trust speichert Menschen als Kontakte, wenn ihr euch begegnet. Aus Begegnungen und Vertrauen wächst ein Netz, das nur auf euren Telefonen liegt.
 
 <b>Begegnung</b>
-Eine Person zeigt einen QR-Code, die andere scannt ihn. Danach seid ihr gegenseitig verifiziert. Kontakte entstehen nur so. Es gibt keine Suche nach anderen Menschen und keine öffentlichen Inhalte.
+Eine Person zeigt einen QR-Code, die andere scannt ihn. Sobald die erste Person das bestätigt, seid ihr gegenseitig verifiziert. Ihr könnt euch auch ohne Treffen über einen Link verbinden; ein solcher Kontakt bleibt unbestätigt, bis ihr euch begegnet und scannt. Es gibt keine Suche nach anderen Menschen und keine öffentlichen Inhalte.
 
 <b>Vertrauen</b>
 Nach der Begegnung entscheidest du, ob du der Person vertraust. Die App sagt vorher, was du damit offenlegst. In den erweiterten Einstellungen wählst du einzeln, was du teilst.

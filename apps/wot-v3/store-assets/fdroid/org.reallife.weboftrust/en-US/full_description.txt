@@ -1,7 +1,7 @@
 Web of Trust saves people as contacts when you meet. Encounters and trust grow into a network that lives only on your phones.
 
 <b>Meeting</b>
-One person shows a QR code, the other scans it. After that you are verified with each other. This is the only way contacts are made. There is no search for other people and no public content.
+One person shows a QR code, the other scans it. Once the first person confirms, you are verified with each other. You can also connect through a link without meeting; such a contact stays unconfirmed until you meet and scan. There is no search for other people and no public content.
 
 <b>Trust</b>
 After meeting, you decide whether to trust the person. The app tells you first what you disclose by trusting. In the advanced settings you choose one by one what you share.
