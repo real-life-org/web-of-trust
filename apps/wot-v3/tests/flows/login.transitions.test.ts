@@ -377,6 +377,34 @@ describe('the decision', () => {
     expect(f.calls).toEqual(['open raw', 'confirm id-1', 'release id-1'])
   })
 
+  it('back at the very change of a state: the effect of the state that was left does not start', async () => {
+    // a subscriber that leaves as soon as it sees the state: no browser is opened for a page that is gone
+    const f = setup({ answers: [{ kind: 'replied', status: 200, returnTo: BACK }] })
+    f.runner.subscribe(() => {
+      if (f.runner.get().name === 'returning') f.runner.send({ type: 'back' })
+    })
+    await f.decided('confirm')
+    await f.until('exit')
+    await new Promise((r) => setTimeout(r, 5))
+    expect(f.browser.opened).toEqual([])
+    // and no decision goes out for one: the request is released instead
+    for (const tap of [{ type: 'confirm', give: BOTH }, { type: 'decline' }] as LoginEvent[]) {
+      const g = setup()
+      await g.until('review')
+      g.runner.subscribe(() => {
+        if (g.runner.get().name === 'sending') g.runner.send({ type: 'back' })
+      })
+      g.runner.send(tap)
+      await new Promise((r) => setTimeout(r, 5))
+      expect(g.runner.get().name).toBe('exit')
+      expect(g.calls).toEqual(['open raw', 'release id-1'])
+    }
+    // without the back the browser opens
+    const h = setup({ answers: [{ kind: 'replied', status: 200, returnTo: BACK }] })
+    await h.decided('confirm')
+    expect(h.browser.opened).toEqual([BACK])
+  })
+
   it('back while the browser is opened leaves', async () => {
     const f = setup({ answers: [{ kind: 'replied', status: 200, returnTo: BACK }] })
     await f.until('review')

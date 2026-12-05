@@ -42,8 +42,10 @@ const opened = async (f: ReturnType<typeof fake>) => {
 describe('what the library answers to open', () => {
   it('a request: the host, the end and the profile it showed, under the id; the service’s own name and the handle stay behind', () => {
     expect(openedOf({ ok: true, request: REQUEST }, 'id-1')).toEqual({ kind: 'request', request: { id: 'id-1', host: 'dienst.example', expiresAt: 1_800_000_000_000, profile: { name: 'Anton' } } })
-    expect(openedOf({ ok: true, request: { ...REQUEST, profile: {} } }, 'x')).toMatchObject({ request: { profile: {} } })
-    expect(openedOf({ ok: true, request: { ...REQUEST, profile: { picture: 'data:image/png;base64,AA==' } } }, 'x')).toMatchObject({ request: { profile: { picture: 'data:image/png;base64,AA==' } } })
+    // nothing is put in for what the holder left out
+    const shown = { id: 'x', host: 'dienst.example', expiresAt: 1_800_000_000_000 }
+    expect(openedOf({ ok: true, request: { ...REQUEST, profile: {} } }, 'x')).toEqual({ kind: 'request', request: { ...shown, profile: {} } })
+    expect(openedOf({ ok: true, request: { ...REQUEST, profile: { picture: 'data:image/png;base64,AA==' } } }, 'x')).toEqual({ kind: 'request', request: { ...shown, profile: { picture: 'data:image/png;base64,AA==' } } })
   })
 
   it.each([

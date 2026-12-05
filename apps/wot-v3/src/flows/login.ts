@@ -236,8 +236,9 @@ export function loginMachine(): Machine<S, LoginEvent, LoginEffect> {
     const run = s.run + 1
     return { state: { name: 'opening', run, raw, changed }, effects: [{ id: 'login.open', run, raw }], row: rowId }
   }
-  // no state follows `exit`: what the page left behind (an opening, a sending, a browser being opened) reaches nothing
-  const exit = (s: S, rowId: string): Out => ({ state: { name: 'exit', run: s.run }, effects: [], row: rowId })
+  // a new run: an effect of the state that was left and has not started yet (a decision, a browser to
+  // open) does not start any more, and what is under way reaches nothing
+  const exit = (s: S, rowId: string): Out => ({ state: { name: 'exit', run: s.run + 1 }, effects: [], row: rowId })
 
   const opened = (s: Extract<S, { name: 'opening' }>, e: ResultEvent): Out => {
     const o = (e.result.ok ? record(e.result.value) : null) as (Partial<LoginOpened> & Record<string, unknown>) | null

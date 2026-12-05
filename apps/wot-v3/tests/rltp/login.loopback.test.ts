@@ -70,10 +70,12 @@ describe('login at a service on the real adapter', () => {
     for (const d of devices) {
       const s = await startOf(w)
       const request = requestOf(await d.port.trust.openLogin(s.link))
-      expect((await d.port.trust.confirmLogin(request.id, BOTH)).kind).toBe('replied')
-      dids.push(((await w.service.collect(s.attempt, { binding: 'cookie' })) as { did: string }).did)
+      expect(await d.port.trust.confirmLogin(request.id, BOTH)).toEqual({ kind: 'replied', status: 200 })
+      const login = await w.service.collect(s.attempt, { binding: 'cookie' })
+      expect(login).toMatchObject({ kind: 'login', did: expect.stringMatching(/^did:vh:/) })
+      dids.push((login as { did: string }).did)
     }
-    expect(dids[0]).toMatch(/^did:vh:/)
+    expect(dids).toHaveLength(2)
     expect(dids[1]).not.toBe(dids[0])
   })
 
