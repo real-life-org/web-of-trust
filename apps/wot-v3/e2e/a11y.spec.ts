@@ -1,5 +1,5 @@
 // Accessibility (store launch v3, platform step B): axe over every catalog screen of the harness
-// (identity, verify, report), the chat and contact screens of the scenarios and the live scanner of
+// (identity, verify, report, login), the chat and contact screens of the scenarios and the live scanner of
 // the two-phone page, light and dark, English and German. The bar: no axe violation of impact
 // serious or critical (WCAG 2.0/2.1/2.2 A and AA plus best practice), and every page has an h1 (the
 // page title in the header; moderate "page-has-heading-one" fails too). Other moderate and minor
@@ -14,6 +14,7 @@ import { expect, test, type Page } from '@playwright/test'
 import { CATALOG } from '../harness/catalog'
 import { VERIFY_CATALOG } from '../harness/catalog-verify'
 import { REPORT_CATALOG } from '../harness/catalog-report'
+import { LOGIN_CATALOG } from '../harness/catalog-login'
 
 const PHONE = { width: 390, height: 844 }
 const TAGS = ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa', 'best-practice']
@@ -70,6 +71,7 @@ const TARGETS: readonly Target[] = [
   ...CATALOG.map((e) => ({ group: 'identity', id: e.id, params: { catalog: e.id } })),
   ...VERIFY_CATALOG.map((e) => ({ group: 'verify', id: e.id, params: { catalog: e.id } })),
   ...REPORT_CATALOG.map((e) => ({ group: 'report', id: e.id, params: { catalog: e.id } })),
+  ...LOGIN_CATALOG.map((e) => ({ group: 'login', id: e.id, params: { catalog: e.id } })),
   { group: 'contacts', id: 'contacts', params: { scenario: 'iiw' } },
   { group: 'contacts', id: 'contacts-empty', params: { scenario: 'empty' } },
   { group: 'chat', id: 'conversation', params: { scenario: 'iiw', open: 'c:priya' } },

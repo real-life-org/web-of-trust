@@ -39,7 +39,7 @@
                 <data android:path="/c/" />
                 <data android:path="/t" />
                 <data android:path="/t/" />
-                <!-- login request of a web app (experimental, src/lib/login-request.ts) -->
+                <!-- login link of a service (experimental, src/lib/login-link.ts) -->
                 <data android:path="/a" />
                 <data android:path="/a/" />
             </intent-filter>

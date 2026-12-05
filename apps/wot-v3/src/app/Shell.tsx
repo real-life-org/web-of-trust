@@ -28,7 +28,7 @@ import type { Route, Tab } from './nav'
 import { shellPanes, WIDE_QUERY } from './layout'
 import { useIdentityPage } from './identity-page'
 import { createLinkJobs } from './link-job'
-import { isLoginRequest } from '../lib/login-request'
+import { isLoginLink } from '../lib/login-link'
 import { LoginScreen } from '../screens/login/LoginScreen'
 import type { ContactId, GroupId } from '../port'
 
@@ -159,8 +159,9 @@ export function Shell({ links }: { links: LinkInbox }) {
   useEffect(() => {
     if (queued.length === 0) return
     const url = links.take()
-    // a login request of a web app (experimental) has a page of its own; every other link is a card's
-    if (url !== null && isLoginRequest(url)) nav.send({ type: 'open', route: { kind: 'login', raw: url } })
+    // a login link of a service (experimental) has a page of its own, which gets the link as it is and
+    // opens it once; every other link is a card's
+    if (url !== null && isLoginLink(url)) nav.send({ type: 'open', route: { kind: 'login', raw: url } })
     else if (url !== null) jobs.offer(url)
   }, [queued, links, jobs, nav])
   const onVerifyState = (s: VerifyState | null) => {
