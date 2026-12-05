@@ -196,15 +196,12 @@ export function loginShared(request: LoginRequestView, give: LoginGive): { reado
 }
 
 /** Whether the page still needs an opened request it holds under `id`: the one the request page shows,
- *  and whatever an opening that still waits is answered with. Everything else is let go (hooks/login.ts). */
+ *  the one a decision under way is about, and whatever an opening that still waits is answered with.
+ *  Everything else is let go (hooks/login.ts). The page does not guess whether the adapter took a
+ *  request with a decision: it lets go of it once the decision is answered, which the adapter takes as
+ *  nothing where the request is gone already. */
 export function loginNeeds(s: LoginState, id: string): boolean {
-  return s.name === 'opening' || (s.name === 'review' && s.request.id === id)
-}
-
-/** Whether the request under `id` went to the adapter with a decision: the adapter took it, and nothing
- *  is left to release. */
-export function loginGave(s: LoginState, id: string): boolean {
-  return 'choice' in s && s.request.id === id
+  return s.name === 'opening' || ((s.name === 'review' || s.name === 'sending') && s.request.id === id)
 }
 
 type S = LoginState

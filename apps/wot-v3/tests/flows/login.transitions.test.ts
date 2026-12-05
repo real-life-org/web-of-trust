@@ -6,7 +6,7 @@
 import { describe, expect, it } from 'vitest'
 import type { AppPort, LoginAnswer, LoginOpened, LoginRequestView } from '../../src/port'
 import { createFakePlatform, virtualClock } from '../../src/platform/fake'
-import { loginCanRetry, loginGave, loginMachine, loginNeeds, loginShared, LOGIN_STATES, LOGIN_TABLE, type LoginEvent, type LoginState } from '../../src/flows/login'
+import { loginCanRetry, loginMachine, loginNeeds, loginShared, LOGIN_STATES, LOGIN_TABLE, type LoginEvent, type LoginState } from '../../src/flows/login'
 import type { FlowRunner } from '../../src/hooks/flow-runner'
 import { createLoginRunner } from '../../src/hooks/login'
 import { tableCoverage } from './world'
@@ -165,12 +165,33 @@ describe('opening', () => {
     o.open(OPENED())
     await new Promise((r) => setTimeout(r, 5))
     expect(late.calls).toEqual(['open raw', 'release id-1'])
-    // a request that was decided went to the adapter with the decision: nothing is left to release
+    // let go of once, however often the runner ends
     const sent = setup({ answers: [{ kind: 'replied', status: 200 }] })
     await sent.decided('confirm')
     sent.runner.dispose()
     sent.runner.dispose()
-    expect(sent.calls).toEqual(['open raw', 'confirm id-1'])
+    expect(sent.calls).toEqual(['open raw', 'confirm id-1', 'release id-1'])
+    // the runner ends at the very tap, before the decision reached the port: the request is released,
+    // not left with the adapter, and nothing is decided
+    for (const tap of [{ type: 'confirm', give: BOTH }, { type: 'decline' }] as LoginEvent[]) {
+      const f = setup()
+      await f.until('review')
+      f.runner.subscribe(() => {
+        if (f.runner.get().name === 'sending') f.runner.dispose()
+      })
+      f.runner.send(tap)
+      await new Promise((r) => setTimeout(r, 5))
+      expect(f.calls).toEqual(['open raw', 'release id-1'])
+    }
+    // and while the decision is under way: the id stays until the runner ends, then it is let go
+    const a = hold<LoginAnswer>()
+    const under = setup({ answers: [a.promise] })
+    await under.until('review')
+    under.runner.send({ type: 'confirm', give: BOTH })
+    await new Promise((r) => setTimeout(r, 5))
+    expect(under.calls).toEqual(['open raw', 'confirm id-1'])
+    under.runner.dispose()
+    expect(under.calls).toEqual(['open raw', 'confirm id-1', 'release id-1'])
   })
 
   it('back while the link is opened leaves; the request that still opens is released and reaches no page', async () => {
@@ -208,12 +229,13 @@ describe('the decision', () => {
     expect(f.runner.get()).toMatchObject({ name: 'sending', choice: 'confirm', give: { name: true, picture: false } })
     a.open({ kind: 'replied', status: 200 })
     expect(await f.until('accepted')).toMatchObject({ choice: 'confirm', give: { name: true, picture: false }, returned: 'none' })
-    expect(f.calls).toEqual(['open raw', 'confirm id-1'])
+    // the answer is there: the page lets go of the id (the adapter took the request with the decision)
+    expect(f.calls).toEqual(['open raw', 'confirm id-1', 'release id-1'])
     expect(f.given).toEqual([{ name: true, picture: false }])
     // nothing after the answer sends again
     for (const e of [{ type: 'confirm', give: BOTH }, { type: 'decline' }, { type: 'retry' }, { type: 'return' }] as LoginEvent[]) f.runner.send(e)
     await f.runner.idle()
-    expect(f.calls).toEqual(['open raw', 'confirm id-1'])
+    expect(f.calls).toEqual(['open raw', 'confirm id-1', 'release id-1'])
     expect(f.runner.get().name).toBe('accepted')
     expect(f.browser.opened).toEqual([])
     f.runner.send({ type: 'done' })
@@ -244,7 +266,7 @@ describe('the decision', () => {
     const f = setup({ answers: [{ kind: 'replied', status: 200, returnTo: BACK }] })
     expect(await f.decided('decline')).toMatchObject({ name: 'declined', choice: 'decline', give: { name: false, picture: false } })
     expect(f.browser.opened).toEqual([])
-    expect(f.calls).toEqual(['open raw', 'cancel id-1'])
+    expect(f.calls).toEqual(['open raw', 'cancel id-1', 'release id-1'])
     f.runner.send({ type: 'done' })
     await f.until('exit')
   })
@@ -276,7 +298,7 @@ describe('the decision', () => {
       // every one of them ends here: the page leaves, and nothing was sent a second time
       f.runner.send({ type: 'done' })
       await f.until('exit')
-      expect(f.calls.filter((c) => !c.startsWith('open'))).toEqual([`${choice === 'confirm' ? 'confirm' : 'cancel'} id-1`])
+      expect(f.calls.filter((c) => !c.startsWith('open'))).toEqual([`${choice === 'confirm' ? 'confirm' : 'cancel'} id-1`, 'release id-1'])
     }
   })
 
@@ -319,11 +341,11 @@ describe('the decision', () => {
     const review = await f.until('review')
     expect(review).toMatchObject({ changed: true, request: { id: 'id-2', profile: { name: 'Anton T.' } } })
     await f.runner.idle()
-    // no tap, no decision
-    expect(f.calls).toEqual(['open raw', 'confirm id-1', 'open raw'])
+    // no tap, no decision; the id of the first opening is let go once the new request is shown
+    expect(f.calls).toEqual(['open raw', 'confirm id-1', 'open raw', 'release id-1'])
     f.runner.send({ type: 'confirm', give: BOTH })
     await f.until('accepted')
-    expect(f.calls).toEqual(['open raw', 'confirm id-1', 'open raw', 'confirm id-2'])
+    expect(f.calls).toEqual(['open raw', 'confirm id-1', 'open raw', 'release id-1', 'confirm id-2', 'release id-2'])
     // where the request does not open again, that is said, with its reason
     const g = setup({ opens: [OPENED(), { kind: 'refused', reason: 'outside-window' }], answers: [{ kind: 'undecided', code: 'profile-changed' }] })
     await g.decided('confirm')
@@ -337,7 +359,7 @@ describe('the decision', () => {
       expect(loginCanRetry(s)).toBe(true)
       f.runner.send({ type: 'retry' })
       expect((await f.until('unopened')).reason).toBe('request-decided')
-      expect(f.calls).toEqual(['open raw', 'confirm id-1', 'open raw'])
+      expect(f.calls).toEqual(['open raw', 'confirm id-1', 'release id-1', 'open raw'])
     }
   })
 
@@ -352,7 +374,7 @@ describe('the decision', () => {
     await f.runner.idle()
     expect(f.runner.get().name).toBe('exit')
     expect(f.browser.opened).toEqual([])
-    expect(f.calls).toEqual(['open raw', 'confirm id-1'])
+    expect(f.calls).toEqual(['open raw', 'confirm id-1', 'release id-1'])
   })
 
   it('back while the browser is opened leaves', async () => {
@@ -391,14 +413,13 @@ describe('what the machine holds to', () => {
     expect(LOGIN_TABLE.filter((r) => r.effects?.includes('login.browser')).map((r) => r.id)).toEqual(['sending.result.return', 'accepted.return'])
   })
 
-  it('which opened request a state still needs, and which went away with a decision', () => {
+  it('which opened request a state still needs', () => {
     const review: LoginState = { name: 'review', run: 1, raw: RAW, request: request(1), changed: false }
     const sending: LoginState = { name: 'sending', run: 2, raw: RAW, request: request(1), choice: 'confirm', give: BOTH }
     const done: LoginState = { name: 'accepted', run: 2, request: request(1), choice: 'confirm', give: BOTH, returned: 'none' }
-    expect([loginNeeds(review, 'id-1'), loginNeeds(review, 'id-2')]).toEqual([true, false])
+    expect([loginNeeds(review, 'id-1'), loginNeeds(review, 'id-2'), loginNeeds(sending, 'id-1'), loginNeeds(sending, 'id-2')]).toEqual([true, false, true, false])
     expect(loginNeeds({ name: 'opening', run: 0, raw: RAW, changed: false }, 'id-1')).toBe(true)
-    for (const s of [sending, done, { name: 'unopened', run: 0, raw: RAW, reason: 'closed' }, { name: 'exit', run: 0 }] as LoginState[]) expect(loginNeeds(s, 'id-1'), s.name).toBe(false)
-    expect([loginGave(sending, 'id-1'), loginGave(done, 'id-1'), loginGave(sending, 'id-2'), loginGave(review, 'id-1'), loginGave({ name: 'exit', run: 0 }, 'id-1')]).toEqual([true, true, false, false, false])
+    for (const s of [done, { name: 'unopened', run: 0, raw: RAW, reason: 'closed' }, { name: 'exit', run: 0 }] as LoginState[]) expect(loginNeeds(s, 'id-1'), s.name).toBe(false)
   })
 
   it('what is shown as shared is the request’s profile under the choice, never more', () => {

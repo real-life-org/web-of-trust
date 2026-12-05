@@ -4,14 +4,16 @@
 //
 // The requests a page opened are held by the adapter under their ids. One rule, at one place
 // (`createLoginRunner`), says which of them is still wanted: the one the state shows, and the one an
-// opening still waits for. Every other one is released (one that went to the adapter with a decision
-// is only forgotten), whenever the state changes, when an opening answers, and when the page ends. So a result the runner drops (the page moved on between the port's
+// opening still waits for, and the one a decision under way is about. Every other one is released,
+// whenever the state changes, when an opening answers, and when the page ends. Releasing is the
+// adapter's to take as nothing where a decision took the request already: the page keeps no second
+// account of what the adapter holds. So a result the runner drops (the page moved on between the port's
 // answer and its take-over, or before it) leaves nothing behind.
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import type { AppPort, LoginServiceView } from '../port'
 import type { Platform } from '../platform/ports'
 import type { EffectResult } from '../flows/machine'
-import { loginGave, loginMachine, loginNeeds, loginStart, type LoginEffect, type LoginEvent, type LoginState } from '../flows/login'
+import { loginMachine, loginNeeds, loginStart, type LoginEffect, type LoginEvent, type LoginState } from '../flows/login'
 import { createFlowRunner, type FlowRunner } from './flow-runner'
 import { usePlatform, usePort } from './context'
 
@@ -43,7 +45,7 @@ export function loginExecutor(port: AppPort, platform: Pick<Platform, 'browser'>
 /** The runner of one login page: the machine, its effects, and the release of every opened request
  *  that is not wanted any more. */
 export function createLoginRunner(port: AppPort, platform: Pick<Platform, 'browser' | 'screen'>, raw: string): FlowRunner<LoginState, LoginEvent> {
-  /** the requests this page opened and has neither released nor given away with a decision */
+  /** the requests this page opened and has not let go of */
   const held = new Set<string>()
   let ended = false
   const sweep = () => {
@@ -51,7 +53,7 @@ export function createLoginRunner(port: AppPort, platform: Pick<Platform, 'brows
     for (const id of [...held]) {
       if (!ended && loginNeeds(s, id)) continue
       held.delete(id)
-      if (!loginGave(s, id)) port.trust.releaseLogin(id)
+      port.trust.releaseLogin(id)
     }
   }
   const runner = createFlowRunner(
