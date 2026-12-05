@@ -1,14 +1,14 @@
 // @vitest-environment node
 // Login at a service (experimental, flows/login.ts): every row of the login table, through the real
-// effect runner (hooks/login.ts) with a port whose answers are scripted and the fake platform's browser.
+// runner of the page (hooks/login.ts) with a port whose answers are scripted and the fake platform's browser.
 // The contract is the mapping of the sketch's review: every answer of the port has its state, the
 // decision of the person stays with the state, and only a confirmation answered with 200 is accepted.
 import { describe, expect, it } from 'vitest'
 import type { AppPort, LoginAnswer, LoginOpened, LoginRequestView } from '../../src/port'
 import { createFakePlatform, virtualClock } from '../../src/platform/fake'
-import { loginCanRetry, loginMachine, loginShared, loginStart, LOGIN_STATES, LOGIN_TABLE, type LoginEvent, type LoginState } from '../../src/flows/login'
-import { createFlowRunner, type FlowRunner } from '../../src/hooks/flow-runner'
-import { loginExecutor } from '../../src/hooks/login'
+import { loginCanRetry, loginGave, loginMachine, loginNeeds, loginShared, LOGIN_STATES, LOGIN_TABLE, type LoginEvent, type LoginState } from '../../src/flows/login'
+import type { FlowRunner } from '../../src/hooks/flow-runner'
+import { createLoginRunner } from '../../src/hooks/login'
 import { tableCoverage } from './world'
 
 const cover = tableCoverage('login', LOGIN_TABLE)
@@ -58,7 +58,7 @@ function setup(script: { opens?: (LoginOpened | Promise<LoginOpened>)[]; answers
     },
   } as unknown as AppPort
   const platform = createFakePlatform({ clock: virtualClock(T0, 'Europe/Berlin') })
-  const runner: FlowRunner<LoginState, LoginEvent> = cover.track(createFlowRunner(loginMachine(), loginStart(raw), loginExecutor(port, platform), platform))
+  const runner: FlowRunner<LoginState, LoginEvent> = cover.track(createLoginRunner(port, platform, raw))
   const until = async <N extends LoginState['name']>(name: N): Promise<Extract<LoginState, { name: N }>> => {
     for (let i = 0; i < 200; i++) {
       const s = runner.get()
@@ -134,6 +134,43 @@ describe('opening', () => {
       f.runner.send({ type: 'back' })
       await f.until('exit')
     }
+  })
+
+  it('back at any moment around the port’s answer: the page is gone, and the request is released exactly once', async () => {
+    // the window between the port's answer and its take-over by the runner is a few turns of the
+    // microtask queue wide: back is sent after each number of turns, before and after it
+    for (let turns = 0; turns < 12; turns++) {
+      const o = hold<LoginOpened>()
+      const f = setup({ opens: [o.promise] })
+      await new Promise((r) => setTimeout(r, 5))
+      o.open(OPENED())
+      for (let i = 0; i < turns; i++) await Promise.resolve()
+      f.runner.send({ type: 'back' })
+      await f.runner.idle()
+      await new Promise((r) => setTimeout(r, 5))
+      expect(f.runner.get().name, `after ${turns} turns`).toBe('exit')
+      expect(f.calls, `after ${turns} turns`).toEqual(['open raw', 'release id-1'])
+    }
+  })
+
+  it('a runner that ends releases what it holds: a request shown, and one that opens only afterwards', async () => {
+    const shown = setup()
+    await shown.until('review')
+    shown.runner.dispose()
+    expect(shown.calls).toEqual(['open raw', 'release id-1'])
+    const o = hold<LoginOpened>()
+    const late = setup({ opens: [o.promise] })
+    await new Promise((r) => setTimeout(r, 5))
+    late.runner.dispose()
+    o.open(OPENED())
+    await new Promise((r) => setTimeout(r, 5))
+    expect(late.calls).toEqual(['open raw', 'release id-1'])
+    // a request that was decided went to the adapter with the decision: nothing is left to release
+    const sent = setup({ answers: [{ kind: 'replied', status: 200 }] })
+    await sent.decided('confirm')
+    sent.runner.dispose()
+    sent.runner.dispose()
+    expect(sent.calls).toEqual(['open raw', 'confirm id-1'])
   })
 
   it('back while the link is opened leaves; the request that still opens is released and reaches no page', async () => {
@@ -352,6 +389,16 @@ describe('what the machine holds to', () => {
     expect(LOGIN_TABLE.filter((r) => r.to.startsWith('sending')).map((r) => r.id)).toEqual(['review.confirm', 'review.decline'])
     expect(LOGIN_TABLE.filter((r) => r.effects?.some((e) => e === 'login.confirm' || e === 'login.cancel')).map((r) => r.id)).toEqual(['review.confirm', 'review.decline'])
     expect(LOGIN_TABLE.filter((r) => r.effects?.includes('login.browser')).map((r) => r.id)).toEqual(['sending.result.return', 'accepted.return'])
+  })
+
+  it('which opened request a state still needs, and which went away with a decision', () => {
+    const review: LoginState = { name: 'review', run: 1, raw: RAW, request: request(1), changed: false }
+    const sending: LoginState = { name: 'sending', run: 2, raw: RAW, request: request(1), choice: 'confirm', give: BOTH }
+    const done: LoginState = { name: 'accepted', run: 2, request: request(1), choice: 'confirm', give: BOTH, returned: 'none' }
+    expect([loginNeeds(review, 'id-1'), loginNeeds(review, 'id-2')]).toEqual([true, false])
+    expect(loginNeeds({ name: 'opening', run: 0, raw: RAW, changed: false }, 'id-1')).toBe(true)
+    for (const s of [sending, done, { name: 'unopened', run: 0, raw: RAW, reason: 'closed' }, { name: 'exit', run: 0 }] as LoginState[]) expect(loginNeeds(s, 'id-1'), s.name).toBe(false)
+    expect([loginGave(sending, 'id-1'), loginGave(done, 'id-1'), loginGave(sending, 'id-2'), loginGave(review, 'id-1'), loginGave({ name: 'exit', run: 0 }, 'id-1')]).toEqual([true, true, false, false, false])
   })
 
   it('what is shown as shared is the request’s profile under the choice, never more', () => {

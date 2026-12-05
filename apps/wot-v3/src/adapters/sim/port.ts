@@ -228,8 +228,8 @@ export function createSimPort(world: SimWorld, opts: { identity?: IdentityRuntim
     mute: later,
     setProfile: intent,
     introduce: intent,
-    // the simulation reaches no service: a login link finds no log to verify, so no request opens,
-    // nothing is decided and nothing is held
+    // the simulation reaches no service and reads no link: whatever comes to the login address finds no
+    // log to verify, so no request opens, nothing is decided and nothing is held
     openLogin: async (raw) => ({ kind: 'refused', reason: isLoginLink(raw) ? 'log-unavailable' : 'link-invalid' }),
     confirmLogin: async () => ({ kind: 'undecided', code: 'unknown-request' }),
     cancelLogin: async () => ({ kind: 'undecided', code: 'unknown-request' }),

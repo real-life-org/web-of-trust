@@ -7,6 +7,7 @@ import type { SetupState } from '../flows/setup'
 import type { UnlockState } from '../flows/unlock'
 import type { VerifyState } from '../flows/verify'
 import type { ReportState } from '../flows/report'
+import type { LoginState } from '../flows/login'
 
 export type Hint = 'setup-interrupted' | 'access-missing' | null
 
@@ -34,4 +35,6 @@ export type FlowOverride =
   | { readonly flow: 'verifySheet'; readonly sheet: 'mutual'; readonly name: string }
   /** the report screens with public sample messages (harness/catalog-report.ts) */
   | { readonly flow: 'report'; readonly state: ReportState; readonly blocked?: boolean }
+  /** the login at services (harness/catalog-login.ts) */
+  | { readonly flow: 'login'; readonly state: LoginState }
 

@@ -48,6 +48,15 @@ export function LoginView({ state: s, send }: { state: LoginState; send: (e: Log
     case 'review':
     case 'sending': {
       const host = s.request.host
+      // a refusal under way shares nothing: the page says what was decided, and no preview
+      if (s.name === 'sending' && s.choice === 'decline') {
+        return page(
+          <>
+            <Hero icon={<KeyIcon />} tone="muted" title={f(l.declining, { host })} />
+            <Working label={l.sending} />
+          </>,
+        )
+      }
       const busy = s.name === 'sending'
       const offered = s.request.profile
       const hasProfile = offered.name !== undefined || offered.picture !== undefined
@@ -74,11 +83,11 @@ export function LoginView({ state: s, send }: { state: LoginState; send: (e: Log
               </span>
             </div>
           </section>
-          {hasProfile && !(s.name === 'sending' && s.choice === 'decline') ? <CheckRow label={shareLabel} checked={shares} onChange={s.name === 'review' ? setWithProfile : () => undefined} /> : null}
+          {hasProfile ? <CheckRow label={shareLabel} checked={shares} onChange={s.name === 'review' ? setWithProfile : () => undefined} /> : null}
           {busy ? <Working label={l.sending} /> : null}
         </>,
         <>
-          <PrimaryAction label={l.confirm} busy={s.name === 'sending' && s.choice === 'confirm'} disabled={busy} onClick={() => send({ type: 'confirm', give })} />
+          <PrimaryAction label={l.confirm} busy={busy} disabled={busy} onClick={() => send({ type: 'confirm', give })} />
           <OutlineAction label={l.decline} disabled={busy} onClick={() => send({ type: 'decline' })} />
           <QuietAction label={t.common.back} disabled={busy} onClick={back} />
         </>,
@@ -110,7 +119,9 @@ export function LoginView({ state: s, send }: { state: LoginState; send: (e: Log
     case 'decided-before':
       return outcome('warning', l.beforeTitle, f(l.beforeBody, { host: s.request.host }))
     case 'undecided':
-      return outcome('warning', l.undecidedTitle, `${f(l[`undecided.${s.code}`], { host: s.request.host })} ${l.undecidedNote}`)
+      // decided through another page of the same request: that decision stands, and only this try did nothing
+      if (s.code === 'request-decided') return outcome('warning', l.decidedElsewhereTitle, f(l['undecided.request-decided'], { host: s.request.host }))
+      return outcome('warning', l.undecidedTitle, `${l.undecidedNote} ${f(l[`undecided.${s.code}`], { host: s.request.host })}`)
     case 'unknown-commit':
       return outcome('warning', l.unknownTitle, l.unknownBody)
     case 'local-error':

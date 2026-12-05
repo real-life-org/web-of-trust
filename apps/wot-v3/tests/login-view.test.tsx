@@ -111,10 +111,23 @@ describe('the request', () => {
   })
 })
 
+describe('a refusal under way', () => {
+  it('shares nothing and shows no preview of a share: the page says what was decided', () => {
+    const send = view({ name: 'sending', run: 1, raw: RAW, request: request(), choice: 'decline', give: { name: false, picture: false } })
+    expect(text()).toContain('Du lehnst die Anmeldung bei dienst.example ab.')
+    expect(text()).not.toContain('Das teilst du mit')
+    expect(text()).not.toContain('Kennung')
+    expect(screen.queryByText('Anton')).toBeNull()
+    expect(screen.queryByRole('checkbox')).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Anmelden' })).toBeNull()
+    expect(send).not.toHaveBeenCalled()
+  })
+})
+
 describe('what the page says afterwards', () => {
   const cases: [string, LoginState, string[], string[]][] = [
-    ['accepted, another device', { ...decided, name: 'accepted', returned: 'none' }, ['dienst.example hat deine Anmeldung angenommen.', 'Du kannst zum anderen Gerät zurückkehren.'], ['Zurück zu dienst.example']],
-    ['accepted, browser open', { ...decided, name: 'accepted', returned: 'opened', url: 'https://dienst.example/r' }, ['dienst.example hat deine Anmeldung angenommen.', 'Der Browser ist geöffnet.', 'Zurück zu dienst.example'], []],
+    ['accepted, another device', { ...decided, name: 'accepted', returned: 'none' }, ['dienst.example hat deine Anmeldung angenommen.', 'Kehre zu dienst.example zurück, um dort fortzufahren.'], ['Zurück zu dienst.example', 'anderen Gerät']],
+    ['accepted, browser open', { ...decided, name: 'accepted', returned: 'opened', url: 'https://dienst.example/r' }, ['dienst.example hat deine Anmeldung angenommen.', 'Fahre im Browser bei dienst.example fort.', 'Zurück zu dienst.example'], []],
     ['accepted, browser blocked', { ...decided, name: 'accepted', returned: 'failed', url: 'https://dienst.example/r' }, ['Der Browser hat sich nicht geöffnet'], []],
     ['declined', { ...decided, choice: 'decline', name: 'declined' }, ['Du hast die Anmeldung bei dienst.example abgelehnt.'], ['angenommen']],
     ['400', { ...decided, name: 'answered', status: 400 }, ['dienst.example hat die Anmeldung nicht angenommen.', 'Starte die Anmeldung bei dienst.example neu.'], []],
@@ -132,8 +145,10 @@ describe('what the page says afterwards', () => {
     ['unsent closed, declined', { ...decided, choice: 'decline', name: 'decided-unsent', why: 'closed' }, ['weil die App vorher gesperrt wurde'], ['starte die Anmeldung']],
     ['unsent nothing', { ...decided, name: 'decided-unsent', why: 'nothing-to-send' }, ['Deine Entscheidung ist gespeichert. Gesendet wurde nichts.'], []],
     ['decided before', { ...decided, name: 'decided-before' }, ['Über diese Anfrage hast du bereits entschieden. Ob dienst.example davon erfahren hat, weiß die App nicht. Sieh bei dienst.example nach.'], ['Link erneut öffnen']],
-    ['undecided window', { ...decided, raw: RAW, name: 'undecided', code: 'outside-window' }, ['Die Anfrage war zu diesem Zeitpunkt nicht gültig.', 'Es wurde nichts gespeichert und nichts gesendet.'], ['Link erneut öffnen']],
-    ['undecided unknown request', { ...decided, raw: RAW, name: 'undecided', code: 'unknown-request' }, ['Die App hält diese Anfrage nicht mehr offen.', 'Es wurde nichts gespeichert und nichts gesendet.', 'Link erneut öffnen'], []],
+    ['undecided window', { ...decided, raw: RAW, name: 'undecided', code: 'outside-window' }, ['Nicht entschieden', 'Die Anfrage war zu diesem Zeitpunkt nicht gültig.', 'Bei diesem Versuch wurde nichts gespeichert und nichts gesendet.'], ['Link erneut öffnen']],
+    // another page of the same request decided it: that stands, and the page does not say that nothing was sent
+    ['undecided, decided elsewhere', { ...decided, raw: RAW, name: 'undecided', code: 'request-decided' }, ['Schon entschieden', 'Über diese Anfrage wurde in der App bereits entschieden. Dieser Versuch hat daran nichts geändert und nichts gesendet. Sieh bei dienst.example nach.'], ['Nicht entschieden', 'wurde nichts gespeichert', 'Link erneut öffnen']],
+    ['undecided unknown request', { ...decided, raw: RAW, name: 'undecided', code: 'unknown-request' }, ['Die App hält diese Anfrage nicht mehr offen.', 'Bei diesem Versuch wurde nichts gespeichert und nichts gesendet.', 'Link erneut öffnen'], []],
     ['undecided keys', { ...decided, raw: RAW, name: 'undecided', code: 'keys-missing' }, ['Diese App kann keine Anmeldekennung anlegen.'], ['Link erneut öffnen']],
     ['unknown commit', { ...decided, raw: RAW, name: 'unknown-commit' }, ['Die App weiß nicht, ob deine Entscheidung hier gespeichert wurde. Bei diesem Versuch hat sie nichts gesendet. Öffne den Link erneut.', 'Link erneut öffnen'], ['angenommen']],
     ['local error', { ...decided, raw: RAW, name: 'local-error' }, ['Die App konnte die Anfrage nicht bearbeiten.', 'Link erneut öffnen'], ['gespeichert', 'gesendet', 'angenommen']],

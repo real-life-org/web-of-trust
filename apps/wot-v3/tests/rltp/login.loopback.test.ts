@@ -137,6 +137,53 @@ describe('login at a service on the real adapter', () => {
     expect((await A.port.trust.openLogin(s2.link)).kind).toBe('request')
   })
 
+  it('two pages for one request: the same decision again sends nothing and says nothing about the sending; the other decision is refused, and the first stands', async () => {
+    const { w, A } = await world()
+    const s = await startOf(w)
+    const first = requestOf(await A.port.trust.openLogin(s.link))
+    const second = requestOf(await A.port.trust.openLogin(s.link))
+    const third = requestOf(await A.port.trust.openLogin(s.link))
+    expect(new Set([first.id, second.id, third.id]).size).toBe(3)
+    expect(await A.port.trust.confirmLogin(first.id, BOTH)).toEqual({ kind: 'replied', status: 200 })
+    expect(await A.port.trust.confirmLogin(second.id, BOTH)).toEqual({ kind: 'sent-unknown' })
+    expect(await A.port.trust.cancelLogin(third.id)).toEqual({ kind: 'undecided', code: 'request-decided' })
+    expect(w.posts()).toHaveLength(1)
+    expect((await w.service.collect(s.attempt, { binding: 'cookie' })).kind).toBe('login')
+
+    // the other way round: declined first, a confirmation through another page is refused and gives no identifier
+    const s2 = await startOf(w)
+    const no = requestOf(await A.port.trust.openLogin(s2.link))
+    const yes = requestOf(await A.port.trust.openLogin(s2.link))
+    expect(await A.port.trust.cancelLogin(no.id)).toEqual({ kind: 'replied', status: 200 })
+    expect(await A.port.trust.confirmLogin(yes.id, BOTH)).toEqual({ kind: 'undecided', code: 'request-decided' })
+    expect(w.posts()).toHaveLength(2)
+    expect(await w.service.collect(s2.attempt, { binding: 'cookie' })).toEqual({ kind: 'pending', notice: 'user_cancelled' })
+  })
+
+  it('the answer stands whatever the session does after it: a clock that fails once the service has answered changes nothing', async () => {
+    const { w, A, clock } = await world()
+    const s = await startOf(w, 'same-device')
+    const request = requestOf(await A.port.trust.openLogin(s.link))
+    const now = clock.now.bind(clock)
+    let broken = false
+    clock.now = () => {
+      if (broken) throw new Error('clock')
+      return now()
+    }
+    const fetched = w.fetch
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      const res = await fetched(input, init)
+      // from the service's answer to the POST on, the device's clock cannot be read
+      if (init?.method === 'POST') broken = true
+      return res
+    })
+    const answer = await A.port.trust.confirmLogin(request.id, BOTH)
+    broken = false
+    clock.now = now
+    expect(answer).toMatchObject({ kind: 'replied', status: 200 })
+    expect(new URL((answer as { returnTo: string }).returnTo).origin).toBe('https://dienst.example')
+  })
+
   it('an answer that does not arrive is a missing confirmation, not a failure: the service holds the login', async () => {
     const { w, A } = await world()
     const s = await startOf(w)

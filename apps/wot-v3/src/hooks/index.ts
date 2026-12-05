@@ -15,7 +15,7 @@ export { useDraft, codePoints, clipText, MAX_MESSAGE_CODE_POINTS } from './messa
 export type { Draft } from './messages'
 export { useReport, useReportMail, useBlock, reportExecutor, MAX_REPORT_MESSAGES, REPORT_ADDRESS } from './report'
 export type { ReportFlow, ReportState, ReportEvent } from './report'
-export { useLogin, useLogins, loginExecutor, loginCanRetry, loginShared } from './login'
+export { useLogin, useLogins, createLoginRunner, loginCanRetry, loginShared } from './login'
 export type { LoginFlow, LoginState, LoginEvent, LoginGive, LoginChoice, LoginUnopened } from './login'
 export { backDispatcher, useBackDispatch, useBackInFlow, useSystemBack } from './back'
 export { useMediaQuery } from './layout'

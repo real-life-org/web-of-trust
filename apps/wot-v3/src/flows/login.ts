@@ -11,6 +11,10 @@
 // was written (`unknown-commit`: open the link again), and whether the service heard of a decision that
 // stands (`unconfirmed`, `decided-before`: look at the service). Nothing is sent twice: a request is
 // decided once, and no state after `sending` leads back into it.
+//
+// The machine releases nothing: which opened request is still wanted follows from its state alone (the
+// one a state shows, and the one an opening still waits for), and the runner of the page lets every
+// other one go (hooks/login.ts).
 
 import type { LoginAnswer, LoginOpened, LoginOpenRefusal, LoginRequestView, LoginUndecided, LoginVerdict } from '../port'
 import { isResult, stay, type CancelPolicy, type Effect, type Machine, type ResultEvent, type Row, type Step } from './machine'
@@ -77,7 +81,6 @@ export type LoginEffect =
   | ({ readonly id: 'login.open'; readonly raw: string } & Effect)
   | ({ readonly id: 'login.confirm'; readonly request: string; readonly give: LoginGive } & Effect)
   | ({ readonly id: 'login.cancel'; readonly request: string } & Effect)
-  | ({ readonly id: 'login.release'; readonly request: string } & Effect)
   | ({ readonly id: 'login.browser'; readonly url: string } & Effect)
 
 const row = (id: string, event: string, to: string, cancel: CancelPolicy, resume: string, extra: { guard?: string; effects?: readonly string[] } = {}): Row => ({
@@ -104,7 +107,7 @@ export const LOGIN_TABLE: readonly Row[] = [
   row('unopened.back', 'back | done', 'exit', 'free', OPEN),
   row('review.confirm', 'confirm', 'sending{confirm, give}', 'after-effect', UNSURE, { effects: ['login.confirm'] }),
   row('review.decline', 'decline', 'sending{decline}', 'after-effect', UNSURE, { effects: ['login.cancel'] }),
-  row('review.back', 'back', 'exit', 'free', OPEN, { effects: ['login.release'] }),
+  row('review.back', 'back', 'exit', 'free', OPEN),
   row('sending.result.accepted', 'result login.confirm', 'accepted{returned: none}', 'free', KEPT, { guard: 'confirmed, sent, status 200, no way back' }),
   row('sending.result.return', 'result login.confirm', 'returning', 'free', KEPT, { guard: 'confirmed, sent, status 200, a way back', effects: ['login.browser'] }),
   row('sending.result.declined', 'result login.cancel', 'declined', 'free', KEPT, { guard: 'declined, sent, status 200 (a way back is never opened)' }),
@@ -192,6 +195,18 @@ export function loginShared(request: LoginRequestView, give: LoginGive): { reado
   }
 }
 
+/** Whether the page still needs an opened request it holds under `id`: the one the request page shows,
+ *  and whatever an opening that still waits is answered with. Everything else is let go (hooks/login.ts). */
+export function loginNeeds(s: LoginState, id: string): boolean {
+  return s.name === 'opening' || (s.name === 'review' && s.request.id === id)
+}
+
+/** Whether the request under `id` went to the adapter with a decision: the adapter took it, and nothing
+ *  is left to release. */
+export function loginGave(s: LoginState, id: string): boolean {
+  return 'choice' in s && s.request.id === id
+}
+
 type S = LoginState
 type E = LoginEvent | ResultEvent
 type Out = Step<S, LoginEffect>
@@ -224,8 +239,8 @@ export function loginMachine(): Machine<S, LoginEvent, LoginEffect> {
     const run = s.run + 1
     return { state: { name: 'opening', run, raw, changed }, effects: [{ id: 'login.open', run, raw }], row: rowId }
   }
-  // a new run: what the page left behind (an opening, a sending, a browser being opened) reaches nothing
-  const exit = (s: S, rowId: string, effects: readonly LoginEffect[] = []): Out => ({ state: { name: 'exit', run: s.run + 1 }, effects, row: rowId })
+  // no state follows `exit`: what the page left behind (an opening, a sending, a browser being opened) reaches nothing
+  const exit = (s: S, rowId: string): Out => ({ state: { name: 'exit', run: s.run }, effects: [], row: rowId })
 
   const opened = (s: Extract<S, { name: 'opening' }>, e: ResultEvent): Out => {
     const o = (e.result.ok ? record(e.result.value) : null) as (Partial<LoginOpened> & Record<string, unknown>) | null
@@ -303,7 +318,7 @@ export function loginMachine(): Machine<S, LoginEvent, LoginEffect> {
           const run = s.run + 1
           return { state: { name: 'sending', run, raw: s.raw, request: s.request, choice: 'decline', give: NOTHING }, effects: [{ id: 'login.cancel', run, request: s.request.id }], row: 'review.decline' }
         }
-        if (e.type === 'back') return exit(s, 'review.back', [{ id: 'login.release', run: s.run + 1, request: s.request.id }])
+        if (e.type === 'back') return exit(s, 'review.back')
         return stay(s)
       }
       case 'sending':

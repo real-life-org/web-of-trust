@@ -1880,14 +1880,14 @@ async function build(deps: SessionDeps, r: { store: HolderStore; app: AppDb; sea
     run: (fn) => gate.run((h) => (h.login ? fn(h.login) : Promise.reject(new Error('the holder has no login')))),
     id: () => entropy.uuid(),
   })
-  /** a decision may have written at the clock's time: the high mark is kept, as with every act. A failed
-   *  write of the mark changes nothing about the answer */
-  const marked = async (answer: Promise<LoginAnswer>): Promise<LoginAnswer> => {
+  /** a decision may have written at the clock's time: the collector runs, as after every act, and keeps the
+   *  high mark with what it writes. It is not waited for and reads no clock here: the answer stands as it is */
+  const settled = async (answer: Promise<LoginAnswer>): Promise<LoginAnswer> => {
     const a = await answer
-    if (a.kind !== 'undecided') await app.write([clockWrite()]).catch(() => undefined)
+    if (a.kind !== 'undecided') void sync().catch(() => undefined)
     return a
   }
-  const login: LoginDesk = { ...desk, confirm: (id, give) => marked(desk.confirm(id, give)), cancel: (id) => marked(desk.cancel(id)) }
+  const login: LoginDesk = { ...desk, confirm: (id, give) => settled(desk.confirm(id, give)), cancel: (id) => settled(desk.cancel(id)) }
 
   const session: Session = {
     ns,
