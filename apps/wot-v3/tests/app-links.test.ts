@@ -7,6 +7,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { isCardLink } from '../src/platform/web'
+import { isLoginLink, LOGIN_APP_LINK } from '../src/lib/login-link'
 
 const here = (...p: string[]) => resolve(__dirname, '..', ...p)
 const manifest = readFileSync(here('android/app/src/main/AndroidManifest.xml'), 'utf8')
@@ -83,6 +84,19 @@ describe('login links of services (experimental)', () => {
     expect(filter).toContain('android:path="/a/"')
     expect(existsSync(here('../landing/public/a/index.html'))).toBe(true)
   })
+  it('the landing’s button hands on a link the wallet takes: the login address without a slash at its end, the fragment as it came (#580)', () => {
+    const page = readFileSync(here('../landing/public/a/index.html'), 'utf8')
+    const script = /<script>([\s\S]*?)<\/script>/.exec(page)![1]!
+    const fragment = '#client_id=decentralized_identifier%3Adid%3Awebvh%3AQmScid%3Adienst.example&request_uri=https%3A%2F%2Fdienst.example%2Flogin%2Frequest%2Fabc'
+    // the server redirects /a to /a/: that is the address the page runs at
+    for (const at of ['https://web-of-trust.de/a/', 'https://web-of-trust.de/a']) {
+      const button = { href: '#' }
+      new Function('document', 'location', script)({ getElementById: (id: string) => (id === 'open' ? button : null) }, { href: at + fragment, hash: fragment, origin: 'https://web-of-trust.de', pathname: new URL(at).pathname })
+      expect(button.href).toBe(`${LOGIN_APP_LINK}${fragment}`)
+      expect(isLoginLink(button.href)).toBe(true)
+    }
+  })
+
   it('a login link is a deep link of the app; a path that only starts with /a is not', () => {
     expect(isCardLink('https://web-of-trust.de/a#client_id=x&request_uri=y')).toBe(true)
     expect(isCardLink('https://web-of-trust.de/a/#client_id=x&request_uri=y')).toBe(true)

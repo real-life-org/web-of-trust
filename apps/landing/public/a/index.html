@@ -23,8 +23,10 @@
     <a class="quiet" href="/">Was ist Web of Trust?</a>
     <p><small lang="en">A web app wants to log you in with your Web of Trust identity. The Web of Trust app does that: with the app installed, this link or scanning the code with the app's camera opens it. The login is experimental.</small></p>
     <script>
-      // the fragment names the service and where its request is fetched; the app reads it when it is opened with this very link
-      document.getElementById('open').href = location.href
+      // The fragment names the service and where its request is fetched. The app takes a login link at
+      // exactly this address (no slash at its end), and the server redirects /a to /a/: the button puts
+      // the address together itself and keeps the fragment as it is.
+      document.getElementById('open').href = 'https://web-of-trust.de/a' + location.hash
     </script>
   </body>
 </html>
