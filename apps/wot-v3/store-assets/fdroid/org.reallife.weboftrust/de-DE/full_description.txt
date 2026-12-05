@@ -10,10 +10,10 @@ Nach der Begegnung entscheidest du, ob du der Person vertraust. Die App sagt vor
 Wer dir vertraut, zeigt dir eure gemeinsamen Kontakte. Der Tab „Graph“ zeigt dein Netz, wie dein Telefon es kennt: deine Kontakte und wie sie untereinander verbunden sind.
 
 <b>Nachrichten</b>
-Du schreibst deinen Kontakten Nachrichten. Sie sind Ende-zu-Ende verschlüsselt und liegen nur auf den beiden Telefonen. Ein Vermittlungsdienst hält verschlüsselte Nachrichten, bis das andere Telefon sie abholt. Lesen kann er sie nicht.
+Du schreibst deinen Kontakten Nachrichten. Sie sind Ende-zu-Ende verschlüsselt. Ein Vermittlungsdienst hält sie verschlüsselt, bis das andere Telefon sie abholt und den Empfang bestätigt; dann löscht er sie. Nicht abgeholte Nachrichten löscht er nach 7 Tagen. Lesen kann er sie nicht. Danach liegen sie nur auf den beiden Telefonen.
 
 <b>Gruppen</b>
-Du gründest eine Gruppe und lädst Kontakte ein. Wer annimmt, ist Mitglied. Alle in der Gruppe sehen, wer wen eingeladen hat.
+Du gründest eine Gruppe und lädst Kontakte ein. Wer annimmt, wird Mitglied, sobald die Antwort der einladenden Person da ist. Alle in der Gruppe sehen, wer wen eingeladen hat.
 
 <b>Bei Web-Apps anmelden (experimentell)</b>
 Mit der App meldest du dich bei Web-Apps an, die das unterstützen. Die Web-App sieht eine Kennung, die nur dort gilt, und, wenn du willst, deinen Namen und dein Bild.

@@ -10,10 +10,10 @@ After meeting, you decide whether to trust the person. The app tells you first w
 A person who trusts you shows you the contacts you have in common. The Graph tab shows your network as your phone knows it: your contacts and how they are connected with each other.
 
 <b>Messages</b>
-You write messages to your contacts. They are end-to-end encrypted and stored only on the two phones. A relay service holds encrypted messages until the other phone picks them up. It cannot read them.
+You write messages to your contacts. They are end-to-end encrypted. A relay service holds them, encrypted, until the other phone picks them up and confirms receipt; then it deletes them. Messages that are not picked up are deleted after 7 days. It cannot read them. After that they are stored only on the two phones.
 
 <b>Groups</b>
-You found a group and invite contacts. Whoever accepts is a member. Everyone in the group sees who invited whom.
+You found a group and invite contacts. Whoever accepts becomes a member once the answer from the person who invited them has arrived. Everyone in the group sees who invited whom.
 
 <b>Log in to web apps (experimental)</b>
 With the app you log in to web apps that support it. The web app sees an identifier that is valid only there and, if you want, your name and picture.
