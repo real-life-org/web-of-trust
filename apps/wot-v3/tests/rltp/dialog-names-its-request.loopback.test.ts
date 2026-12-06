@@ -1,8 +1,9 @@
 // @vitest-environment node
-// A dialog that shows a confirmation request accepts exactly that request, by its id (#568). After two
-// meetings whose contacts the library joined (Trust 6a.4), two requests of one person can be open; the
-// contact no longer says which one the person tapped. The incoming sheet and the verify flow hand the
-// request's id on to the act; a request gone between showing and tapping leaves the other one untouched.
+// A dialog that shows a confirmation request accepts exactly that request, by its id (#568). The contact
+// does not say which request the person tapped: after two meetings whose contacts the library joined (Trust
+// 6a.4) both name the one person. The library ends the request of the earlier meeting with the join (its
+// tuple is replaced, lib 0.40.3); a sheet that still shows it answers for it alone, and the request of the
+// later meeting stays untouched.
 import { describe, expect, it } from 'vitest'
 import type { DecisionId, Loadable, ReadStore } from '../../src/port'
 import { virtualClock } from '../../src/platform/fake'
@@ -19,8 +20,9 @@ const value = <T>(s: ReadStore<Loadable<T>>): T => {
   return v.value
 }
 
-/** Bea showed two cards a minute apart, Al scanned both; the two contacts Bea holds of Al are joined, both
- *  requests are open and name the one person */
+/** Bea showed two cards a minute apart, Al scanned both, two requests opened. Then the two contacts Bea
+ *  holds of Al are joined: the request of the later meeting is open, the earlier one's ended with the join.
+ *  `firstShown`: the earlier request as a sheet took it before the join */
 async function twoRequests() {
   const carrier = memoryCarrier()
   const clock = virtualClock(Date.now(), 'UTC')
@@ -53,18 +55,19 @@ async function twoRequests() {
   const first = await scan(new Set())
   await pass(60_000)
   const second = await scan(new Set([first]))
+  const entry = (id: DecisionId): IncomingEntry => {
+    const d = open().find((x) => x.id === id)!
+    return { id, contactId: d.contactId, name: 'Al', openedAt: d.openedAt, validUntil: clock.now() + 10 * 60_000 }
+  }
+  expect(open().map((d) => d.id).sort()).toEqual([first, second].sort())
+  const firstShown = entry(first)
   await pass(3 * 60_000)
   const contacts = value(B.port.stores.contacts)
   expect(contacts).toHaveLength(1)
   expect(contacts[0]!.aliases.length).toBeGreaterThan(0)
-  expect(open().map((d) => d.id).sort()).toEqual([first, second].sort())
-  // both name the person now: the contact does not tell them apart
-  expect(new Set(open().map((d) => d.contactId)).size).toBe(1)
-  const entry = (id: DecisionId): IncomingEntry => {
-    const d = open().find((x) => x.id === id)!
-    return { id, contactId: d.contactId, name: 'Al', openedAt: d.openedAt, validUntil: clock.now() + 60_000 }
-  }
-  return { B, clock, rest, open: () => open().map((d) => d.id), first, second, entry, contactId: contacts[0]!.id }
+  // the earlier meeting's request ended with the join; the later one's names the person
+  expect(open().map((d) => [d.id, d.contactId])).toEqual([[second, contacts[0]!.id]])
+  return { B, clock, rest, open: () => open().map((d) => d.id), first, second, firstShown, entry, contactId: contacts[0]!.id }
 }
 
 const turns = async (ok: () => boolean) => {
@@ -73,7 +76,7 @@ const turns = async (ok: () => boolean) => {
 }
 
 describe('a dialog accepts the request it shows (#568)', () => {
-  it('the incoming sheet shows the second request, confirmed: exactly it closes, the first stays open', async () => {
+  it('the incoming sheet shows the open request and confirms: it closes', async () => {
     const w = await twoRequests()
     const r = createFlowRunner(incoming, incomingStart(w.clock.now()), incomingExecutor(w.B.port, w.B.platform))
     r.send({ type: 'decisions', entries: [w.entry(w.second)], now: w.clock.now() })
@@ -81,11 +84,25 @@ describe('a dialog accepts the request it shows (#568)', () => {
     r.send({ type: 'confirm' })
     await turns(() => (r.get() as { busy?: boolean }).busy !== true)
     await w.rest()
-    expect(w.open()).toEqual([w.first])
+    expect(w.open()).toEqual([])
     r.dispose()
   }, 120_000)
 
-  it('the shown request is answered elsewhere between showing and confirming: the confirmation fails, the other request stays open', async () => {
+  it('a sheet that still shows the earlier meeting’s request, ended with the join: the confirmation fails, the later request stays open', async () => {
+    const w = await twoRequests()
+    const r = createFlowRunner(incoming, incomingStart(w.clock.now()), incomingExecutor(w.B.port, w.B.platform))
+    r.send({ type: 'decisions', entries: [w.firstShown], now: w.clock.now() })
+    expect(r.get()).toMatchObject({ name: 'asking', head: { id: w.first } })
+    r.send({ type: 'confirm' })
+    await turns(() => (r.get() as { busy?: boolean }).busy !== true)
+    await w.rest()
+    expect(r.rows).toContain('asking.result.failed')
+    // the contact names the same person as the open request: answered by the contact, it would have closed that one
+    expect(w.open()).toEqual([w.second])
+    r.dispose()
+  }, 120_000)
+
+  it('the shown request is answered elsewhere between showing and confirming: the confirmation fails', async () => {
     const w = await twoRequests()
     const r = createFlowRunner(incoming, incomingStart(w.clock.now()), incomingExecutor(w.B.port, w.B.platform))
     r.send({ type: 'decisions', entries: [w.entry(w.second)], now: w.clock.now() })
@@ -95,16 +112,20 @@ describe('a dialog accepts the request it shows (#568)', () => {
     await turns(() => (r.get() as { busy?: boolean }).busy !== true)
     await w.rest()
     expect(r.rows).toContain('asking.result.failed')
-    expect(w.open()).toEqual([w.first])
+    expect(w.open()).toEqual([])
     r.dispose()
   }, 120_000)
 
-  it('the verify flow’s counter-step with the request it shows: exactly it closes; without one, the contact’s counter-step', async () => {
+  it('the verify flow’s counter-step with the request it shows: the ended one fails and leaves the other, the open one closes', async () => {
     const w = await twoRequests()
     const exec = verifyExecutor(w.B.port, w.B.platform, { current: null })
-    const done = await exec({ id: 'ver.counter', run: 1, contactId: w.contactId, decision: w.second })
+    const gone = await exec({ id: 'ver.counter', run: 1, contactId: w.contactId, decision: w.first })
+    expect(gone).toMatchObject({ ok: false, code: 'decision-gone' })
+    await w.rest()
+    expect(w.open()).toEqual([w.second])
+    const done = await exec({ id: 'ver.counter', run: 2, contactId: w.contactId, decision: w.second })
     expect(done.ok).toBe(true)
     await w.rest()
-    expect(w.open()).toEqual([w.first])
+    expect(w.open()).toEqual([])
   }, 120_000)
 })
