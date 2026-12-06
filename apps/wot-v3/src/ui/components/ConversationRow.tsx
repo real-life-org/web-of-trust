@@ -49,8 +49,9 @@ export function ConversationRow(p: ConversationRowProps) {
             {p.time}
           </span>
         </span>
-        <span className="flex min-w-0 items-center gap-2">
-          <span className={cn('min-w-0 flex-1 truncate text-[13px]', p.pending ? 'text-warning-strong' : 'text-muted-foreground', p.action && 'pr-11')}>
+        {/* the line keeps room for the action, so the unread count stands beside it and not under it */}
+        <span className={cn('flex min-w-0 items-center gap-2', p.action && 'pr-11')}>
+          <span className={cn('min-w-0 flex-1 truncate text-[13px]', p.pending ? 'text-warning-strong' : 'text-muted-foreground')}>
             {p.preview}
           </span>
           {p.unread > 0 ? (
