@@ -37,6 +37,8 @@ export const ACT_ERRORS = {
   'threshold-unsupported': r('not-possible-yet'),
   'profile-invalid': r('profile-invalid'),
   'unknown-contact': r('unknown-contact'),
+  // a lifting gesture whose contact was joined with another since it was taken: overtaken, not run
+  'contact-joined': r('superseded'),
   // Message Tasks 0.2 (since lib 0.5.0): the app keeps an unsent message on these (PR messages)
   blocked: r('contact-blocked'),
   'not-ready': r('not-ready'),

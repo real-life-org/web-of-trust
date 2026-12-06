@@ -799,17 +799,29 @@ async function build(deps: SessionDeps, r: { store: HolderStore; app: AppDb; sea
   // serial section, entered synchronously when the gesture is taken. The last gesture taken sets the
   // target state; a record left open is completed in the same order, also after the deadline.
   const sections = new Map<string, Promise<unknown>>()
+  /** The person a contact target stands for as the last bundle shows it: the targets of its entry and of
+   *  every alias, and the entry's `joined` mark (the library's: what was joined into it so far). A target
+   *  the bundle does not hold stands for itself, with no mark. */
+  const personOf = (target: string): { readonly targets: readonly string[]; readonly joined: string | undefined } => {
+    const id = target.startsWith('c:') ? target.slice(2) : null
+    const c = id === null ? undefined : lastViews?.contacts.find((x) => x.id === id || x.aliases.includes(id))
+    return c ? { targets: [c.id, ...c.aliases].map((x) => `c:${x}`), joined: c.joined } : { targets: [target], joined: undefined }
+  }
+  /** The serial section of a person: behind whatever runs under any of its ids (a gesture taken for the
+   *  fresh contact of a second meeting before the app read the join runs under that id), and ahead of
+   *  whatever enters under any of them later. */
   const section = <T>(target: string, fn: () => Promise<T>): Promise<T> => {
-    const p = (sections.get(target) ?? Promise.resolve()).then(fn)
+    const ids = [...new Set([target, ...personOf(target).targets])]
+    const p = Promise.all(ids.map((id) => sections.get(id))).then(fn)
     const tail = p.catch(() => undefined)
-    sections.set(target, tail)
+    for (const id of ids) sections.set(id, tail)
     void tail.then(() => {
-      if (sections.get(target) === tail) sections.delete(target)
+      for (const id of ids) if (sections.get(id) === tail) sections.delete(id)
     })
     return p
   }
   /** the last gesture taken per contact while it runs: the same gesture again joins it */
-  const lastTaken = new Map<string, { readonly dedupe: string; readonly input: Readonly<Record<string, unknown>>; readonly handle: IntentHandle<unknown> }>()
+  const lastTaken = new Map<string, { readonly dedupe: string; readonly input: Readonly<Record<string, unknown>>; readonly joined: string | undefined; readonly handle: IntentHandle<unknown> }>()
   /** contacts whose recovery waits for their section: one at a time per contact */
   const recovering = new Set<string>()
   /** contacts whose next recovery is planned on the clock, with the timer's cancel */
@@ -826,11 +838,15 @@ async function build(deps: SessionDeps, r: { store: HolderStore; app: AppDb; sea
   const covers = (lanes: readonly string[], older: IntentRecord) => lanesOf(older).every((l) => lanes.includes(l))
   /** a record's place in its contact's queue; a record written before 3.0.4 has no seq and comes first */
   const place = (r: IntentRecord) => r.seq ?? 0
-  /** the open ordered records of a contact, in queue order */
-  const openOrdered = (all: Iterable<unknown>, target: string): IntentRecord[] =>
-    ([...all] as IntentRecord[]).filter((r) => r.target === target && ordered(r) && isOpen(r)).sort((a, b) => place(a) - place(b))
-  /** the open records whose order cannot be told: the same place (two without a seq, or a seq written twice) */
-  const undecidable = (open: readonly IntentRecord[]): IntentRecord[] => open.filter((r) => open.some((o) => o !== r && place(o) === place(r)))
+  /** the open ordered records under the given targets (the ids of one person), in queue order. Records
+   *  under two ids were taken before the app read their join and may share a place: among them the order
+   *  changes nothing (CONTACT-ORDER.md "A contact joined meanwhile"), so it is only fixed */
+  const openOrdered = (all: Iterable<unknown>, targets: readonly string[]): IntentRecord[] =>
+    ([...all] as IntentRecord[])
+      .filter((r) => targets.includes(r.target) && ordered(r) && isOpen(r))
+      .sort((a, b) => place(a) - place(b) || a.createdAt - b.createdAt || (a.actId < b.actId ? -1 : a.actId > b.actId ? 1 : 0))
+  /** the open records whose order cannot be told: the same place under one id (two without a seq, or a seq written twice) */
+  const undecidable = (open: readonly IntentRecord[]): IntentRecord[] => open.filter((r) => open.some((o) => o !== r && o.target === r.target && place(o) === place(r)))
   /** A journal with open ordered records of one contact whose order cannot be told was not written
    *  under the contract. The records are dropped as invalid and a diagnostic entry without content
    *  records it (CONTACT-ORDER.md "Invalid journal"). */
@@ -900,7 +916,7 @@ async function build(deps: SessionDeps, r: { store: HolderStore; app: AppDb; sea
     if (deps.faults?.hold) await deps.faults.hold('act:before', rec.actId)
     let r: ActOutcome
     try {
-      r = await gate.run((h) => spec.run(h, input, { when: rec.when, actId: rec.actId }, actContext))
+      r = await gate.run((h) => spec.run(h, input, { when: rec.when, actId: rec.actId, ...(rec.joined !== undefined ? { ifJoined: rec.joined } : {}) }, actContext))
     } catch (e) {
       const error = toAppError(e)
       // locked: the opening ended, the next one completes the record (replayOpen)
@@ -961,20 +977,27 @@ async function build(deps: SessionDeps, r: { store: HolderStore; app: AppDb; sea
   /** A gesture of the contact order, in its section: journal (every older open record it covers
    *  superseded in the same write), taken; then the queue ahead of it, oldest first, then its own
    *  attempt. A record ahead that stays open keeps this one waiting: taken, open, recovery planned. */
-  const orderedGesture = async <T>(spec: ActSpec, command: string, target: string, dedupe: string, input: Readonly<Record<string, unknown>>, actId: ActId, taken: () => void): Promise<Result<T>> => {
+  const orderedGesture = async <T>(spec: ActSpec, command: string, target: string, seen: ReturnType<typeof personOf>, dedupe: string, input: Readonly<Record<string, unknown>>, actId: ActId, taken: () => void): Promise<Result<T>> => {
     if (stopped || !gate.isOpen()) return LOCKED
     let rec: IntentRecord
     let ahead: IntentRecord[]
     try {
       await deps.faults?.probe?.('dedupe:before', actId)
-      const open = openOrdered((await app.readAll()).intents.values(), target)
+      // the queue of the person as the gesture saw it: a record under an id joined in since was not seen,
+      // is not replaced by this gesture and does not wait for it
+      const open = openOrdered((await app.readAll()).intents.values(), seen.targets)
       await deps.faults?.probe?.('dedupe:after', actId)
       const lanes = spec.lanes?.(input) ?? [command]
       // the same gesture at the end of the queue (a failure, a restart): that record and its actId;
-      // its act answers from the library's journal, never a second act (§3.4 step 1)
+      // its act answers from the library's journal, never a second act (§3.4 step 1). The same gesture
+      // on the person as it stands after a join is another: the older one saw less
       const last = open.at(-1)
-      const same = last && last.dedupe === dedupe && sameInput(last.input, input) ? last : null
-      rec = same ?? { actId, command: command as IntentRecord['command'], target, policy: spec.policyFor?.(input) ?? spec.policy, state: 'journaled', dedupe, input: structuredClone(input), when: when(), createdAt: now(), seq: (last ? place(last) : 0) + 1, attempts: 0 }
+      const same = last && last.dedupe !== undefined && keyNow(last.dedupe, last.input) === dedupe && sameInput(last.input, input) && last.joined === seen.joined ? last : null
+      rec = same ?? {
+        actId, command: command as IntentRecord['command'], target, policy: spec.policyFor?.(input) ?? spec.policy, state: 'journaled', dedupe,
+        input: structuredClone(input), when: when(), createdAt: now(), seq: (last ? place(last) : 0) + 1, attempts: 0,
+        ...(seen.joined !== undefined ? { joined: seen.joined } : {}),
+      }
       // replaced whole: every older record this gesture covers; the rest stays ahead in the queue
       const superseded = open.filter((r) => r !== same && covers(lanes, r))
       ahead = open.filter((r) => r !== same && !superseded.includes(r))
@@ -998,8 +1021,11 @@ async function build(deps: SessionDeps, r: { store: HolderStore; app: AppDb; sea
     return (await runOrdered<T>(rec, spec)).result
   }
   const orderedIntent = <T>(spec: ActSpec, command: string, target: string, dedupe: string, input: Readonly<Record<string, unknown>>): IntentHandle<T> => {
+    // the person as the gesture sees it, now: its ids and what was joined into it (the act carries the
+    // mark, the library refuses a lifting act once it changed)
+    const seen = personOf(target)
     const last = lastTaken.get(target)
-    if (last?.dedupe === dedupe) {
+    if (last?.dedupe === dedupe && last.joined === seen.joined) {
       // the same gesture again with nothing between: it joins; other inputs under the key are refused (R9-3)
       if (!sameInput(last.input, input)) return { actId: last.handle.actId, done: Promise.resolve({ ok: false, error: { kind: 'refused', code: 'superseded' } }), journaled: Promise.resolve(false) }
       return last.handle as IntentHandle<T>
@@ -1009,14 +1035,14 @@ async function build(deps: SessionDeps, r: { store: HolderStore; app: AppDb; sea
     let taken: (v: boolean) => void = () => undefined
     const journaled = new Promise<boolean>((r) => (taken = r))
     // entered now, synchronously: the order of the sections is the order of the gestures
-    const done = section(target, () => orderedGesture<T>(spec, command, target, dedupe, input, actId, () => taken(true)))
+    const done = section(target, () => orderedGesture<T>(spec, command, target, seen, dedupe, input, actId, () => taken(true)))
       .catch((e: unknown): Result<T> => ({ ok: false, error: toAppError(e) }))
       .finally(() => {
         taken(false)
         if (lastTaken.get(target)?.handle === handle) lastTaken.delete(target)
       })
     const handle: IntentHandle<T> = { actId, done, journaled }
-    lastTaken.set(target, { dedupe, input: structuredClone(input), handle: handle as IntentHandle<unknown> })
+    lastTaken.set(target, { dedupe, input: structuredClone(input), joined: seen.joined, handle: handle as IntentHandle<unknown> })
     return handle
   }
   /** Recovery of a contact's queue, in its section (timer, activation, reopening, retryIntent): every
@@ -1024,15 +1050,24 @@ async function build(deps: SessionDeps, r: { store: HolderStore; app: AppDb; sea
    *  Asked for one record (`retryIntent`, #484), the answer is that record's: its attempt's result,
    *  `unknown-outcome` while it waits behind one that stayed open, `superseded` once it is no longer
    *  open (a newer gesture replaced it meanwhile). */
-  const recoverOrdered = (target: string, asked?: ActId): Promise<Result<unknown>> => {
-    if (recovering.has(target)) return Promise.resolve({ ok: false, error: { kind: 'unavailable', reason: 'in-flight' } })
+  const recoverOrdered = async (given: string, asked?: ActId): Promise<Result<unknown>> => {
+    // the queue is the person's: without the contacts of this opening the ids of a person are not known,
+    // and two of its queues would run beside each other
+    if (lastViews === null) await sync().catch(() => undefined)
+    if (stopped || !gate.isOpen()) return LOCKED
+    if (lastViews === null) {
+      planOrdered(given)
+      return UNKNOWN
+    }
+    const target = entryKey(entries, given)
+    if (recovering.has(target)) return { ok: false, error: { kind: 'unavailable', reason: 'in-flight' } }
     recovering.add(target)
     return section(target, async (): Promise<Result<unknown>> => {
       recovering.delete(target)
       if (stopped || !gate.isOpen()) return LOCKED
       let recs: IntentRecord[]
       try {
-        const open = openOrdered((await app.readAll()).intents.values(), target)
+        const open = openOrdered((await app.readAll()).intents.values(), personOf(target).targets)
         const invalid = undecidable(open)
         // never under the contract; dropped like at opening, nothing of them runs
         if (invalid.length > 0) await dropInvalid(invalid)

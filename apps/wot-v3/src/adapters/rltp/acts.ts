@@ -12,6 +12,9 @@ import type { IntentPolicy } from './journal'
 export interface ActOpts {
   readonly when: number
   readonly actId: string
+  /** an act of the contact order: the contact's `joined` mark as the gesture saw it. The library refuses
+   *  a lifting act with `contact-joined` once it changed (CONTACT-ORDER.md "A contact joined meanwhile") */
+  readonly ifJoined?: string
 }
 
 /** what an act needs of its opening beside the holder */
@@ -193,6 +196,10 @@ function merge(a: ActResult, b: ActResult): ActResult {
   return { ok: true, outbound: [...a.outbound, ...b.outbound], events: [...a.events, ...b.events], ...(due.length ? { nextDueAt: Math.min(...due) } : {}) }
 }
 
+/** the library's answer to a lifting act whose contact had an entry or a relationship joined in since
+ *  the gesture was taken: final, the gesture did not see what the join brought */
+const JOINED = 'contact-joined'
+
 /** A state act of two library acts under part ids of the one intent (§2.7 rule 2): each part answers
  *  from the library's act journal when it committed, else it runs (CONTACT-ORDER.md "parts"). A first
  *  run and every recovery are the same call: a part never runs twice under its actId, a missing part
@@ -204,8 +211,9 @@ async function parts(h: Holder, when: number, list: readonly (readonly [string, 
   for (const [actId, run] of list) {
     const rp = await h.replay(actId, when)
     const r: ActResult = rp.ok ? { ok: true, outbound: [], events: [...rp.result.events] } : await run()
-    // a part refused after a committed one: partial, the record must stay open for this part
-    if (!r.ok) return out ? { ok: false, code: r.code, partial: true } : r
+    // a part refused after a committed one: partial, the record must stay open for this part. Not so
+    // where the contact was joined meanwhile: that answer stays, the part is not run (JOINED)
+    if (!r.ok) return out && r.code !== JOINED ? { ok: false, code: r.code, partial: true } : r
     out = out ? merge(out, r) : r
   }
   return out ?? { ok: true, outbound: [], events: [] }
@@ -381,11 +389,24 @@ export const ACTS: Partial<Record<CommandName, ActSpec>> = {
     ordered: true,
     keyContact: 1,
     lanes: () => ['block', 'star', 'groupStar'],
-    run: (h, i, o) =>
-      parts(h, o.when, [
-        [`${o.actId}:unblock`, () => h.unblock(str(i, 'contactId'), { ...o, actId: `${o.actId}:unblock` })],
-        [`${o.actId}:resume`, () => h.pauseTrust(str(i, 'contactId'), false, { ...o, actId: `${o.actId}:resume` })],
-      ]),
+    // Refused because the contact was joined meanwhile, the person keeps its block, and a block is whole:
+    // an older block this gesture replaced before it ran may have left the pause open, so the pause is
+    // set where the person is blocked (a restricting act, it asks no mark). Its failure keeps the record open
+    run: async (h, i, o) => {
+      const id = str(i, 'contactId')
+      const r = await parts(h, o.when, [
+        [`${o.actId}:unblock`, () => h.unblock(id, { ...o, actId: `${o.actId}:unblock` })],
+        [`${o.actId}:resume`, () => h.pauseTrust(id, false, { ...o, actId: `${o.actId}:resume` })],
+      ])
+      if (r.ok || r.code !== JOINED) return r
+      const whole = await parts(h, o.when, [
+        [
+          `${o.actId}:whole`,
+          async () => ((await h.contacts()).find((c) => c.id === id || c.aliases.includes(id))?.blocked ? h.pauseTrust(id, true, { when: o.when, actId: `${o.actId}:whole` }) : { ok: true, outbound: [], events: [] }),
+        ],
+      ])
+      return whole.ok ? r : { ok: false, code: whole.code, partial: true }
+    },
     outcome: () => undefined,
   },
   send: {
