@@ -8,6 +8,7 @@ import { project, type ProjectionInput } from '../../src/adapters/rltp/projectio
 import type { LogLine, MessageLine } from '../../src/adapters/rltp/app-data'
 import { EMPTY_ENCOUNTERS } from '../../src/adapters/rltp/app-data'
 import type { MessageItem, Revision } from '../../src/port'
+import { openingAnchor } from '../../src/screens/chat/first-unread'
 
 const T = Date.parse('2026-10-15T13:30:00-07:00')
 
@@ -90,6 +91,22 @@ describe('rltp projection: an alias reads as its entry', () => {
   })
 
   // ── review of #571 ──
+
+  it('the first unread message is named by the read marks the count comes from, and the conversation opens there (#589)', () => {
+    // the first and the third message (the entry's) are read, the second (the alias's) is not
+    const lines = [msg('first', T, 'bea'), msg('second', T + 1, 'bea2'), msg('third', T + 2, 'bea')]
+    const m = project(input(lines, { reads: { 'c:bea': { at: T + 2, rank: 2, tie: 'mid-third' } } }))
+    expect(m.contacts[0]?.conversation).toMatchObject({ unread: 1, firstUnread: 'msg:in:second' })
+    // under the alias's route and the known id alike; counting from the end would give the third
+    expect([openingAnchor(m.contacts, 'c:bea2'), openingAnchor(m.contacts, 'c:bea')]).toEqual(['msg:in:second', 'msg:in:second'])
+    // two unread ones with a read one between: the earlier of them
+    const two = project(input(lines, { reads: { 'c:bea2': { at: T + 1, rank: 2, tie: 'mid-second' } } }))
+    expect(two.contacts[0]?.conversation).toMatchObject({ unread: 2, firstUnread: 'msg:in:first' })
+    // nothing unread: none, the conversation opens at the bottom
+    const none = project(input(lines, { reads: { 'c:bea': { at: T + 2, rank: 2, tie: 'mid-third' }, 'c:bea2': { at: T + 2, rank: 2, tie: 'mid-third' } } }))
+    expect(none.contacts[0]?.conversation).toMatchObject({ unread: 0, firstUnread: null })
+    expect(openingAnchor(none.contacts, 'c:bea')).toBeNull()
+  })
 
   it('a counter-step that names its request puts only that one in flight: another request of the person stays open', () => {
     const prompts = [

@@ -198,6 +198,19 @@ export function unreadOf(state: WorldState, key: ConversationKey): number {
   return n
 }
 
+/** The first unread message of a sim thread: the sim's read mark is a position, the unread messages are
+ *  the last `unread` incoming ones, so it is the `unread`-th incoming message from the end; null without
+ *  unread messages, or when the count exceeds the incoming messages shown. */
+export function firstUnreadOf(items: readonly ConversationItem[], unread: number): string | null {
+  if (unread <= 0) return null
+  let seen = 0
+  for (let i = items.length - 1; i >= 0; i--) {
+    const item = items[i]
+    if (item?.kind === 'message' && item.author.kind !== 'self' && ++seen === unread) return item.id
+  }
+  return null
+}
+
 function summaryOf(
   state: WorldState,
   key: ConversationKey,
@@ -226,7 +239,8 @@ function summaryOf(
       if (d) preview = { kind: 'decision', authorLabel: null, text: '', i18n: { key: d.kind, values: decisionPreviewValues(state, d) }, at: item.at }
     }
   }
-  return { key, preview, unread: unreadOf(state, key), openDecisions, lastActivityAt, muted: false }
+  const unread = unreadOf(state, key)
+  return { key, preview, unread, firstUnread: firstUnreadOf(items, unread), openDecisions, lastActivityAt, muted: false }
 }
 
 const ACTIONS: ContactActions = {

@@ -80,6 +80,10 @@ export interface ConversationSummary {
   readonly key: ConversationKey
   readonly preview: ConversationPreview | null
   readonly unread: number
+  /** the first unread message, by the same read marks as `unread`: where the conversation opens. Null
+   *  without one. Not derivable from the count: read and unread messages can alternate (a conversation
+   *  joined from two contacts keeps the read mark of each) */
+  readonly firstUnread: string | null
   readonly openDecisions: number
   readonly lastActivityAt: number | null
   readonly muted: boolean

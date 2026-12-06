@@ -6,7 +6,7 @@ import type { ContactId, ConversationItem, ConversationKey, Decision, DecisionId
 import { clipText, useContact, useContacts, useConversation, useAnswerInvite, useDecisions, useDecline, useDraft, useFormat, useNav } from '../../hooks'
 import { useI18n, type I18n } from '../../i18n'
 import { deliveryWord } from './delivery-word'
-import { firstUnreadId, summaryOfKey } from './first-unread'
+import { openingAnchor } from './first-unread'
 import {
   CenteredNote,
   ChatHeader,
@@ -82,7 +82,7 @@ export function ConversationScreen({ conversationKey }: { conversationKey: Conve
   const [inviteFailed, setInviteFailed] = useState<DecisionId | null>(null)
   const threadFocus = useRef<HTMLDivElement>(null)
   const draft = useDraft(conversationKey)
-  // the first unread message at open: taken once, from the unread count of the list, before the open
+  // the first unread message at open: taken once, from the list's summary (the port names it), before the open
   // conversation marks everything read (useConversation); the thread opens there (ThreadScroller).
   // Derived state, set during the render that first has the conversation (React re-renders before
   // committing, so the thread never mounts without it).
@@ -100,10 +100,7 @@ export function ConversationScreen({ conversationKey }: { conversationKey: Conve
   const openDecisions = new Map<string, Decision>(decisions.status === 'ready' ? decisions.value.map((d) => [d.id, d] as const) : [])
 
   const messages = c.items
-  if (anchor === undefined) {
-    const summary = contacts.status === 'ready' ? summaryOfKey(contacts.value, conversationKey) : undefined
-    setAnchor(summary ? firstUnreadId(messages, summary.unread) : null)
-  }
+  if (anchor === undefined) setAnchor(contacts.status === 'ready' ? openingAnchor(contacts.value, conversationKey) : null)
   const latest = (() => {
     const last = messages.at(-1)
     return last && last.kind !== 'day' ? { id: last.id, mine: last.kind === 'message' && last.author.kind === 'self' } : null

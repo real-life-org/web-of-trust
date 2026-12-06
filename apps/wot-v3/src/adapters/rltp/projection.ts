@@ -253,7 +253,7 @@ function groupsOf(input: ProjectionInput, running: Set<string>, names: ReadonlyM
       myHandle: self ? memberHandle(self.anchor) : '',
       openAdmissions: g.pending.length,
       awaiting: null,
-      conversation: { key, preview: null, unread: 0, openDecisions: 0, lastActivityAt: null, muted: false },
+      conversation: { key, preview: null, unread: 0, firstUnread: null, openDecisions: 0, lastActivityAt: null, muted: false },
     }
     list.push(item)
     details.set(g.id, {
@@ -302,7 +302,7 @@ function groupsOf(input: ProjectionInput, running: Set<string>, names: ReadonlyM
       myHandle: '',
       openAdmissions: 0,
       awaiting: { contactId: inviter as ContactId | null, name: inviter !== null ? (names.get(inviter) ?? null) : null },
-      conversation: { key: `g:${j.group}`, preview: null, unread: 0, openDecisions: 0, lastActivityAt: null, muted: false },
+      conversation: { key: `g:${j.group}`, preview: null, unread: 0, firstUnread: null, openDecisions: 0, lastActivityAt: null, muted: false },
     }
     list.push(item)
     details.set(j.group, {
@@ -504,6 +504,7 @@ export function project(raw0: ProjectionInput): ReadModels {
     let day: string | null = null
     let openDecisions = 0
     let unread = 0
+    let firstUnread: string | null = null
     for (const l of visible) {
       const d = localDay(l.at, input.timeZone)
       if (d !== day) {
@@ -520,7 +521,10 @@ export function project(raw0: ProjectionInput): ReadModels {
       } else {
         items.push(messageItem(l, byMid, names, relOf))
         const mark = markOf(l)
-        if (l.dir === 'in' && (!mark || compareOrder(orderKey(l), mark) > 0)) unread++
+        if (l.dir === 'in' && (!mark || compareOrder(orderKey(l), mark) > 0)) {
+          unread++
+          firstUnread ??= l.id
+        }
       }
     }
     conversations.set(key, {
@@ -531,7 +535,7 @@ export function project(raw0: ProjectionInput): ReadModels {
       composer: !contact ? NO('not-supported') : contact.blocked ? NO('blocked') : OK,
     })
     const last = visible.at(-1)
-    summaries.set(key, { key, preview: preview(items, decisionById, names), unread, openDecisions, lastActivityAt: last ? last.at : null, muted: false })
+    summaries.set(key, { key, preview: preview(items, decisionById, names), unread, firstUnread, openDecisions, lastActivityAt: last ? last.at : null, muted: false })
   }
 
   const contactDetails = new Map<string, ContactDetail>()
@@ -613,7 +617,7 @@ export function project(raw0: ProjectionInput): ReadModels {
       sharedContacts: c.sharedContacts === undefined ? null : c.sharedContacts.map((id) => ({ id: id as ContactId, name: names.get(id) ?? null })),
       actions,
     })
-    const conversation = summaries.get(key) ?? { key, preview: null, unread: 0, openDecisions: 0, lastActivityAt: null, muted: false }
+    const conversation = summaries.get(key) ?? { key, preview: null, unread: 0, firstUnread: null, openDecisions: 0, lastActivityAt: null, muted: false }
     return { ...summary, conversation }
   })
   // contacts of other apps: a complete connection ceremony whose counterpart gave no card (Keyring,
@@ -644,7 +648,7 @@ export function project(raw0: ProjectionInput): ReadModels {
       sharedContacts: null,
       actions: { counterVerify: NONE, verifyAgain: OK, giveTrust: v.met ? NONE : NO('not-verified'), withdrawTrust: NONE, pause: NONE, invite: NONE, introduce: NONE, report: NONE, block: NONE, unblock: NONE, remove: NONE },
     })
-    contacts.push({ ...summary, conversation: { key: `c:${id}`, preview: null, unread: 0, openDecisions: 0, lastActivityAt: v.closedAt, muted: false } })
+    contacts.push({ ...summary, conversation: { key: `c:${id}`, preview: null, unread: 0, firstUnread: null, openDecisions: 0, lastActivityAt: v.closedAt, muted: false } })
   }
   contacts.sort((a, b) => (b.conversation.lastActivityAt ?? 0) - (a.conversation.lastActivityAt ?? 0) || (a.name ?? '').localeCompare(b.name ?? '') || (a.id < b.id ? -1 : 1))
 

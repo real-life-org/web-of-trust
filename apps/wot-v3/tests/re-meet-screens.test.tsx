@@ -15,7 +15,7 @@ import { iiw } from '../harness/scenarios'
 import { VerifyView } from '../src/screens/verify/VerifyScreen'
 import { MutualSheet } from '../src/screens/verify/MutualSheet'
 import { GroupInviteScreen } from '../src/screens/groups/GroupInviteScreen'
-import { summaryOfKey } from '../src/screens/chat/first-unread'
+import { openingAnchor, summaryOfKey } from '../src/screens/chat/first-unread'
 import type { VerifyState } from '../src/flows/verify'
 import { ready, writableStore } from '../src/port'
 import type { AppPort, ContactDetail, ContactId, ContactListItem, GroupDetail, GroupId, Loadable, Result, Revision } from '../src/port'
@@ -84,7 +84,7 @@ describe('an id from before the chaining', () => {
     const contacts = writableStore<Loadable<readonly ContactListItem[]>>(ready(list0.value.map((c) => (c.id === 'marcus' ? { ...c, id: 'marcus-2' as ContactId, channel: true } : c)), REV))
     const group: GroupDetail = {
       id: 'g1' as GroupId, name: 'Garten', membership: 'member', role: 'founder', knownMembers: 1, myHandle: 'h', openAdmissions: 0, awaiting: null,
-      conversation: { key: 'g:g1', preview: null, unread: 0, openDecisions: 0, lastActivityAt: null, muted: false },
+      conversation: { key: 'g:g1', preview: null, unread: 0, firstUnread: null, openDecisions: 0, lastActivityAt: null, muted: false },
       visibleMembers: [], anonymousMembers: 0, admissions: [], invitesOut: [], listed: true, vouchThreshold: 1,
       actions: { invite: { ok: true }, leave: { ok: true }, report: { ok: false, reason: 'not-supported' } },
     }
@@ -107,9 +107,11 @@ describe('an id from before the chaining', () => {
   })
 
   it('the conversation of an alias finds the known contact’s summary (its unread count)', () => {
-    const list = [{ id: 'bea', aliases: ['bea-2'], conversation: { key: 'c:bea', preview: null, unread: 2, openDecisions: 0, lastActivityAt: null, muted: false } }] as unknown as ContactListItem[]
+    const list = [{ id: 'bea', aliases: ['bea-2'], conversation: { key: 'c:bea', preview: null, unread: 2, firstUnread: 'm1', openDecisions: 0, lastActivityAt: null, muted: false } }] as unknown as ContactListItem[]
     expect(summaryOfKey(list, 'c:bea-2')?.unread).toBe(2)
     expect(summaryOfKey(list, 'c:bea')?.unread).toBe(2)
     expect(summaryOfKey(list, 'c:other')).toBeUndefined()
+    // and it opens at the first unread message the summary names
+    expect([openingAnchor(list, 'c:bea-2'), openingAnchor(list, 'c:bea'), openingAnchor(list, 'c:other')]).toEqual(['m1', 'm1', null])
   })
 })
