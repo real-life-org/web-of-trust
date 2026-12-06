@@ -30,7 +30,7 @@ const CY = member({ member: 'did:key:cy-000003', invitedBy: [inviterBea, { membe
 
 const group = (over: Partial<GroupDetail> = {}): GroupDetail => ({
   id: 'g1' as GroupId, name: 'Garten', membership: 'member', role: 'founder', knownMembers: 3, myHandle: AL.handle, openAdmissions: 0, awaiting: null,
-  conversation: { key: 'g:g1', preview: null, unread: 0, openDecisions: 0, lastActivityAt: null, muted: false },
+  conversation: { key: 'g:g1', preview: null, unread: 0, firstUnread: null, openDecisions: 0, lastActivityAt: null, muted: false },
   visibleMembers: [AL, BEA, CY], anonymousMembers: 0, admissions: [], invitesOut: [], listed: true, vouchThreshold: 1,
   actions: { invite: { ok: true }, leave: { ok: true }, report: { ok: false, reason: 'not-supported' } },
   ...over,
