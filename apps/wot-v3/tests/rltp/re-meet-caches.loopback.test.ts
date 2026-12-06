@@ -131,6 +131,32 @@ describe('the encounter caches of a joined contact are its entry’s', () => {
     expect(value(B.port.stores.contact(atB[0]!.id))?.actions.counterVerify).toEqual({ ok: true })
   }, 120_000)
 
+  it('three cards scanned a minute apart, none confirmed, joined: every id of the person gives the sent card of the third meeting', async () => {
+    const w = await world('B')
+    const cards: string[] = []
+    const ids: ContactId[] = []
+    for (let i = 0; i < 3; i++) {
+      const shown = await w.B.port.trust.showCard().done
+      if (!shown.ok) throw new Error('show')
+      const scanned = await w.A.port.trust.confirmCard(shown.value.qr).done
+      if (!scanned.ok || !scanned.value.contactId) throw new Error('scan')
+      await w.settle()
+      const sent = await w.A.port.trust.sentCardFor(scanned.value.contactId)
+      if (!sent.ok) throw new Error('sent')
+      ids.push(scanned.value.contactId)
+      cards.push(sent.value.qr)
+      await w.pass(60_000)
+    }
+    expect(new Set(cards).size).toBe(3)
+    await w.pass(4 * 60_000)
+    expect(contactsOf(w.A)).toHaveLength(1)
+    expect(contactsOf(w.A)[0]!.aliases).toHaveLength(2)
+    for (const id of ids) {
+      const sent = await w.A.port.trust.sentCardFor(id)
+      expect(sent.ok && sent.value.qr === cards[2], `asked under the id of meeting ${ids.indexOf(id) + 1}`).toBe(true)
+    }
+  }, 180_000)
+
   it('met in the ceremony, then again over a card and confirmed: no sent card is offered any more, under the alias or the known id', async () => {
     const w = await world('B')
     // first: A shows the ceremony's code, B reads it

@@ -139,17 +139,14 @@ export function ingest(input: IngestInput): IngestOutput {
     if (p.kind === 'encounter-confirm' && p.contactId !== undefined && p.expiresAt !== undefined && p.expiresAt > (counter[p.contactId]?.until ?? -Infinity)) counter[p.contactId] = { until: p.expiresAt }
   }
   const present = new Set(input.contacts.map((c) => c.id))
-  // what was kept for a contact that was joined into another is the entry's from then on: the window that
-  // ends later, and the joined contact's sent card (the joined tuple is the person's active one, Trust 6a.4;
-  // a card the entry held before was for the tuple it replaces)
+  // the window kept for a contact that was joined into another is the entry's from then on, the one that
+  // ends later holding. (A sent card stays under the contact it was made for: which of several is the
+  // person's is read when it is asked for, session.sentCard)
   for (const c of input.contacts) {
     for (const a of c.aliases) {
       const w = counter[a]
       if (w && w.until > (counter[c.id]?.until ?? -Infinity)) counter[c.id] = w
       delete counter[a]
-      const card = sent[a]
-      if (card) sent[c.id] = card
-      delete sent[a]
     }
   }
   for (const c of input.contacts) if (c.verification === 'outgoing' || c.verification === 'mutual') delete counter[c.id]
@@ -188,7 +185,8 @@ export function ingest(input: IngestInput): IngestOutput {
       if (!before.blocked && after.blocked) line(c.id, 'blocked', 'observed')
       if (before.blocked && !after.blocked) line(c.id, 'unblocked', 'observed')
     }
-    if (c.verification === 'mutual') delete sent[c.id]
+    // mutual: no way back is needed any more, under any id of the person
+    if (c.verification === 'mutual') for (const id of [c.id, ...c.aliases]) delete sent[id]
     ledgerContacts[c.id] = after
   }
 

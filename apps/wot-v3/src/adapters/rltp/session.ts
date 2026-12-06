@@ -1926,8 +1926,13 @@ async function build(deps: SessionDeps, r: { store: HolderStore; app: AppDb; sea
     },
     async sentCard(contactId) {
       const encounters = (await app.get<EncounterCache>('kv', KV.encounters)) ?? EMPTY_ENCOUNTERS
-      // kept under the entry (ingest moves a joined contact's card there): any of its ids reads it
-      return encounters.sent[entries(contactId)]?.qr ?? null
+      // a card is kept under the contact it was made for. A person joined from several contacts can hold
+      // several: the one of the latest meeting is the person's (its tuple is the active one, Trust 6a.4),
+      // asked for under any of the person's ids
+      const person = lastViews?.contacts.find((c) => c.id === entries(contactId))
+      const held = [...new Set([contactId, ...(person ? [person.id, ...person.aliases] : [])])].filter((id) => encounters.sent[id] !== undefined)
+      const latest = held.reduce<string | null>((best, id) => (best === null || (encounters.met[id]?.lastMetAt ?? -Infinity) > (encounters.met[best]?.lastMetAt ?? -Infinity) ? id : best), null)
+      return latest === null ? null : (encounters.sent[latest]?.qr ?? null)
     },
     async setProfile(input, actId) {
       const r = await gate.run((h) => h.setProfile(input.image === undefined ? { name: input.name } : { name: input.name, image: input.image }, { when: when(), actId }))
