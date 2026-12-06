@@ -6,7 +6,7 @@
 // that does) and a conversation (the library has no content in groups).
 import { useRef, useState } from 'react'
 import type { GroupDetail, GroupId, GroupInviter, GroupMember } from '../../port'
-import { useGroup, useNav, usePort } from '../../hooks'
+import { useGroup, useNav, useNavStore, usePort } from '../../hooks'
 import { useI18n } from '../../i18n'
 import type { Translations } from '../../i18n/types'
 import { DialogDescription, DialogTitle, Sheet, SheetContent } from '../../ui/primitives'
@@ -44,6 +44,7 @@ export function GroupDetailView({ group: g, onBack }: { group: GroupDetail; onBa
   const x = t.groups
   const port = usePort()
   const { send } = useNav()
+  const nav = useNavStore()
   const heading = useRef<HTMLHeadingElement>(null)
   const [leaving, setLeaving] = useState(false)
   const [busy, setBusy] = useState(false)
@@ -56,10 +57,12 @@ export function GroupDetailView({ group: g, onBack }: { group: GroupDetail; onBa
     setFailed(false)
     try {
       const r = await port.trust.leaveGroup(g.id).done
-      // the group is gone from the list: the page goes back to it
+      // the group is gone from the list: the page goes back to it, but only while it is still this
+      // group's page on top; a leave that ends after the person went elsewhere moves nobody (#586)
       if (r.ok) {
         setLeaving(false)
-        onBack()
+        const top = nav.get().stack.at(-1)
+        if (top?.kind === 'group' && top.id === g.id) onBack()
       } else setFailed(true)
     } finally {
       setBusy(false)
