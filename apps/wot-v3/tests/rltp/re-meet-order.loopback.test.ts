@@ -150,7 +150,7 @@ describe('an open record is found by the same gesture also when the join comes w
 
 describe('two confirmation requests of one person, counterVerify with the id the second came with (review of #567)', () => {
   for (const when of ['before the join', 'after the join'] as const) {
-    it(`${when}: the second request closes, the first stays open`, async () => {
+    it(`${when}: the second request closes${when === 'before the join' ? ', the first stays open' : '; the first ended with the join'}`, async () => {
       const w = await world('B')
       /** a card of B scanned by A; the request it opens at B */
       const scan = async (seen: ReadonlySet<string>) => {
@@ -168,18 +168,20 @@ describe('two confirmation requests of one person, counterVerify with the id the
       const second = await scan(new Set([first.id]))
       expect(second.contactId).not.toBe(first.contactId)
       const open = () => value(w.B.port.stores.decisions).filter((d) => d.kind === 'encounter-confirm' && d.state === 'open').map((d) => d.id)
+      expect(open().sort()).toEqual([first.id, second.id].sort())
       if (when === 'after the join') {
-        // the chaining: B's two contacts of A are one person, both requests name it, both still open
+        // the chaining: B's two contacts of A are one person. The earlier meeting's tuple is replaced and
+        // its request ends with it (lib 0.40.3); the later meeting's stays open
         await w.pass(3 * 60_000)
         expect(contactsOf(w.B)).toHaveLength(1)
+        expect(open()).toEqual([second.id])
       } else {
         expect(contactsOf(w.B)).toHaveLength(2)
       }
-      expect(open().sort()).toEqual([first.id, second.id].sort())
       // the dialog kept the id the second request came with
       expect((await w.B.port.trust.counterVerify(second.contactId).done).ok).toBe(true)
       await w.settle()
-      expect(open()).toEqual([first.id])
+      expect(open()).toEqual(when === 'after the join' ? [] : [first.id])
     }, 120_000)
   }
 })
