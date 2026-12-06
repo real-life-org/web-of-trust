@@ -55,14 +55,16 @@ the Capacitor CLI. The web bundle is built by then, so the recipe deletes them b
 
 ### Checking that F-Droid's build matches ours
 
-`repro/` holds a recipe and a script that run F-Droid's build the way its pipeline does, in
-`registry.gitlab.com/fdroid/fdroidserver:buildserver-trixie`. Set `commit:` in the recipe to the
-commit to test (it reads the repository mounted at `/src`), then:
+`repro/` holds a recipe template and a script that run F-Droid's build the way its pipeline does, in
+`registry.gitlab.com/fdroid/fdroidserver:buildserver-trixie`, from the repository mounted at `/src`.
+The script takes the commit from `COMMIT` and fills in the version of that commit's
+`android/version.properties`, as the recipe in fdroiddata must (F-Droid refuses an APK whose version
+differs from its recipe before comparing hashes):
 
 ```bash
 T=$(mktemp -d); mkdir -p "$T/metadata"
 cp repro/org.reallife.weboftrust.yml "$T/metadata/"; cp repro/run.sh "$T/"
-docker run --rm -v "$T":/work -v /path/to/web-of-trust:/src:ro \
+docker run --rm -e COMMIT=<commit> -v "$T":/work -v /path/to/web-of-trust:/src:ro \
   registry.gitlab.com/fdroid/fdroidserver:buildserver-trixie /work/run.sh
 sha256sum "$T"/org.reallife.weboftrust_*.apk   # compare with our unsigned F-Droid APK of the same commit
 ```

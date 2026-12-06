@@ -1,3 +1,4 @@
+# Template: run.sh fills in @COMMIT@ and the version of android/version.properties at that commit.
 Categories:
   - Internet
   - Security
@@ -11,9 +12,9 @@ RepoType: git
 Repo: /src
 
 Builds:
-  - versionName: 3.4.1
-    versionCode: 30401
-    commit: a8c2f6d8daaff24563f1a6a4134b211cc6fdf68c
+  - versionName: '@VERSION_NAME@'
+    versionCode: @VERSION_CODE@
+    commit: @COMMIT@
     subdir: apps/wot-v3/android/app
     sudo:
       - echo "deb https://deb.debian.org/debian forky main" > /etc/apt/sources.list.d/forky.list
@@ -35,5 +36,5 @@ Builds:
 AutoUpdateMode: Version
 UpdateCheckMode: Tags ^app-v3\.
 UpdateCheckData: apps/wot-v3/android/version.properties|VERSION_CODE=(\d+)|.|VERSION_NAME=(.+)
-CurrentVersion: 3.4.1
-CurrentVersionCode: 30401
+CurrentVersion: '@VERSION_NAME@'
+CurrentVersionCode: @VERSION_CODE@
