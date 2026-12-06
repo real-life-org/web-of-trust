@@ -22,6 +22,14 @@ export function entryIds(contacts: readonly ContactView[]): Entries {
 /** a conversation or command target (`c:<id>`) as its entry's; any other target as it is */
 export const entryKey = <K extends string>(entry: Entries, key: K): K => (key.startsWith('c:') ? (`c:${entry(key.slice(2))}` as K) : key)
 
+/** where a read mark up to a line is kept: the conversation's entry key, when the line stands in that
+ *  conversation as its entry reads it (a line booked under an id merged into the contact since does);
+ *  null when the line belongs to another conversation */
+export const readMarkKey = (entry: Entries, key: string, lineKey: string): string | null => {
+  const at = entryKey(entry, key)
+  return entryKey(entry, lineKey) === at ? at : null
+}
+
 /** a dedupe key (`command|<part>|…`) of a command on `contactId`, with the key's contact part read as its
  *  entry. `at` is where the command's key holds its contact (`acts.ts` `keyContact`; none: the key names no
  *  contact). Only that part, and only where it is the command's contact: a draft key or a group id that
