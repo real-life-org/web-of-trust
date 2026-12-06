@@ -1,6 +1,6 @@
 # App Store screenshots, English
 
-The English counterpart of `../appstore/`: the same six screens, same file names, same size (1206×2622 PNG), language `lang=en`. Used by the F-Droid `en-US` listing (`../fdroid/README.md`).
+The English counterpart of `../appstore/`: the same six screens, same file names, same size (1206×2622 PNG), language `lang=en`. Copied into the F-Droid `en-US` listing (`../fdroid/README.md`).
 
 From `apps/wot-v3`:
 

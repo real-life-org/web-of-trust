@@ -1,0 +1,40 @@
+# Template: run.sh fills in @COMMIT@ and the version of android/version.properties at that commit.
+Categories:
+  - Internet
+  - Security
+License: MIT
+SourceCode: https://github.com/real-life-org/web-of-trust
+IssueTracker: https://github.com/real-life-org/web-of-trust/issues
+
+AutoName: Web of Trust
+
+RepoType: git
+Repo: /src
+
+Builds:
+  - versionName: '@VERSION_NAME@'
+    versionCode: @VERSION_CODE@
+    commit: @COMMIT@
+    subdir: apps/wot-v3/android/app
+    sudo:
+      - echo "deb https://deb.debian.org/debian forky main" > /etc/apt/sources.list.d/forky.list
+      - apt-get update
+      - apt-get install -y -t forky nodejs npm
+      - npm install -g pnpm@9.15.4
+    gradle:
+      - yes
+    prebuild:
+      - cd ../../../..
+      - export VITE_MEDIATOR_DID=did:webvh:QmUTUkdHgppiciLpqcxkTi6Pbc9VuZzWXvH4L2Dk2dY2WL:mediator.web-of-trust.de
+      - apps/wot-v3/scripts/fdroid-prepare.sh
+    scandelete:
+      - node_modules/.pnpm/esbuild@*
+      - node_modules/.pnpm/@esbuild+*
+      - node_modules/.pnpm/@turbo+*
+      - node_modules/.pnpm/@capacitor+cli@*/node_modules/@capacitor/cli/assets
+
+AutoUpdateMode: Version
+UpdateCheckMode: Tags ^app-v3\.
+UpdateCheckData: apps/wot-v3/android/version.properties|VERSION_CODE=(\d+)|.|VERSION_NAME=(.+)
+CurrentVersion: '@VERSION_NAME@'
+CurrentVersionCode: @VERSION_CODE@

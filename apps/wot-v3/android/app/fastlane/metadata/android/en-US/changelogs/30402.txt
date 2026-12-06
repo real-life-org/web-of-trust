@@ -1,0 +1,7 @@
+First version in the official F-Droid repository. It downloads no code later: new versions come through F-Droid only.
+
+Fixes:
+* Groups you left disappear from the list.
+* The number of unread messages shows in the contact list again.
+* In the graph, lines no longer cross contacts and names.
+* Group invitations reliably appear in the conversation.

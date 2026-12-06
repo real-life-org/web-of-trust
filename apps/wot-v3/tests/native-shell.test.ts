@@ -13,8 +13,11 @@ const CHECK = path.join(APP, 'scripts', 'check-native-artifact.sh')
 
 describe('capacitor.config.ts per target', () => {
   const env = process.env.VITE_TARGET
+  const off = process.env.VITE_DISABLE_LIVE_UPDATE
   afterEach(() => {
     process.env.VITE_TARGET = env
+    if (off === undefined) delete process.env.VITE_DISABLE_LIVE_UPDATE
+    else process.env.VITE_DISABLE_LIVE_UPDATE = off
     vi.resetModules()
   })
 
@@ -46,6 +49,24 @@ describe('capacitor.config.ts per target', () => {
     // iOS: the web view shrinks to the space above the keyboard, so the header of a screen stays in view
     expect(c.plugins?.Keyboard).toEqual({ resize: 'native' })
     expect(c.webDir).toBe(`dist-${target}`)
+  })
+
+  it('the APK of the official F-Droid repository (VITE_DISABLE_LIVE_UPDATE=true): every other plugin, the live-update plugin left out with its configuration', async () => {
+    process.env.VITE_DISABLE_LIVE_UPDATE = 'true'
+    const c = await load('fdroid')
+    expect(c.includePlugins).toEqual([
+      '@capacitor/app',
+      '@capacitor/clipboard',
+      '@capacitor/filesystem',
+      '@capacitor/keyboard',
+      '@capacitor/local-notifications',
+      '@capacitor/share',
+      '@real-life-org/capacitor-zxing-scanner',
+      'capacitor-email-composer',
+    ])
+    expect(c.plugins).not.toHaveProperty('LiveUpdate')
+    expect(c.plugins?.Keyboard).toEqual({ resize: 'native' })
+    expect(c.webDir).toBe('dist-fdroid')
   })
 
   it('the client verifies envelopes with the committed OTA public key', async () => {
