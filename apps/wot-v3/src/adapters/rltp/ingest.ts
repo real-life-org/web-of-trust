@@ -95,8 +95,9 @@ export function applyEncounterEvents(
         break
       }
       case 'encounter.scanned':
-        // numbered in the order made: of several cards of one person the last is its active meeting's
-        sent[e.contactId] = { qr: encodeCardLink(e.card), n: Math.max(0, ...Object.values(sent).map((x) => x.n ?? 0)) + 1 }
+        // with the place of its scan in the library's commits: the event's own, the same however often it
+        // is processed (an act's finish and the sync both do)
+        sent[e.contactId] = { qr: encodeCardLink(e.card), seq: e.commitSeq }
         break
       case 'encounter.recorded': {
         recorded.add(e.contactId)

@@ -7,6 +7,7 @@ import type { ContactId } from '../../src/port'
 import { secret } from '../../src/port'
 import { memoryCarrier } from '../../src/adapters/rltp'
 import { EMPTY_ENCOUNTERS, sentCardOf } from '../../src/adapters/rltp/app-data'
+import { applyEncounterEvents } from '../../src/adapters/rltp/ingest'
 import { virtualClock } from '../../src/platform/fake'
 import { LOOPBACK_PASSPHRASE, LOOPBACK_PHRASES, loopbackDevice, type LoopbackDevice } from '../../harness/loopback'
 import { contactsOf, detailOf, meetAgain, onlyContact, value, world } from './re-meet.world'
@@ -217,21 +218,49 @@ describe('the sent card of a person with several (sentCardOf)', () => {
   const met = (at: number) => ({ metAt: at, lastMetAt: at })
   const orders = (xs: readonly string[]): string[][] => (xs.length <= 1 ? [[...xs]] : xs.flatMap((x) => orders(xs.filter((y) => y !== x)).map((rest) => [x, ...rest])))
 
-  it('three cards at one device time: the one made last, whatever id is asked first (review of #591)', () => {
-    const cache = { ...EMPTY_ENCOUNTERS, sent: { a: { qr: 'card 1', n: 1 }, b: { qr: 'card 2', n: 2 }, c: { qr: 'card 3', n: 3 } }, met: { a: met(5), b: met(5), c: met(5) } }
+  it('three cards at one device time: the one scanned last, whatever id is asked first (review of #591)', () => {
+    const cache = { ...EMPTY_ENCOUNTERS, sent: { a: { qr: 'card 1', seq: '8' }, b: { qr: 'card 2', seq: '9' }, c: { qr: 'card 3', seq: '10' } }, met: { a: met(5), b: met(5), c: met(5) } }
     for (const ids of orders(['a', 'b', 'c'])) expect(sentCardOf(cache, ids), ids.join()).toBe('card 3')
   })
 
-  it('cards kept before the numbering: by the time of their meeting; with equal times one answer for every id asked', () => {
+  it('cards kept before their scan’s place was: by the time of their meeting; with equal times one answer for every id asked', () => {
     const apart = { ...EMPTY_ENCOUNTERS, sent: { a: { qr: 'card 1' }, b: { qr: 'card 2' }, c: { qr: 'card 3' } }, met: { a: met(1), b: met(3), c: met(2) } }
     for (const ids of orders(['a', 'b', 'c'])) expect(sentCardOf(apart, ids), ids.join()).toBe('card 2')
     const tied = { ...apart, met: { a: met(5), b: met(5), c: met(5) } }
     expect(new Set(orders(['a', 'b', 'c']).map((ids) => sentCardOf(tied, ids))).size).toBe(1)
   })
 
-  it('a numbered card is later than one kept before the numbering; none held: none', () => {
-    const mixed = { ...EMPTY_ENCOUNTERS, sent: { a: { qr: 'old' }, b: { qr: 'new', n: 1 } }, met: { a: met(9), b: met(1) } }
+  it('a card with its scan’s place is later than one kept before; none held: none', () => {
+    const mixed = { ...EMPTY_ENCOUNTERS, sent: { a: { qr: 'old' }, b: { qr: 'new', seq: '1' } }, met: { a: met(9), b: met(1) } }
     for (const ids of orders(['a', 'b'])) expect(sentCardOf(mixed, ids)).toBe('new')
     expect(sentCardOf(EMPTY_ENCOUNTERS, ['a', 'b'])).toBeNull()
+  })
+})
+
+describe('the same scan processed again keeps its place (review of #591)', () => {
+  const scan = (contactId: string, commitSeq: string) => ({ type: 'encounter.scanned', eventId: `ev-${contactId}`, commitSeq, contactId, card: { name: contactId } }) as never
+  const cardOf = (cache: ReturnType<typeof applyEncounterEvents>, ids: string[]) => sentCardOf(cache, ids)
+
+  it('A scanned, B scanned, A processed again: under every id still B’s card, also from the stored cache', () => {
+    const a = scan('a', '11')
+    const b = scan('b', '12')
+    const first = applyEncounterEvents(EMPTY_ENCOUNTERS, [a], 100)
+    const second = applyEncounterEvents(first, [b], 100)
+    const cardB = cardOf(second, ['b'])
+    expect(cardB).not.toBeNull()
+    expect(cardOf(second, ['a', 'b'])).toBe(cardB)
+    // the act's finish and the sync both process the event: once more, alone and together with B's
+    for (const again of [applyEncounterEvents(second, [a], 200), applyEncounterEvents(second, [a, b, a], 200), applyEncounterEvents(applyEncounterEvents(second, [a], 200), [a], 300)]) {
+      expect(again.sent).toEqual(second.sent)
+      for (const ids of [['a', 'b'], ['b', 'a']]) expect(cardOf(again, ids), ids.join()).toBe(cardB)
+      // as it is stored and read at the next opening
+      const stored = JSON.parse(JSON.stringify({ ...EMPTY_ENCOUNTERS, sent: again.sent, met: again.met })) as typeof EMPTY_ENCOUNTERS
+      expect(sentCardOf(stored, ['a', 'b'])).toBe(cardB)
+    }
+  })
+
+  it('a commit number with more digits is later (9 before 10)', () => {
+    const cache = applyEncounterEvents(applyEncounterEvents(EMPTY_ENCOUNTERS, [scan('a', '9')], 100), [scan('b', '10')], 100)
+    for (const ids of [['a', 'b'], ['b', 'a']]) expect(sentCardOf(cache, ids)).toBe(cache.sent.b?.qr)
   })
 })

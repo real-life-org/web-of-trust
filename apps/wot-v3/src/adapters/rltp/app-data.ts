@@ -7,9 +7,10 @@ import type { ConversationKey, DecisionResolution, DeliveryState, SystemItem, Sy
 export interface EncounterCache {
   /** own displayed cards by challenge value */
   readonly own: Readonly<Record<string, { readonly qr: string; readonly issuedAt: number; readonly expiresAt: number }>>
-  /** sent cards per contact until mutual (the optical return path). `n`: the order the cards were made in
-   *  on this device (greater: later); a card kept by a version before it has none */
-  readonly sent: Readonly<Record<string, { readonly qr: string; readonly n?: number }>>
+  /** sent cards per contact until mutual (the optical return path). `seq`: where the card's scan stands in
+   *  the library's order of commits (its event's commitSeq, a decimal; greater: later). It belongs to the
+   *  scan, so processing the same event again changes nothing. A card kept by a version before it has none */
+  readonly sent: Readonly<Record<string, { readonly qr: string; readonly seq?: string }>>
   /** first and last encounter per contact, from encounter.recorded (a contact joined into another keeps its own; the projection reads them through the entry's aliases) */
   readonly met: Readonly<Record<string, { readonly metAt: number; readonly lastMetAt: number }>>
   /** sent card anchor → contact, from own optical captures (a repeated capture reports no contact, N9) */
@@ -141,17 +142,27 @@ export const KV = {
   connectAttempts: 'connect-attempts',
 } as const
 
+/** two decimals of the library (commitSeq) compared: negative, zero or positive */
+const compareDec = (a: string, b: string): number => (a.length !== b.length ? a.length - b.length : a < b ? -1 : a > b ? 1 : 0)
+
 /** The sent card of a person, asked for under any of its ids (`ids`: the entry and its aliases). A card is
  *  kept under the contact it was made for; a person joined from several contacts can hold several. The one
- *  made last is the person's (its meeting's tuple is the active one, Trust 6a.4). Cards a version before the
- *  numbering kept are told apart by the time of their meeting, then by their id: one answer whatever id was
- *  asked, also with equal times. Null: none. */
+ *  scanned last is the person's, by the place of its scan in the library's commits. Cards a version before
+ *  that kept are older than any with a place, and among themselves told apart by the time of their meeting,
+ *  then by their id: one answer whatever id was asked, also with equal times. Null: none. (Whether that
+ *  meeting's record still takes a counter-step is the library's to know.) */
 export function sentCardOf(encounters: EncounterCache, ids: readonly string[]): string | null {
-  const rank = (id: string): readonly [number, number, string] => [encounters.sent[id]?.n ?? 0, encounters.met[id]?.lastMetAt ?? 0, id]
-  const later = (a: string, b: string) => {
-    const [an, at, ai] = rank(a)
-    const [bn, bt, bi] = rank(b)
-    return an !== bn ? an > bn : at !== bt ? at > bt : ai > bi
+  const later = (a: string, b: string): boolean => {
+    const sa = encounters.sent[a]?.seq
+    const sb = encounters.sent[b]?.seq
+    if (sa !== undefined || sb !== undefined) {
+      if (sa === undefined || sb === undefined) return sa !== undefined
+      const c = compareDec(sa, sb)
+      if (c !== 0) return c > 0
+    }
+    const ta = encounters.met[a]?.lastMetAt ?? 0
+    const tb = encounters.met[b]?.lastMetAt ?? 0
+    return ta !== tb ? ta > tb : a > b
   }
   const latest = ids.filter((id) => encounters.sent[id] !== undefined).reduce<string | null>((best, id) => (best === null || later(id, best) ? id : best), null)
   return latest === null ? null : (encounters.sent[latest]?.qr ?? null)
