@@ -92,6 +92,17 @@ describe('rltp projection: an alias reads as its entry', () => {
 
   // ── review of #571 ──
 
+  it('the contact a system line is about is read as its entry, in the contact’s conversation and in another', () => {
+    const lines: LogLine[] = [
+      { kind: 'system', id: 'sys:1', key: 'c:bea2', at: T, system: 'mutual', basis: 'event', subject: 'bea2' },
+      { kind: 'system', id: 'sys:2', key: 'g:garten', at: T + 1, system: 'mutual', basis: 'event', subject: 'bea2' },
+    ]
+    const m = project(input(lines))
+    const subjects = (key: string) => (m.conversations.get(key as never)?.items ?? []).flatMap((i) => (i.kind === 'system' ? [i.subject ?? null] : []))
+    expect(subjects('c:bea')).toEqual(['bea'])
+    expect(subjects('g:garten')).toEqual(['bea'])
+  })
+
   it('the first unread message is named by the read marks the count comes from, and the conversation opens there (#589)', () => {
     // the first and the third message (the entry's) are read, the second (the alias's) is not
     const lines = [msg('first', T, 'bea'), msg('second', T + 1, 'bea2'), msg('third', T + 2, 'bea')]

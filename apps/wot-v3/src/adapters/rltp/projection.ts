@@ -410,9 +410,12 @@ function byEntry(raw: ProjectionInput, entry: Entries): ProjectionInput {
   // no alias: nothing to read differently, every record stays the one the app holds
   if (entry.none) return raw
   const key = <K extends string>(k: K): K => entryKey(entry, k)
+  // a line's conversation, a message's sender and the contact a system line is about
   const line = (l: LogLine): LogLine => {
-    if (key(l.key) === l.key && (l.kind !== 'message' || entry(l.contactId) === l.contactId)) return l
-    return l.kind === 'message' ? { ...l, key: key(l.key), contactId: entry(l.contactId) } : { ...l, key: key(l.key) }
+    const k = key(l.key)
+    if (l.kind === 'message') return k === l.key && entry(l.contactId) === l.contactId ? l : { ...l, key: k, contactId: entry(l.contactId) }
+    if (l.kind === 'system' && l.subject !== undefined && entry(l.subject) !== l.subject) return { ...l, key: k, subject: entry(l.subject) }
+    return k === l.key ? l : { ...l, key: k }
   }
   const intent = (r: IntentRecord): IntentRecord => {
     const contactId = r.input && typeof r.input.contactId === 'string' ? r.input.contactId : null
