@@ -1,6 +1,7 @@
 // App Store screenshots of Web of Trust (store-assets/appstore/README.md): the workbench page (the real
 // app on the real library, the VTI mediator double, offline), five people who met and trusted each
-// other, so the graph and the shared contacts show a real network. German, light. One phone is shot
+// other, so the graph and the shared contacts show a real network. Light; German by default,
+// English with WOT_APPSTORE_LANG=en (store-assets/appstore-en, used by the F-Droid en-US listing). One phone is shot
 // in its own frame of 402×874 CSS pixels; with device scale factor 3 every PNG is 1206×2622 (iPhone
 // 6.3", the size App Store Connect asks for). Runs only with WOT_APPSTORE_DIR (the output folder).
 import { expect, test, type FrameLocator, type Page } from '@playwright/test'
@@ -8,6 +9,30 @@ import { expect, test, type FrameLocator, type Page } from '@playwright/test'
 test.skip(!process.env.WOT_APPSTORE_DIR, 'App Store screenshots only with WOT_APPSTORE_DIR')
 
 const OUT = process.env.WOT_APPSTORE_DIR ?? ''
+const LANG = process.env.WOT_APPSTORE_LANG === 'en' ? 'en' : 'de'
+/** the app's own labels (src/i18n/{de,en}.ts) the walk clicks through, and the conversation shown */
+const L = {
+  de: {
+    contacts: 'Kontakte', verify: 'Persönlich verifizieren', scan: 'Code scannen',
+    messageTo: (n: string) => `Nachricht an ${n}`, send: 'Senden', delivered: /Angekommen/, shared: 'Gemeinsame Kontakte',
+    lines: [
+      'Schön, dass wir uns heute auf dem Markt getroffen haben!',
+      'Fand ich auch. Lea kennst du ja schon, oder?',
+      'Ja, seit dem Sommerfest. Donnerstag Kaffee zu dritt?',
+      'Gern, ich frag sie!',
+    ],
+  },
+  en: {
+    contacts: 'Contacts', verify: 'Verify in person', scan: 'Scan code',
+    messageTo: (n: string) => `Message ${n}`, send: 'Send', delivered: /Delivered/, shared: 'Contacts in common',
+    lines: [
+      'Great that we met at the market today!',
+      'Same here. You already know Lea, right?',
+      'Yes, since the summer party. Coffee for three on Thursday?',
+      "Sure, I'll ask her!",
+    ],
+  },
+}[LANG]
 const FRAME = { width: 402, height: 874 }
 const PEOPLE = 'jonas,noah,lea,mara,sam'
 const MET = 'jonas-noah,jonas-lea,jonas-mara,jonas-sam,noah-lea,lea-mara,mara-sam,noah-sam'
@@ -54,7 +79,7 @@ async function phone(page: Page, id: string): Promise<FrameLocator> {
     { id, w: FRAME.width, h: FRAME.height },
   )
   const f = page.frameLocator('iframe[name=shot]')
-  await expect(f.getByRole('heading', { name: 'Kontakte' })).toBeVisible({ timeout: 30_000 })
+  await expect(f.getByRole('heading', { name: L.contacts })).toBeVisible({ timeout: 30_000 })
   return f
 }
 
@@ -66,34 +91,34 @@ async function shot(page: Page, file: string) {
 
 test('App Store screenshots: code, contacts, shared contacts, conversation, graph, trust', async ({ page }) => {
   await page.setViewportSize({ width: 1400, height: 1000 })
-  const q = new URLSearchParams({ scenario: 'workbench', theme: 'light', lang: 'de', tz: 'Europe/Berlin', people: PEOPLE, met: MET })
+  const q = new URLSearchParams({ scenario: 'workbench', theme: 'light', lang: LANG, tz: 'Europe/Berlin', people: PEOPLE, met: MET })
   await page.goto(`/?${q.toString()}`)
   await expect(page.getByRole('heading', { name: /Workbench/ })).toBeVisible({ timeout: 90_000 })
   await trustAll(page)
 
   // 01: Noah shows his code
   const noah = await phone(page, 'noah')
-  await noah.getByRole('button', { name: 'Persönlich verifizieren' }).click()
-  await expect(noah.getByRole('button', { name: 'Code scannen' })).toBeVisible()
+  await noah.getByRole('button', { name: L.verify }).click()
+  await expect(noah.getByRole('button', { name: L.scan })).toBeVisible()
   await shot(page, '01-begegnung-code.png')
 
   // 04: a short conversation Jonas ↔ Noah, each message from its own phone
   const lines: Array<['jonas' | 'noah', string]> = [
-    ['jonas', 'Schön, dass wir uns heute auf dem Markt getroffen haben!'],
-    ['noah', 'Fand ich auch. Lea kennst du ja schon, oder?'],
-    ['jonas', 'Ja, seit dem Sommerfest. Donnerstag Kaffee zu dritt?'],
-    ['noah', 'Gern, ich frag sie!'],
+    ['jonas', L.lines[0]],
+    ['noah', L.lines[1]],
+    ['jonas', L.lines[2]],
+    ['noah', L.lines[3]],
   ]
   for (const [who, text] of lines) {
     const f = await phone(page, who)
     await f.getByRole('button', { name: who === 'jonas' ? /^Noah Lindqvist/ : /^Jonas Weber/ }).first().click()
-    await f.getByRole('textbox', { name: who === 'jonas' ? 'Nachricht an Noah' : 'Nachricht an Jonas' }).fill(text)
-    await f.getByRole('button', { name: 'Senden' }).click()
-    await expect(f.getByText(/Angekommen/).last()).toBeVisible({ timeout: 60_000 })
+    await f.getByRole('textbox', { name: L.messageTo(who === 'jonas' ? 'Noah' : 'Jonas') }).fill(text)
+    await f.getByRole('button', { name: L.send }).click()
+    await expect(f.getByText(L.delivered).last()).toBeVisible({ timeout: 60_000 })
   }
   let jonas = await phone(page, 'jonas')
   await jonas.getByRole('button', { name: /^Noah Lindqvist/ }).first().click()
-  await expect(jonas.getByText('Gern, ich frag sie!').last()).toBeVisible({ timeout: 30_000 })
+  await expect(jonas.getByText(L.lines[3]).last()).toBeVisible({ timeout: 30_000 })
   await shot(page, '04-gespraech.png')
 
   // 02: Jonas's contacts
@@ -103,7 +128,7 @@ test('App Store screenshots: code, contacts, shared contacts, conversation, grap
   // 03: Lea's details: shared contacts, trust given and received
   await jonas.getByRole('button', { name: /^Lea Brandt/ }).first().click()
   await jonas.getByRole('button', { name: /^Lea Brandt.*, Details$/ }).click()
-  await expect(jonas.getByText('Gemeinsame Kontakte')).toBeVisible({ timeout: 30_000 })
+  await expect(jonas.getByText(L.shared)).toBeVisible({ timeout: 30_000 })
   await shot(page, '03-gemeinsame-kontakte.png')
 
   // 05: the graph

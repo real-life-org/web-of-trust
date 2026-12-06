@@ -54,6 +54,7 @@ export type ActiveFlow =
 export type { FlowOverride } from './flow-override'
 import type { FlowOverride, Hint } from './flow-override'
 import { VerifyView } from '../screens/verify/VerifyScreen'
+import { LoginView } from '../screens/login/LoginScreen'
 import { MutualSheet } from '../screens/verify/MutualSheet'
 import { CounterSheet } from '../screens/contacts/CounterSheet'
 import { FlowPage } from '../ui/components'
@@ -345,7 +346,7 @@ const noop = () => {}
 
 /** the frame a catalog state has in the app; the catalog's world is an open identity */
 export function overrideFrame(o: Exclude<FlowOverride, { flow: 'status' }>): 'app' | 'standalone' {
-  const kind: IdentityFlowKind | null = o.flow === 'verify' || o.flow === 'verifySheet' || o.flow === 'report' ? null : o.flow
+  const kind: IdentityFlowKind | null = o.flow === 'verify' || o.flow === 'verifySheet' || o.flow === 'report' || o.flow === 'login' ? null : o.flow
   return kind ? identityFrame(kind, true) : 'app'
 }
 
@@ -371,6 +372,8 @@ function OverrideView({ override: o }: { override: FlowOverride }) {
       return <VerifySheetCatalogView override={o} />
     case 'report':
       return <ReportCatalogView state={o.state} blocked={o.blocked ?? false} />
+    case 'login':
+      return <LoginView state={o.state} send={noop} />
   }
 }
 

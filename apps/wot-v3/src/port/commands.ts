@@ -5,6 +5,7 @@
 import type { AppError } from './errors'
 import type { ActId, Brand, CardRef, ConnectionId, ContactId, ConversationKey, DecisionId, GroupId, MemberRef, MessageId } from './ids'
 import type { AuthorLabel, DeliveryState, TrustClass, ClassSetting } from './models'
+import type { LoginAnswer, LoginOpened, LoginServiceView } from './login'
 
 export interface IntentHandle<T> {
   readonly actId: ActId
@@ -191,15 +192,19 @@ export interface TrustCommands {
   // later, gated by capabilities
   introduce(requesterId: ContactId, targetId: ContactId): IntentHandle<void>
 
-  // Login into a web app (EXPERIMENTAL, library deviation D6): sign the answer to a SIOPv2-shaped
-  // request with the identity toward this web app and post it to the web app; `name`: the own name
-  // goes along. Not an intent: nothing is stored, a lost answer is answered again by the person.
-  answerLogin(raw: string, opts: { name?: string | null; picture?: string | null }): Promise<Result<LoginOutcome>>
+  // Login at a service (EXPERIMENTAL; port/login.ts). Not intents: the library keeps the decision in
+  // its own journal, and one request is decided once. None of the four rejects.
+  /** read the link, fetch and verify the service's log and its request; nothing is sent */
+  openLogin(raw: string): Promise<LoginOpened>
+  /** the person said yes; `give`: which of name and picture go along, both stated */
+  confirmLogin(id: string, give: { readonly name: boolean; readonly picture: boolean }): Promise<LoginAnswer>
+  /** the person said no: decides the request and tries to tell the service */
+  cancelLogin(id: string): Promise<LoginAnswer>
+  /** the page left an opened request undecided: its id is good for nothing any more */
+  releaseLogin(id: string): void
+  /** the services this device holds an identifier for, by host */
+  logins(): Promise<Result<readonly LoginServiceView[]>>
 }
-
-/** What the web app answered: logged in on the device that showed the code (`done`), or, for a
- *  same-device request, an address on the web app's origin the app opens in the browser (`return`). */
-export type LoginOutcome = { readonly kind: 'done' } | { readonly kind: 'return'; readonly url: string }
 
 /** Intent recovery, separate from document retry. Acts only on journal entries. */
 export interface IntentCommands {

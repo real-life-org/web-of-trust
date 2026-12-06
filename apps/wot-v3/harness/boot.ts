@@ -30,6 +30,7 @@ import { SCENARIOS, iiw } from './scenarios'
 import { catalogEntry, TEST_PHRASE } from './catalog'
 import { VERIFY_CATALOG } from './catalog-verify'
 import { REPORT_CATALOG, REPORT_SAMPLE_MESSAGES, REPORT_SAMPLE_NAME } from './catalog-report'
+import { LOGIN_CATALOG } from './catalog-login'
 
 /** The loopback scenarios with two phones (harness/pair.tsx): not met yet, and met with messages. */
 const PAIR_SCENARIOS = ['encounter', 'conversation', 'blocked']
@@ -155,7 +156,7 @@ export async function bootHarness(url: URL): Promise<Composition | HarnessPage> 
     open: isKey(open) ? open : null,
   }
   const entry =
-    catalogEntry(p.get('catalog')) ?? VERIFY_CATALOG.find((e) => e.id === p.get('catalog')) ?? REPORT_CATALOG.find((e) => e.id === p.get('catalog')) ?? null
+    catalogEntry(p.get('catalog')) ?? VERIFY_CATALOG.find((e) => e.id === p.get('catalog')) ?? REPORT_CATALOG.find((e) => e.id === p.get('catalog')) ?? LOGIN_CATALOG.find((e) => e.id === p.get('catalog')) ?? null
   if (entry?.override.flow === 'report') window.__wotReportSample = { name: REPORT_SAMPLE_NAME, messages: REPORT_SAMPLE_MESSAGES }
   const webCover = p.get('cover') === 'web'
   if (entry) {

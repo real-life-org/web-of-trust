@@ -21,4 +21,6 @@ From `apps/wot-v3`:
 WOT_APPSTORE_DIR=store-assets/appstore pnpm exec playwright test -c playwright.screenshots.config.ts appstore
 ```
 
+`WOT_APPSTORE_LANG=en` takes the English set (`../appstore-en/`).
+
 The config builds the harness and serves it on port 5291 (`WOT_SHOTS_PORT` to change it). Without `WOT_APPSTORE_DIR` the spec is skipped. The QR code, the dates and the times differ on every run.

@@ -1,0 +1,30 @@
+Web of Trust saves people as contacts when you meet. Encounters and trust grow into a network that lives only on your phones.
+
+<b>Meeting</b>
+One person shows a QR code, the other scans it. Once the first person confirms, you are verified with each other. You can also connect through a link without meeting; such a contact stays unconfirmed until you meet and scan. There is no search for other people and no public content.
+
+<b>Trust</b>
+After meeting, you decide whether to trust the person. The app tells you first what you disclose by trusting. In the advanced settings you choose one by one what you share.
+
+<b>Shared contacts and graph</b>
+A person who trusts you shows you the contacts you have in common. The Graph tab shows your network as your phone knows it: your contacts and how they are connected with each other.
+
+<b>Messages</b>
+You write messages to your contacts. They are end-to-end encrypted. A relay service holds them, encrypted, until the other phone picks them up and confirms receipt; then it deletes them. Messages that are not picked up are deleted after 7 days. It cannot read them. After that they are stored only on the two phones.
+
+<b>Groups</b>
+You found a group and invite contacts. Whoever accepts becomes a member once the answer from the person who invited them has arrived. Everyone in the group sees who invited whom.
+
+<b>Log in to web apps (experimental)</b>
+With the app you log in to web apps that support it. The web app sees an identifier that is valid only there and, if you want, your name and picture.
+
+<b>No account</b>
+No email address, no phone number, no password on a server. Your identity is created on the phone from 12 Magic Words. With them you restore it on a new phone; contacts and messages do not come along. There is no cloud backup.
+
+<b>Not included</b>
+No ads, no analytics, no tracking.
+
+<b>Not yet included</b>
+• The same identity on several devices
+
+Free software (MIT license): github.com/real-life-org/web-of-trust
