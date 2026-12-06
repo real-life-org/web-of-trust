@@ -25,11 +25,6 @@ jobs:
       core_tag: ${{ steps.release.outputs['packages/wot-core--tag_name'] }}
       adapter_yjs_tag: ${{ steps.release.outputs['packages/adapter-yjs--tag_name'] }}
       adapter_automerge_tag: ${{ steps.release.outputs['packages/adapter-automerge--tag_name'] }}
-      # Die App ist eine eigene release-please-Komponente (component "app") →
-      # Tag app-vX.Y.Z. Der loest build-on-tag NICHT von selbst aus (GITHUB_TOKEN-
-      # Tags triggern keine Workflows, s.u.) — deshalb der Dispatch-Job unten.
-      app_released: ${{ steps.release.outputs['apps/demo--release_created'] }}
-      app_tag: ${{ steps.release.outputs['apps/demo--tag_name'] }}
       # Die drei Dienste gehen nur als Docker-Image raus, nie ueber publish.yml.
       # Der Dispatcher unten braucht sie trotzdem: ohne sie sieht ein
       # Service-only-Release wie "gar nichts released" aus und der
@@ -76,9 +71,8 @@ jobs:
           YJS_TAG: ${{ needs.release-please.outputs.adapter_yjs_tag }}
           AUTOMERGE_RELEASED: ${{ needs.release-please.outputs['adapter-automerge_released'] }}
           AUTOMERGE_TAG: ${{ needs.release-please.outputs.adapter_automerge_tag }}
-          # Fuer den started=0-Fall: nur ein NACHGEWIESENES Release von App oder
-          # Dienst erklaert, dass kein npm-Paket dabei war.
-          APP_RELEASED: ${{ needs.release-please.outputs.app_released }}
+          # Fuer den started=0-Fall: nur ein NACHGEWIESENES Release eines Dienstes
+          # erklaert, dass kein npm-Paket dabei war.
           RELAY_RELEASED: ${{ needs.release-please.outputs.relay_released }}
           VAULT_RELEASED: ${{ needs.release-please.outputs.vault_released }}
           PROFILES_RELEASED: ${{ needs.release-please.outputs.profiles_released }}
@@ -88,28 +82,6 @@ jobs:
         # blieb #378 unentdeckt.
         run: ./scripts/release/dispatch-publish.sh
 
-  # Wurde die APP released (Tag app-vX.Y.Z), den nativen Build anstossen. Gleiche
-  # Logik wie oben bei publish.yml: ein GITHUB_TOKEN-Tag triggert build-on-tag
-  # nicht von selbst, workflow_dispatch schon. build-on-tag checkt inputs.tag aus,
-  # also traegt build-info.commit den Tag-Commit — genau worauf die Signier-
-  # Pipeline (verify_attested_artifact) bindet. Signiert/deployt wird danach auf
-  # dem Server (Key-Verwahrung): docker compose run --rm signer|play-publish.
-  trigger-app-build:
-    needs: release-please
-    if: needs.release-please.outputs.app_released == 'true'
-    runs-on: ubuntu-latest
-    permissions:
-      actions: write
-    steps:
-      - name: build-on-tag fuer den App-Tag anstossen
-        env:
-          GH_TOKEN: ${{ github.token }}
-          APP_TAG: ${{ needs.release-please.outputs.app_tag }}
-        run: |
-          set -euo pipefail
-          if [ -z "$APP_TAG" ]; then
-            echo "ABBRUCH: app_released=true, aber kein app_tag-Output (Schema-Aenderung?)." >&2
-            exit 1
-          fi
-          echo "starte build-on-tag fuer $APP_TAG"
-          gh workflow run build-on-tag.yml --repo "$GITHUB_REPOSITORY" -f tag="$APP_TAG"
+# Kein App-Release hier: die Gen-2-App (apps/demo, 0.x) ist abgeloest und keine
+# release-please-Komponente mehr. Die App (apps/wot-v3) wird von Hand mit einem
+# app-v3.*-Tag veroeffentlicht (docs/RELEASING.md); build-on-tag baut sie.

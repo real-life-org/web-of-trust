@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Android build from a release tag for the v3 app (app-v3.* and later; app-v0/1/2 stay with
-# scripts/release/build-android.sh and apps/demo). Called by .github/workflows/build-on-tag.yml, runs
-# the same locally. Writes the artifact the signing service wot-release expects from the Gen-2 run, in
-# the same format: out/release/ (repository root) with the unsigned AAB and APK, build-info.json and
+# Android build from a release tag for the app (app-v3.* and later; app-v0/1/2 were the retired Gen-2
+# app in apps/demo and are refused). Called by .github/workflows/build-on-tag.yml, runs the same
+# locally. Writes the artifact the signing service wot-release expects, in the format it checks:
+# out/release/ (repository root) with the unsigned AAB and APK, build-info.json and
 # SHA256SUMS (`sha256sum ./*`); the workflow uploads it as android-<tag>.
 #
 # What it guarantees:
@@ -42,7 +42,7 @@ if [[ ! "$WANT" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
   abort "tag '$TAG': the version '$WANT' is not major.minor.patch"
 fi
 _MJ=$((10#${BASH_REMATCH[1]})); _MN=$((10#${BASH_REMATCH[2]})); _PT=$((10#${BASH_REMATCH[3]}))
-[ "$_MJ" -ge 3 ] || abort "tag '$TAG' is a Gen-2 tag (major < 3): scripts/release/build-android.sh builds it from apps/demo"
+[ "$_MJ" -ge 3 ] || abort "tag '$TAG' is a Gen-2 tag (major < 3): the Gen-2 app (apps/demo) is retired and not built"
 if [ "$_MN" -ge 100 ] || [ "$_PT" -ge 100 ]; then abort "the versionCode formula needs minor/patch < 100: $WANT"; fi
 VERSION_NAME="$WANT"
 VERSION_CODE=$(( _MJ * 10000 + _MN * 100 + _PT ))
@@ -83,7 +83,7 @@ done
 
 echo "==> 6/6 build-info + checksums"
 COMMIT=$(git rev-parse HEAD)
-# the fields of the Gen-2 build-info (scripts/release/build-android.sh) the signing service checks:
+# the fields of the build-info the signing service checks:
 # app, tag, commit, signed, otaChannels.<kind>, artifacts.<kind>; no time stamp (reproducible)
 BI_APP="$APP_ID" BI_TAG="$TAG" BI_COMMIT="$COMMIT" \
 BI_VNAME="$VERSION_NAME" BI_VCODE="$VERSION_CODE" BI_TASK="${GRADLE_TASKS[*]}" \

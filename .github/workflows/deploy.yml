@@ -1,32 +1,23 @@
-name: Deploy Landing + Demo + v3 web app to GitHub Pages
+name: Deploy Landing + v3 web app to GitHub Pages
 
 on:
   push:
     branches: [main]
     paths:
-      - 'apps/demo/**'
       - 'apps/landing/**'
       - 'apps/benchmark/**'
       - 'apps/wot-v3/**'
       - 'pnpm-lock.yaml'
       - 'package.json'
       - 'pnpm-workspace.yaml'
-      - 'scripts/release/gen2-ota-needed.sh'
+      - 'scripts/release/demo-retired.html'
       - 'scripts/release/pages-404.html'
-      - 'packages/wot-core/**'
-      - 'packages/adapter-yjs/**'
-      - 'packages/adapter-automerge/**'
       - '.github/workflows/deploy.yml'
   # a v3 live-update release (ota-v3-<n>, published by the signing service wot-release): the deploy
   # takes its signed pointers (scripts/release/v3-ota-pointers.sh)
   release:
     types: [published]
   workflow_dispatch:
-    inputs:
-      rollback_tag:
-        description: 'OTA rollback: release tag to restore (e.g. ota-a3f9c12). Leave empty for normal deploy.'
-        required: false
-        type: string
 
 permissions:
   contents: write
@@ -42,14 +33,6 @@ jobs:
     # of the releases only a v3 live-update release deploys (app, core and Gen-2 releases do not)
     if: github.event_name != 'release' || startsWith(github.event.release.tag_name, 'ota-v3-')
     runs-on: ubuntu-latest
-    # vNext-Backend auf web-of-trust.de (gilt fuer alle Demo-Builds: OTA-Bundles
-    # + Pages). Ohne das nutzt die App die appRuntime-Defaults
-    # (relay.utopia-lab.org + localhost:8788) → in Prod kaputt. Der alte
-    # utopia-lab.org-Stack laeuft fuer Legacy-Clients parallel weiter.
-    env:
-      VITE_RELAY_URL: wss://relay.web-of-trust.de
-      VITE_PROFILE_SERVICE_URL: https://profiles.web-of-trust.de
-      VITE_VAULT_URL: https://vault.web-of-trust.de
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -57,16 +40,6 @@ jobs:
           # a release deploy builds the site from main, never from the release's tag: an ota-v3 tag
           # published late must not reset newer Pages content to its own state (#527)
           ref: ${{ github.event_name == 'release' && 'main' || github.ref }}
-          # the Gen-2 OTA decision diffs against the commit of the live bundle
-          fetch-depth: 0
-
-      # New Gen-2 OTA bundles only when their inputs changed since the bundle that is live (or on a
-      # dispatch); a landing or v3 merge keeps the live ones, so the Gen-2 apps get no update without
-      # content. The base is the live bundle, not the previous push: a cancelled deploy loses nothing.
-      - name: Gen-2 OTA needed?
-        id: ota
-        # the commit checked out (on a release: main), not the event commit (on a release: the tag)
-        run: scripts/release/gen2-ota-needed.sh "${{ github.event_name }}" "$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
       - name: Setup pnpm
         uses: pnpm/action-setup@v4
@@ -92,128 +65,15 @@ jobs:
       - name: Build landing
         run: pnpm --filter landing build
 
-      - name: Set SHORT_SHA
-        run: echo "SHORT_SHA=$(git rev-parse --short HEAD)" >> $GITHUB_ENV
-
-      # OTA bundles: VITE_BASE_PATH=/ (native app loads from capacitor://localhost/)
-      - name: Build OTA bundle (ios)
-        if: steps.ota.outputs.needed == 'true'
-        run: pnpm --filter demo build
-        env:
-          VITE_BASE_PATH: /
-          VITE_UPDATE_SERVER_URL: https://web-of-trust.de
-          VITE_UPDATE_CHANNEL: ios
-
-      - name: Zip iOS bundle
-        if: steps.ota.outputs.needed == 'true'
-        run: (cd apps/demo/dist && zip -r "../../../bundle-ios-${SHORT_SHA}.zip" .)
-
-      - name: Build OTA bundle (android)
-        if: steps.ota.outputs.needed == 'true'
-        run: pnpm --filter demo build
-        env:
-          VITE_BASE_PATH: /
-          VITE_UPDATE_SERVER_URL: https://web-of-trust.de
-          VITE_UPDATE_CHANNEL: android
-
-      - name: Zip Android bundle
-        if: steps.ota.outputs.needed == 'true'
-        run: cd apps/demo/dist && zip -r "../../../bundle-android-${SHORT_SHA}.zip" .
-
-      - name: Build OTA bundle (android-foss)
-        if: steps.ota.outputs.needed == 'true'
-        run: pnpm --filter demo build
-        env:
-          VITE_BASE_PATH: /
-          VITE_UPDATE_SERVER_URL: https://web-of-trust.de
-          VITE_UPDATE_CHANNEL: android-foss
-          # TODO: add FOSS-specific env vars here once push notifications are implemented
-
-      - name: Zip Android FOSS bundle
-        if: steps.ota.outputs.needed == 'true'
-        run: cd apps/demo/dist && zip -r "../../../bundle-android-foss-${SHORT_SHA}.zip" .
-
-      # Festival-/community-box channel: PRIMARY = the local box world
-      # (*.box.web-of-trust.de, resolved by the box's dnsmasq inside its WLAN),
-      # SECONDARY = the public server world (dual-broker Stage A) — so box-APKs
-      # keep their box config across OTA updates AND work anywhere via the
-      # secondary. OTA is ENABLED for this channel (VITE_UPDATE_CHANNEL) — the
-      # camp population stays updatable after the event.
-      - name: Build OTA bundle (android-box)
-        if: steps.ota.outputs.needed == 'true'
-        run: pnpm --filter demo build
-        env:
-          VITE_BASE_PATH: /
-          VITE_UPDATE_SERVER_URL: https://web-of-trust.de
-          VITE_UPDATE_CHANNEL: android-box
-          VITE_RELAY_URL: wss://relay.box.web-of-trust.de
-          VITE_PROFILE_SERVICE_URL: https://profiles.box.web-of-trust.de
-          VITE_VAULT_URL: https://vault.box.web-of-trust.de
-          VITE_RELAY_URL_2: wss://relay.web-of-trust.de
-          VITE_VAULT_URL_2: https://vault.web-of-trust.de
-
-      - name: Zip Android Box bundle
-        if: steps.ota.outputs.needed == 'true'
-        run: cd apps/demo/dist && zip -r "../../../bundle-android-box-${SHORT_SHA}.zip" .
-
-      # Web deployment build: VITE_BASE_PATH=/demo/ (served at web-of-trust.de/demo/)
-      - name: Build demo for Pages
-        run: pnpm --filter demo build
-        env:
-          VITE_BASE_PATH: /demo/
-          VITE_UPDATE_SERVER_URL: https://web-of-trust.de
-
       - name: Build benchmark with base path
         run: pnpm --filter benchmark build
         env:
           VITE_BASE_PATH: /benchmark/
 
-      - name: Create GitHub Release with OTA bundles
-        if: steps.ota.outputs.needed == 'true' && inputs.rollback_tag == ''
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh release create "ota-${SHORT_SHA}" \
-            --title "OTA ${SHORT_SHA}" \
-            --notes "Automatic OTA release from commit ${SHORT_SHA}" \
-            bundle-ios-${SHORT_SHA}.zip \
-            bundle-android-${SHORT_SHA}.zip \
-            bundle-android-foss-${SHORT_SHA}.zip \
-            bundle-android-box-${SHORT_SHA}.zip
-
-      - name: Generate latest.json (normal deploy)
-        if: steps.ota.outputs.needed == 'true' && inputs.rollback_tag == ''
-        run: |
-          REPO="${{ github.repository }}"
-          for channel in ios android android-foss android-box; do
-            mkdir -p combined/updates/${channel}
-            printf '{"bundleId":"%s","url":"%s"}\n' \
-              "${SHORT_SHA}" \
-              "https://github.com/${REPO}/releases/download/ota-${SHORT_SHA}/bundle-${channel}-${SHORT_SHA}.zip" \
-              > combined/updates/${channel}/latest.json
-          done
-
-      - name: Generate latest.json (rollback)
-        if: inputs.rollback_tag != ''
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          REPO="${{ github.repository }}"
-          TAG="${{ inputs.rollback_tag }}"
-          BUNDLE_ID="${TAG#ota-}"
-          for channel in ios android android-foss android-box; do
-            mkdir -p combined/updates/${channel}
-            printf '{"bundleId":"%s","url":"%s"}\n' \
-              "${BUNDLE_ID}" \
-              "https://github.com/${REPO}/releases/download/${TAG}/bundle-${channel}-${BUNDLE_ID}.zip" \
-              > combined/updates/${channel}/latest.json
-          done
-          echo "Rolling back OTA to ${TAG}"
-
-      # no new OTA: the site is rebuilt as a whole, so the live pointers are carried over unchanged;
+      # The Gen-2 apps (0.x, apps/demo) get no new live update: the site is rebuilt as a whole, so their
+      # last pointers are carried over unchanged and an installed 0.x app keeps the bundle it has;
       # curl -f stops the deploy if one is missing, rather than publishing a site without it
-      - name: Keep the live OTA pointers
-        if: steps.ota.outputs.needed == 'false'
+      - name: Keep the last Gen-2 OTA pointers
         run: |
           for channel in ios android android-foss android-box; do
             mkdir -p combined/updates/${channel}
@@ -247,8 +107,9 @@ jobs:
       - name: Combine builds
         run: |
           cp -r apps/landing/dist/. combined/
+          # /demo/ carried the Gen-2 demo; it now says that the demo is retired and leads to /app/
           mkdir -p combined/demo
-          cp -r apps/demo/dist/* combined/demo/
+          cp scripts/release/demo-retired.html combined/demo/index.html
           mkdir -p combined/benchmark
           cp -r apps/benchmark/dist/* combined/benchmark/
           mkdir -p combined/app
@@ -259,7 +120,6 @@ jobs:
       - name: SPA fallback (GitHub Pages serves 404.html on unknown routes)
         run: |
           cp scripts/release/pages-404.html combined/404.html
-          cp scripts/release/pages-404.html combined/demo/404.html
           cp scripts/release/pages-404.html combined/app/404.html
           cp scripts/release/pages-404.html combined/simulator/404.html
 
