@@ -315,7 +315,8 @@ function preview(items: readonly ConversationItem[], decisions: ReadonlyMap<stri
     const item = items[i]
     if (!item || item.kind === 'day') continue
     if (item.kind === 'message') return { kind: 'message', authorLabel: item.author, text: item.text, at: item.at }
-    if (item.kind === 'system') return { kind: 'system', authorLabel: null, text: '', i18n: { key: item.system, values: {} }, at: item.at }
+    // the same values the line has in the conversation: whom it is about, and what it carries (a group)
+    if (item.kind === 'system') return { kind: 'system', authorLabel: null, text: '', i18n: { key: item.system, values: { name: item.subject ? (names.get(item.subject) ?? '') : '', ...item.values } }, at: item.at }
     const d = decisions.get(item.decision)
     if (d && item.resolution === null && d.kind === 'encounter-confirm') {
       return { kind: 'decision', authorLabel: null, text: '', i18n: { key: d.kind, values: { name: names.get(d.contactId) ?? '' } }, at: item.at }
