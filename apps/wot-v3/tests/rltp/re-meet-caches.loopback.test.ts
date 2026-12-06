@@ -1,0 +1,187 @@
+// @vitest-environment node
+// What the app keeps per contact for the encounter-scan card, once the library joined two contacts of one
+// person (Trust 6a.4): the counter-step window and the sent card are the entry's from then on, and a
+// chaining is no meeting (the first meeting stays the first).
+import { describe, expect, it } from 'vitest'
+import type { ContactId } from '../../src/port'
+import { secret } from '../../src/port'
+import { memoryCarrier } from '../../src/adapters/rltp'
+import { virtualClock } from '../../src/platform/fake'
+import { LOOPBACK_PASSPHRASE, LOOPBACK_PHRASES, loopbackDevice, type LoopbackDevice } from '../../harness/loopback'
+import { contactsOf, detailOf, meetAgain, onlyContact, value, world } from './re-meet.world'
+
+async function reopen(d: LoopbackDevice) {
+  await d.port.runtime.lock('user')
+  expect((await d.port.runtime.unlock.passphrase(secret(LOOPBACK_PASSPHRASE))).ok).toBe(true)
+  expect((await d.port.runtime.unlock.open()).ok).toBe(true)
+}
+
+describe('the encounter caches of a joined contact are its entry’s', () => {
+  for (const shower of ['Bea', 'Al'] as const) {
+  it(`two cards of ${shower} a minute apart, both confirmations declined, chained: the second window stays offered until it ends`, async () => {
+    const carrier = memoryCarrier()
+    const clock = virtualClock(Date.now(), 'UTC')
+    const P = await loopbackDevice({ carrier, id: 'A', name: 'Al', words: LOOPBACK_PHRASES[0], clock, seed: 81 })
+    const Q = await loopbackDevice({ carrier, id: 'B', name: 'Bea', words: LOOPBACK_PHRASES[1], clock, seed: 83 })
+    // B shows its cards, A scans them; the confirmations and the counter-step are B's
+    const [A, B] = shower === 'Bea' ? [P, Q] : [Q, P]
+    const settle = async () => {
+      for (let i = 0; i < 8; i++) {
+        clock.advance(2000)
+        await carrier.settled()
+        await A.port.session()?.idle()
+        await B.port.session()?.idle()
+      }
+    }
+    /** the carrier's turns without device time: what is sent arrives, no duty comes due (no chaining yet) */
+    const deliver = async () => {
+      for (let i = 0; i < 8; i++) {
+        await carrier.settled()
+        await A.port.session()?.idle()
+        await B.port.session()?.idle()
+        await new Promise((r) => setTimeout(r, 0))
+      }
+    }
+    /** a card of B scanned by A, the confirmation at B declined before any device time passes */
+    const scanDeclined = async (): Promise<number> => {
+      const shown = await B.port.trust.showCard().done
+      if (!shown.ok) throw new Error('show')
+      expect((await A.port.trust.confirmCard(shown.value.qr).done).ok).toBe(true)
+      await deliver()
+      const open = value(B.port.stores.decisions).find((d) => d.kind === 'encounter-confirm' && d.state === 'open')
+      if (!open || open.expiresAt === null) throw new Error('no confirmation at B')
+      expect((await B.port.trust.decide(open.id, 'decline').done).ok).toBe(true)
+      await deliver()
+      return open.expiresAt
+    }
+    const end1 = await scanDeclined()
+    for (let i = 0; i < 4; i++) await settle()
+    clock.advance(60_000)
+    const end2 = await scanDeclined()
+    // the chaining, once device time passes
+    for (let i = 0; i < 10; i++) await settle()
+    const atB = value(B.port.stores.contacts)
+    expect(atB).toHaveLength(1)
+    expect(atB[0]!.aliases.length).toBeGreaterThan(0)
+    expect(end2).toBeGreaterThan(end1)
+    // past the first window, inside the second
+    // (both confirmations are declined, so no duty of the library comes due at a window's end: the
+    // availability is read from a fresh opening each time)
+    clock.advance(end1 + 1000 - clock.now())
+    await reopen(B)
+    await settle()
+    expect(clock.now()).toBeLessThan(end2)
+    const offered = value(B.port.stores.contact(atB[0]!.id))?.actions.counterVerify
+    // and past the second window it is known closed (not unknown, which would offer it on the edge alone)
+    clock.advance(end2 + 1000 - clock.now())
+    await reopen(B)
+    await settle()
+    const after = value(B.port.stores.contact(atB[0]!.id))?.actions.counterVerify
+    expect({ offered, after }).toEqual({ offered: { ok: true }, after: { ok: false, reason: 'window-closed' } })
+  }, 120_000)
+  }
+
+  it('two cards a minute apart, the first confirmation left open, the second declined, chained: the later window holds, not the open request’s earlier end', async () => {
+    const carrier = memoryCarrier()
+    const clock = virtualClock(Date.now(), 'UTC')
+    const A = await loopbackDevice({ carrier, id: 'A', name: 'Al', words: LOOPBACK_PHRASES[0], clock, seed: 81 })
+    const B = await loopbackDevice({ carrier, id: 'B', name: 'Bea', words: LOOPBACK_PHRASES[1], clock, seed: 83 })
+    const settle = async () => {
+      for (let i = 0; i < 8; i++) {
+        clock.advance(2000)
+        await carrier.settled()
+        await A.port.session()?.idle()
+        await B.port.session()?.idle()
+      }
+    }
+    const deliver = async () => {
+      for (let i = 0; i < 8; i++) {
+        await carrier.settled()
+        await A.port.session()?.idle()
+        await B.port.session()?.idle()
+        await new Promise((r) => setTimeout(r, 0))
+      }
+    }
+    /** a card of B scanned by A; the confirmation at B: its id and its end */
+    const scan = async (seen: ReadonlySet<string>) => {
+      const shown = await B.port.trust.showCard().done
+      if (!shown.ok) throw new Error('show')
+      expect((await A.port.trust.confirmCard(shown.value.qr).done).ok).toBe(true)
+      await deliver()
+      const open = value(B.port.stores.decisions).find((d) => d.kind === 'encounter-confirm' && d.state === 'open' && !seen.has(d.id))
+      if (!open || open.expiresAt === null) throw new Error('no confirmation at B')
+      return { id: open.id, end: open.expiresAt }
+    }
+    const one = await scan(new Set())
+    for (let i = 0; i < 4; i++) await settle()
+    clock.advance(60_000)
+    const two = await scan(new Set([one.id]))
+    expect((await B.port.trust.decide(two.id, 'decline').done).ok).toBe(true)
+    await deliver()
+    for (let i = 0; i < 10; i++) await settle()
+    const atB = value(B.port.stores.contacts)
+    expect(atB).toHaveLength(1)
+    expect(atB[0]!.aliases.length).toBeGreaterThan(0)
+    expect(two.end).toBeGreaterThan(one.end)
+    // between the two ends, from a fresh opening: the later window is the person's
+    clock.advance(one.end + 1000 - clock.now())
+    await reopen(B)
+    await settle()
+    expect(clock.now()).toBeLessThan(two.end)
+    expect(value(B.port.stores.contact(atB[0]!.id))?.actions.counterVerify).toEqual({ ok: true })
+  }, 120_000)
+
+  it('met in the ceremony, then again over a card and confirmed: no sent card is offered any more, under the alias or the known id', async () => {
+    const w = await world('B')
+    // first: A shows the ceremony's code, B reads it
+    await meetAgain(w.B, w.A, w.settle)
+    await w.pass(60_000)
+    const known = onlyContact(w.A)
+    // again: B shows its card, A scans it (A keeps its sent card for the way back), B confirms
+    const shown = await w.B.port.trust.showCard().done
+    if (!shown.ok) throw new Error('show')
+    expect((await w.A.port.trust.confirmCard(shown.value.qr).done).ok).toBe(true)
+    await w.settle()
+    // chained before B confirms: A's fresh contact is an alias when the encounter becomes mutual
+    await w.pass(3 * 60_000)
+    expect(contactsOf(w.A).map((c) => c.id)).toEqual([known])
+    const open = value(w.B.port.stores.decisions).find((d) => d.kind === 'encounter-confirm')
+    if (open?.kind === 'encounter-confirm') expect((await w.B.port.trust.counterVerify(open.contactId).done).ok).toBe(true)
+    await w.pass(60_000)
+    const alias = contactsOf(w.A)[0]!.aliases[0] as ContactId
+    expect(contactsOf(w.A)[0]?.verification).toBe('mutual')
+    for (const id of [known, alias]) expect((await w.A.port.trust.sentCardFor(id)).ok, id === known ? 'known' : 'alias').toBe(false)
+  }, 120_000)
+})
+
+describe('the first meeting stays the first', () => {
+  it('two meetings in the connection ceremony: met at the first, last met at the second', async () => {
+    const w = await world()
+    await meetAgain(w.A, w.B, w.settle)
+    const first = value(w.A.port.stores.connections)[0]?.closedAt
+    await w.pass(10 * 60_000)
+    await meetAgain(w.A, w.B, w.settle)
+    await w.pass(3 * 60_000)
+    const second = value(w.A.port.stores.connections).at(-1)?.closedAt
+    const d = detailOf(w.A, onlyContact(w.A))
+    expect(first).toBeTypeOf('number')
+    expect(second).toBeGreaterThan(first!)
+    expect({ metAt: d?.metAt, lastMetAt: d?.lastMetAt }).toEqual({ metAt: first, lastMetAt: second })
+  }, 120_000)
+
+  it('three meetings: still met at the first, last met at the third', async () => {
+    const w = await world()
+    const ends: number[] = []
+    for (let i = 0; i < 3; i++) {
+      await meetAgain(w.A, w.B, w.settle)
+      ends.push(value(w.A.port.stores.connections).at(-1)?.closedAt as number)
+      await w.pass(10 * 60_000)
+    }
+    for (const dev of [w.A, w.B]) {
+      const d = detailOf(dev, onlyContact(dev))
+      expect(d?.metAt, dev.id).toBe(value(dev.port.stores.connections)[0]?.closedAt)
+      expect(d?.lastMetAt, dev.id).toBe(value(dev.port.stores.connections).at(-1)?.closedAt)
+    }
+    expect(ends[2]).toBeGreaterThan(ends[0]!)
+  }, 180_000)
+})

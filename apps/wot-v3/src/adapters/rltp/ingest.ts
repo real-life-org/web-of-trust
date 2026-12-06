@@ -104,9 +104,9 @@ export function applyEncounterEvents(
         break
       }
       case 'contact.chained': {
+        // a chaining is no meeting: the meetings are the records of the contacts joined (read through the
+        // entry's aliases, projection) and the ends of their ceremonies
         chained.add(e.contactId)
-        const m = met[e.contactId]
-        met[e.contactId] = { metAt: m?.metAt ?? now, lastMetAt: now }
         break
       }
       default:
@@ -134,9 +134,24 @@ export function ingest(input: IngestInput): IngestOutput {
   // goes with the own credential (outgoing, mutual) or with the contact.
   const counter: Record<string, { until: number }> = { ...(input.encounters.counter ?? {}) }
   for (const p of input.prompts) {
-    if (p.kind === 'encounter-confirm' && p.contactId !== undefined && p.expiresAt !== undefined) counter[p.contactId] = { until: p.expiresAt }
+    // the window that ends later holds: an open request of an earlier record never shortens the window a
+    // later record of the person left (two meetings, their contacts joined)
+    if (p.kind === 'encounter-confirm' && p.contactId !== undefined && p.expiresAt !== undefined && p.expiresAt > (counter[p.contactId]?.until ?? -Infinity)) counter[p.contactId] = { until: p.expiresAt }
   }
   const present = new Set(input.contacts.map((c) => c.id))
+  // what was kept for a contact that was joined into another is the entry's from then on: the window that
+  // ends later, and the joined contact's sent card (the joined tuple is the person's active one, Trust 6a.4;
+  // a card the entry held before was for the tuple it replaces)
+  for (const c of input.contacts) {
+    for (const a of c.aliases) {
+      const w = counter[a]
+      if (w && w.until > (counter[c.id]?.until ?? -Infinity)) counter[c.id] = w
+      delete counter[a]
+      const card = sent[a]
+      if (card) sent[c.id] = card
+      delete sent[a]
+    }
+  }
   for (const c of input.contacts) if (c.verification === 'outgoing' || c.verification === 'mutual') delete counter[c.id]
   for (const k of Object.keys(counter)) if (!present.has(k)) delete counter[k]
   const lines: LogLine[] = []

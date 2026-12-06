@@ -1926,7 +1926,8 @@ async function build(deps: SessionDeps, r: { store: HolderStore; app: AppDb; sea
     },
     async sentCard(contactId) {
       const encounters = (await app.get<EncounterCache>('kv', KV.encounters)) ?? EMPTY_ENCOUNTERS
-      return encounters.sent[contactId]?.qr ?? null
+      // kept under the entry (ingest moves a joined contact's card there): any of its ids reads it
+      return encounters.sent[entries(contactId)]?.qr ?? null
     },
     async setProfile(input, actId) {
       const r = await gate.run((h) => h.setProfile(input.image === undefined ? { name: input.name } : { name: input.name, image: input.image }, { when: when(), actId }))
