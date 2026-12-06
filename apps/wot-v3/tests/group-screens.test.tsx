@@ -9,7 +9,7 @@ import { LanguageProvider } from '../src/i18n'
 import { en } from '../src/i18n/en'
 import { composeScenario } from '../harness/boot'
 import { iiw } from '../harness/scenarios'
-import { GroupListScreen, groupLine } from '../src/screens/groups/GroupListScreen'
+import { GroupListScreen, groupLine, shownGroups } from '../src/screens/groups/GroupListScreen'
 import { GroupDetailView, provenanceLine } from '../src/screens/groups/GroupDetailScreen'
 import { GroupFoundScreen } from '../src/screens/groups/GroupFoundScreen'
 import { GroupInviteScreen } from '../src/screens/groups/GroupInviteScreen'
@@ -93,6 +93,11 @@ describe('the groups list', () => {
     expect(screen.getByText('14 members')).toBeInTheDocument()
   })
 
+  it('a group the person left is gone from the list; one still joining or whose join did not take stays', () => {
+    const g = (id: string, membership: GroupDetail['membership']) => group({ id: id as GroupId, membership })
+    expect(shownGroups([g('a', 'member'), g('b', 'left'), g('c', 'joining'), g('d', 'void')]).map((x) => x.id)).toEqual(['a', 'c', 'd'])
+  })
+
   it('a group opens its details; "Found a group" opens the page', async () => {
     const nav = mount(<GroupListScreen />)
     fireEvent.click(await screen.findByRole('button', { name: /Hofgemeinschaft Lindenhof/ }))
@@ -135,7 +140,8 @@ describe('a group\'s details', () => {
 
   it('leaving asks first, says that it cannot be undone, and leaves through the port', async () => {
     const leaveGroup = vi.fn(() => done<void>({ ok: true, value: undefined }))
-    mount(<GroupDetailView group={group()} onBack={() => undefined} />, { trust: { leaveGroup } })
+    const onBack = vi.fn()
+    mount(<GroupDetailView group={group()} onBack={onBack} />, { trust: { leaveGroup } })
     fireEvent.click(screen.getByRole('button', { name: 'Leave the group' }))
     const sheet = await screen.findByRole('dialog')
     expect(within(sheet).getByText('The other members are told. You cannot join this group again afterwards.')).toBeInTheDocument()
@@ -143,14 +149,18 @@ describe('a group\'s details', () => {
     fireEvent.click(within(sheet).getByRole('button', { name: 'Leave' }))
     await waitFor(() => expect(leaveGroup).toHaveBeenCalledWith('g1'))
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    // the group is gone from the list: the page goes back to it
+    expect(onBack).toHaveBeenCalledTimes(1)
   })
 
   it('a failed leave says so and keeps the question open', async () => {
-    mount(<GroupDetailView group={group()} onBack={() => undefined} />, { trust: { leaveGroup: vi.fn(() => done<void>(FAILED)) } })
+    const onBack = vi.fn()
+    mount(<GroupDetailView group={group()} onBack={onBack} />, { trust: { leaveGroup: vi.fn(() => done<void>(FAILED)) } })
     fireEvent.click(screen.getByRole('button', { name: 'Leave the group' }))
     fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Leave' }))
     expect(await screen.findByText('That did not go through. Please try again.')).toBeInTheDocument()
     expect(screen.getByRole('dialog')).toBeInTheDocument()
+    expect(onBack).not.toHaveBeenCalled()
   })
 
   it('a group the person left offers neither inviting nor leaving, and says so under its name', () => {

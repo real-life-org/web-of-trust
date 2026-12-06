@@ -56,8 +56,11 @@ export function GroupDetailView({ group: g, onBack }: { group: GroupDetail; onBa
     setFailed(false)
     try {
       const r = await port.trust.leaveGroup(g.id).done
-      if (r.ok) setLeaving(false)
-      else setFailed(true)
+      // the group is gone from the list: the page goes back to it
+      if (r.ok) {
+        setLeaving(false)
+        onBack()
+      } else setFailed(true)
     } finally {
       setBusy(false)
     }
