@@ -2,8 +2,8 @@
 # The web part of the APK the official F-Droid repository builds (f-droid.org, metadata
 # org.reallife.weboftrust in fdroiddata): dependencies, the fdroid web bundle WITHOUT live update, cap
 # sync without the live-update plugin, and the store-build check on the synced assets. Gradle runs
-# afterwards: F-Droid runs it itself (gradle: [yes], gradleprops wotVersionName), our release runs it in
-# scripts/build-android.sh. Both call this script, so both build the same APK: F-Droid compares its
+# afterwards: F-Droid runs it itself (gradle: [yes]), our release runs it in scripts/build-android.sh;
+# both take the version from android/version.properties. Both call this script, so both build the same APK: F-Droid compares its
 # build with the APK we sign (Reproducible Builds, our signature; Binaries in the metadata).
 #
 # Live update stays off in this APK, on purpose: F-Droid admits code that is downloaded later only

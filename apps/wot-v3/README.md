@@ -202,7 +202,7 @@ Every native build (Play, App Store, the APK) takes signed web bundles over the 
 the F-Droid flavor. Application id `org.reallife.weboftrust` (the Gen-2 app's), in the debug build
 `org.reallife.weboftrust.debug` named "Web of Trust v3 (debug)", so a test APK installs next to the
 Gen-2 app. Version from `android/version.properties` (3.0.0 → versionCode 30000, formula of
-`apps/demo`), in a release from the tag. `capacitor.config.ts` needs `VITE_TARGET`: `play` and
+`apps/demo`), bumped before every release tag (`scripts/build-android.sh` checks that both agree). `capacitor.config.ts` needs `VITE_TARGET`: `play` and
 `appstore` list every plugin in `includePlugins` except `@capawesome/capacitor-live-update`, `fdroid`
 adds it with a `readyTimeout`.
 

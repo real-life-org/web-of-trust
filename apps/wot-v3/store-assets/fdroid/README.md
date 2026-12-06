@@ -45,7 +45,9 @@ byte-identical to the APK we sign: Reproducible Builds with our signature (`Bina
 
 That APK has no live update, on purpose: F-Droid admits code that is downloaded later only behind an
 explicit opt-in (Inclusion Policy). Both builds run `scripts/fdroid-prepare.sh` and then
-`assembleRelease`; F-Droid's recipe passes the version as `gradleprops: wotVersionName=<version>`.
+`assembleRelease`, with the version from `android/version.properties`. F-Droid finds a new version
+by its tag `app-v<VERSION_NAME>` and reads both lines of that file (`UpdateCheckData`), so a release
+bumps the file, and adds `changelogs/<VERSION_CODE>.txt` next to the listing, before it is tagged.
 
 F-Droid's source scanner rejects the prebuilt tools pnpm installs (esbuild, turbo) and the archives of
 the Capacitor CLI. The web bundle is built by then, so the recipe deletes them before the scan

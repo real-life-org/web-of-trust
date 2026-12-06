@@ -22,8 +22,6 @@ Builds:
       - npm install -g pnpm@9.15.4
     gradle:
       - yes
-    gradleprops:
-      - wotVersionName=3.4.1
     prebuild:
       - cd ../../../..
       - export VITE_MEDIATOR_DID=did:webvh:QmUTUkdHgppiciLpqcxkTi6Pbc9VuZzWXvH4L2Dk2dY2WL:mediator.web-of-trust.de
@@ -34,7 +32,8 @@ Builds:
       - node_modules/.pnpm/@turbo+*
       - node_modules/.pnpm/@capacitor+cli@*/node_modules/@capacitor/cli/assets
 
-AutoUpdateMode: None
-UpdateCheckMode: None
+AutoUpdateMode: Version
+UpdateCheckMode: Tags ^app-v3\.
+UpdateCheckData: apps/wot-v3/android/version.properties|VERSION_CODE=(\d+)|.|VERSION_NAME=(.+)
 CurrentVersion: 3.4.1
 CurrentVersionCode: 30401

@@ -6,8 +6,9 @@
 # SHA256SUMS (`sha256sum ./*`); the workflow uploads it as android-<tag>.
 #
 # What it guarantees:
-#   1. Exactly the given tag is built (HEAD carries it); versionName from the tag, versionCode
-#      major*10000 + minor*100 + patch (3.0.0 -> 30000), passed to Gradle (-PwotVersionName).
+#   1. Exactly the given tag is built (HEAD carries it), and android/version.properties names the same
+#      version (versionName and versionCode major*10000 + minor*100 + patch, 3.0.0 -> 30000): Gradle and
+#      the official F-Droid repository read the version from that file.
 #   2. Play web bundle (VITE_TARGET=play, live-update channel v3-android, VITE_MEDIATOR_DID required),
 #      store-build check on the bundle and on the synced assets (scripts/check-build.mjs), and on the
 #      AAB and the APK: the live-update plugin with the public key of the OTA signing key
@@ -55,7 +56,11 @@ VERSION_CODE=$(( _MJ * 10000 + _MN * 100 + _PT ))
 cd "$ROOT"
 # -F: the tag is a literal, not a pattern
 git tag --points-at HEAD | grep -qxF "$TAG" || abort "HEAD does not carry the tag '$TAG'. Check out the tag first."
-echo "    ok: $TAG -> versionName $VERSION_NAME, versionCode $VERSION_CODE"
+FILE_NAME=$(sed -n 's/^VERSION_NAME=//p' "$APP_DIR/android/version.properties")
+FILE_CODE=$(sed -n 's/^VERSION_CODE=//p' "$APP_DIR/android/version.properties")
+[ "$FILE_NAME" = "$VERSION_NAME" ] || abort "the tag says $VERSION_NAME, android/version.properties says VERSION_NAME=${FILE_NAME:-<none>}: bump the file before tagging"
+[ "$FILE_CODE" = "$VERSION_CODE" ] || abort "android/version.properties: VERSION_CODE=${FILE_CODE:-<none>}, the tag needs $VERSION_CODE"
+echo "    ok: $TAG -> versionName $VERSION_NAME, versionCode $VERSION_CODE (== android/version.properties)"
 
 [ -n "${VITE_MEDIATOR_DID:-}" ] || abort "VITE_MEDIATOR_DID is not set (repository variable VITE_MEDIATOR_DID)"
 export VITE_TARGET=play
@@ -72,7 +77,7 @@ echo "==> 4/7 cap sync android + store-build check on the synced assets"
 
 echo "==> 5/7 ${GRADLE_TASKS[*]} (unsigned AAB and APK) + native artifact check"
 rm -rf "$AAB_OUT" "$APK_OUT" "$OUT" && mkdir -p "$OUT"
-( cd "$APP_DIR/android" && ./gradlew --no-daemon "-PwotVersionName=$VERSION_NAME" "${GRADLE_TASKS[@]}" )
+( cd "$APP_DIR/android" && ./gradlew --no-daemon "${GRADLE_TASKS[@]}" )
 shopt -s nullglob
 AABS=("$AAB_OUT"/*.aab)
 APKS=("$APK_OUT"/*.apk)
@@ -90,7 +95,7 @@ done
 echo "==> 6/7 F-Droid APK (scripts/fdroid-prepare.sh, assembleRelease, no live update)"
 "$APP_DIR/scripts/fdroid-prepare.sh"
 rm -rf "$APK_OUT"
-( cd "$APP_DIR/android" && ./gradlew --no-daemon "-PwotVersionName=$VERSION_NAME" assembleRelease )
+( cd "$APP_DIR/android" && ./gradlew --no-daemon assembleRelease )
 shopt -s nullglob
 FAPKS=("$APK_OUT"/*.apk)
 shopt -u nullglob
