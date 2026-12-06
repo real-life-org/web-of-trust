@@ -3,7 +3,7 @@
 // verification and trust; edges between two contacts where a contact's star names the other (Trust §5).
 // Nobody appears whom the device does not hold.
 import { describe, expect, it } from 'vitest'
-import { graphModel, lookOf, type GraphInput } from '../src/hooks/graph-model'
+import { between, graphModel, lookOf, type GraphInput } from '../src/hooks/graph-model'
 import type { ContactId, GroupId, Verification } from '../src/port'
 
 const c = (id: string, verification: Verification, given = false, received = false, shared: string[] | null = null, blocked = false) => ({
@@ -142,5 +142,13 @@ describe('lookOf: how a line between you and a contact is drawn (Anton 22.11.)',
     expect(lookOf({ verification: 'mutual', trust: 'received' }).trust).toEqual({ dashed: true, arrow: 'in' })
     // trust toward an introduced contact keeps its ground: green on yellow, not green on blue
     expect(lookOf({ verification: 'introduced', trust: 'both' })).toEqual({ ground: { kind: 'introduced', dashed: true, arrow: null }, trust: { dashed: false, arrow: null } })
+  })
+})
+
+describe('where a line ends', () => {
+  it('at the circles, not in their middles: r1 short of a, r2 short of b', () => {
+    expect(between({ x: 0, y: 0 }, { x: 100, y: 0 }, 20, 30)).toEqual({ x1: 20, y1: 0, x2: 70, y2: 0 })
+    const d = between({ x: 0, y: 0 }, { x: 30, y: 40 }, 5, 10)
+    expect(d.x1).toBeCloseTo(3); expect(d.y1).toBeCloseTo(4); expect(d.x2).toBeCloseTo(24); expect(d.y2).toBeCloseTo(32)
   })
 })
