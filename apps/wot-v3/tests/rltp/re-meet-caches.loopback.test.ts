@@ -6,6 +6,7 @@ import { describe, expect, it } from 'vitest'
 import type { ContactId } from '../../src/port'
 import { secret } from '../../src/port'
 import { memoryCarrier } from '../../src/adapters/rltp'
+import { EMPTY_ENCOUNTERS, sentCardOf } from '../../src/adapters/rltp/app-data'
 import { virtualClock } from '../../src/platform/fake'
 import { LOOPBACK_PASSPHRASE, LOOPBACK_PHRASES, loopbackDevice, type LoopbackDevice } from '../../harness/loopback'
 import { contactsOf, detailOf, meetAgain, onlyContact, value, world } from './re-meet.world'
@@ -210,4 +211,27 @@ describe('the first meeting stays the first', () => {
     }
     expect(ends[2]).toBeGreaterThan(ends[0]!)
   }, 180_000)
+})
+
+describe('the sent card of a person with several (sentCardOf)', () => {
+  const met = (at: number) => ({ metAt: at, lastMetAt: at })
+  const orders = (xs: readonly string[]): string[][] => (xs.length <= 1 ? [[...xs]] : xs.flatMap((x) => orders(xs.filter((y) => y !== x)).map((rest) => [x, ...rest])))
+
+  it('three cards at one device time: the one made last, whatever id is asked first (review of #591)', () => {
+    const cache = { ...EMPTY_ENCOUNTERS, sent: { a: { qr: 'card 1', n: 1 }, b: { qr: 'card 2', n: 2 }, c: { qr: 'card 3', n: 3 } }, met: { a: met(5), b: met(5), c: met(5) } }
+    for (const ids of orders(['a', 'b', 'c'])) expect(sentCardOf(cache, ids), ids.join()).toBe('card 3')
+  })
+
+  it('cards kept before the numbering: by the time of their meeting; with equal times one answer for every id asked', () => {
+    const apart = { ...EMPTY_ENCOUNTERS, sent: { a: { qr: 'card 1' }, b: { qr: 'card 2' }, c: { qr: 'card 3' } }, met: { a: met(1), b: met(3), c: met(2) } }
+    for (const ids of orders(['a', 'b', 'c'])) expect(sentCardOf(apart, ids), ids.join()).toBe('card 2')
+    const tied = { ...apart, met: { a: met(5), b: met(5), c: met(5) } }
+    expect(new Set(orders(['a', 'b', 'c']).map((ids) => sentCardOf(tied, ids))).size).toBe(1)
+  })
+
+  it('a numbered card is later than one kept before the numbering; none held: none', () => {
+    const mixed = { ...EMPTY_ENCOUNTERS, sent: { a: { qr: 'old' }, b: { qr: 'new', n: 1 } }, met: { a: met(9), b: met(1) } }
+    for (const ids of orders(['a', 'b'])) expect(sentCardOf(mixed, ids)).toBe('new')
+    expect(sentCardOf(EMPTY_ENCOUNTERS, ['a', 'b'])).toBeNull()
+  })
 })

@@ -12,7 +12,7 @@ import type { DiagnosticEntry } from '../../port/diagnostics'
 import type { ClockPort, EntropyPort } from '../../platform/ports'
 import { ACTS, ownMessageLine, proposalValidUntil, type ActContext, type ActOutcome, type ActSpec } from './acts'
 import { carrierOffer, journaledOffer } from './carrier-offer'
-import { compareOrder, EMPTY_ENCOUNTERS, EMPTY_LEDGER, KV, orderKey, type DisplayedCards, type EncounterCache, type Ledger, type LogLine, type MessageLine, type ReadMarks } from './app-data'
+import { compareOrder, sentCardOf, EMPTY_ENCOUNTERS, EMPTY_LEDGER, KV, orderKey, type DisplayedCards, type EncounterCache, type Ledger, type LogLine, type MessageLine, type ReadMarks } from './app-data'
 import { idbAppDb, type AppDb, type AppWrite } from './app-db'
 import { decodeCardLink } from './card-link'
 import { mapActError, TRANSIENT_REFUSALS } from './errors'
@@ -1926,13 +1926,8 @@ async function build(deps: SessionDeps, r: { store: HolderStore; app: AppDb; sea
     },
     async sentCard(contactId) {
       const encounters = (await app.get<EncounterCache>('kv', KV.encounters)) ?? EMPTY_ENCOUNTERS
-      // a card is kept under the contact it was made for. A person joined from several contacts can hold
-      // several: the one of the latest meeting is the person's (its tuple is the active one, Trust 6a.4),
-      // asked for under any of the person's ids
       const person = lastViews?.contacts.find((c) => c.id === entries(contactId))
-      const held = [...new Set([contactId, ...(person ? [person.id, ...person.aliases] : [])])].filter((id) => encounters.sent[id] !== undefined)
-      const latest = held.reduce<string | null>((best, id) => (best === null || (encounters.met[id]?.lastMetAt ?? -Infinity) > (encounters.met[best]?.lastMetAt ?? -Infinity) ? id : best), null)
-      return latest === null ? null : (encounters.sent[latest]?.qr ?? null)
+      return sentCardOf(encounters, [contactId, ...(person ? [person.id, ...person.aliases] : [])])
     },
     async setProfile(input, actId) {
       const r = await gate.run((h) => h.setProfile(input.image === undefined ? { name: input.name } : { name: input.name, image: input.image }, { when: when(), actId }))

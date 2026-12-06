@@ -7,8 +7,9 @@ import type { ConversationKey, DecisionResolution, DeliveryState, SystemItem, Sy
 export interface EncounterCache {
   /** own displayed cards by challenge value */
   readonly own: Readonly<Record<string, { readonly qr: string; readonly issuedAt: number; readonly expiresAt: number }>>
-  /** sent cards per contact until mutual (the optical return path) */
-  readonly sent: Readonly<Record<string, { readonly qr: string }>>
+  /** sent cards per contact until mutual (the optical return path). `n`: the order the cards were made in
+   *  on this device (greater: later); a card kept by a version before it has none */
+  readonly sent: Readonly<Record<string, { readonly qr: string; readonly n?: number }>>
   /** first and last encounter per contact, from encounter.recorded (a contact joined into another keeps its own; the projection reads them through the entry's aliases) */
   readonly met: Readonly<Record<string, { readonly metAt: number; readonly lastMetAt: number }>>
   /** sent card anchor → contact, from own optical captures (a repeated capture reports no contact, N9) */
@@ -139,3 +140,19 @@ export const KV = {
    *  evidence of delivery) */
   connectAttempts: 'connect-attempts',
 } as const
+
+/** The sent card of a person, asked for under any of its ids (`ids`: the entry and its aliases). A card is
+ *  kept under the contact it was made for; a person joined from several contacts can hold several. The one
+ *  made last is the person's (its meeting's tuple is the active one, Trust 6a.4). Cards a version before the
+ *  numbering kept are told apart by the time of their meeting, then by their id: one answer whatever id was
+ *  asked, also with equal times. Null: none. */
+export function sentCardOf(encounters: EncounterCache, ids: readonly string[]): string | null {
+  const rank = (id: string): readonly [number, number, string] => [encounters.sent[id]?.n ?? 0, encounters.met[id]?.lastMetAt ?? 0, id]
+  const later = (a: string, b: string) => {
+    const [an, at, ai] = rank(a)
+    const [bn, bt, bi] = rank(b)
+    return an !== bn ? an > bn : at !== bt ? at > bt : ai > bi
+  }
+  const latest = ids.filter((id) => encounters.sent[id] !== undefined).reduce<string | null>((best, id) => (best === null || later(id, best) ? id : best), null)
+  return latest === null ? null : (encounters.sent[latest]?.qr ?? null)
+}

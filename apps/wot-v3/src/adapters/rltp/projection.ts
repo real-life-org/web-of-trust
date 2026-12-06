@@ -556,6 +556,14 @@ export function project(raw0: ProjectionInput): ReadModels {
     const at = c.sharedConnect ? ceremonyById.get(c.sharedConnect.enactmentId)?.closedAt : undefined
     if (typeof at === 'number') endOf.set(c.id, at)
   }
+  // when each person's "met again" lines were written (the join of a second meeting, ingest)
+  const remetAt = new Map<string, Set<number>>()
+  for (const l of lines) {
+    if (l.kind !== 'system' || l.system !== 'remet') continue
+    const at = remetAt.get(l.key) ?? new Set<number>()
+    at.add(l.at)
+    remetAt.set(l.key, at)
+  }
   const contacts: ContactListItem[] = input.contacts.map((c) => {
     const key: ConversationKey = `c:${c.id}`
     // a contact from a connection ceremony over a link, not in person: its class is 'link' (no trust)
@@ -598,17 +606,29 @@ export function project(raw0: ProjectionInput): ReadModels {
       unblock: !c.blocked ? NO('already-done') : running.has(`unblock|${key}`) ? NO('in-flight') : OK,
       remove: NO('not-supported'),
     }
-    // the meetings of the person: of the entry and of every contact joined into it, each by its encounter
-    // record, else by the end of the ceremony that opened it (a ceremony has no encounter record). The
-    // first meeting stays the first; the last is the newest
+    // the meetings of the person: of the entry and of every contact joined into it, one each. A contact a
+    // connection ceremony opened met at the ceremony's end (a ceremony has no encounter record); any other at
+    // its encounter record. The first meeting stays the first, the last is the newest.
+    // Without a joined contact: the record first, else the ceremony's end.
     const firsts: number[] = []
     const lasts: number[] = []
+    const joined = c.aliases.length > 0
     for (const id of [c.id, ...c.aliases]) {
       const m = input.encounters.met[id]
-      const first = m ? m.metAt : endOf.get(id)
-      const last = m ? m.lastMetAt : endOf.get(id)
-      if (first !== undefined) firsts.push(first)
-      if (last !== undefined) lasts.push(last)
+      const end = endOf.get(id)
+      if (joined && end !== undefined) {
+        // a record under a ceremony's contact was written at a join, not at a meeting (older versions booked
+        // the chaining as one): the ceremony's end is the meeting
+        firsts.push(end)
+        lasts.push(end)
+      } else if (m) {
+        firsts.push(m.metAt)
+        // a last meeting at the time of a "met again" line of the person is that older booking of the join
+        lasts.push(joined && remetAt.get(`c:${c.id}`)?.has(m.lastMetAt) ? m.metAt : m.lastMetAt)
+      } else if (end !== undefined) {
+        firsts.push(end)
+        lasts.push(end)
+      }
     }
     const cls = (k: TrustClass) => ({ setting: c.classes[k]?.setting ?? 'default', on: c.classes[k]?.on ?? false }) as const
     contactDetails.set(c.id, {
