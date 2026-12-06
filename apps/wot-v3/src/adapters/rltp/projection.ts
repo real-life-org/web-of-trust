@@ -451,7 +451,10 @@ export function project(raw: ProjectionInput): ReadModels {
         items.push({ kind: 'day', id: `day:${d}`, day: d })
       }
       if (l.kind === 'system') {
-        items.push({ kind: 'system', id: l.id, system: l.system, at: l.at, basis: l.basis, ...(l.subject ? { subject: l.subject as ContactId } : {}) })
+        // an invitation names its group where the device still holds the group's name
+        const group = l.group !== undefined ? input.groups?.find((g) => g.id === l.group)?.name : undefined
+        const system = l.system === 'invited' && group ? 'invitedInto' : l.system
+        items.push({ kind: 'system', id: l.id, system, at: l.at, basis: l.basis, ...(l.subject ? { subject: l.subject as ContactId } : {}), ...(group && system === 'invitedInto' ? { values: { group } } : {}) })
       } else if (l.kind === 'decision') {
         const open = decisionById.has(l.decision)
         if (open) openDecisions++

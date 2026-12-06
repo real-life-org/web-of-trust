@@ -179,6 +179,7 @@ export type SystemKind =
   | 'resumed'
   | 'introduced'
   | 'invited'
+  | 'invitedInto'
   | 'vouched'
   | 'admitted'
   | 'founded'

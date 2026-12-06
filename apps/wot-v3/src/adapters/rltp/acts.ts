@@ -423,6 +423,12 @@ export const ACTS: Partial<Record<CommandName, ActSpec>> = {
     keyContact: 2,
     run: (h, i, o) => h.invite(str(i, 'groupId'), str(i, 'contactId'), o),
     outcome: () => undefined,
+    // the inviter's own line in the conversation with the invited contact
+    lines(r, input, when) {
+      if (!r.ok) return []
+      const contactId = str(input, 'contactId'), groupId = str(input, 'groupId')
+      return [{ kind: 'system', id: `sys:invite:${groupId}:${contactId}`, key: `c:${contactId}`, at: when, system: 'invited', basis: 'own-act', subject: contactId, group: groupId }]
+    },
   },
   vouch: {
     policy: 'replay',

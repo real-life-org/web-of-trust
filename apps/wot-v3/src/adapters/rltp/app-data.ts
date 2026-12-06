@@ -32,7 +32,9 @@ export const EMPTY_ENCOUNTERS: EncounterCache = { own: {}, sent: {}, met: {} }
  *  seen, so the next sync books what changed as an observed line. */
 export interface Ledger {
   readonly contacts: Readonly<Record<string, LedgerContact>>
-  readonly prompts: Readonly<Record<string, { readonly contactId: string | null; readonly kind: string; readonly openedAt: number }>>
+  /** `carded`: its card stands in the conversation; absent in entries booked before it existed, among
+   *  them group invitations an app without groups booked and gave no card */
+  readonly prompts: Readonly<Record<string, { readonly contactId: string | null; readonly kind: string; readonly openedAt: number; readonly carded?: true }>>
 }
 
 /** One booked contact. `name`, `image` and `received` are what was last shown: kept as they were while the
@@ -59,6 +61,8 @@ export type LogLine =
       readonly system: SystemKind
       readonly basis: SystemItem['basis']
       readonly subject?: string
+      /** the group the line is about (an invitation): its name is read when the line is shown */
+      readonly group?: string
     }
   | {
       readonly kind: 'decision'
