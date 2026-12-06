@@ -40,7 +40,6 @@ import type {
 } from '../../port'
 import { compareOrder, orderKey, type DisplayedCards, type EncounterCache, type LedgerContact, type LogLine, type MessageLine, type ReadMarks } from './app-data'
 import { DEPARTED } from './ingest'
-import { entryIds, entryKey, type Entries } from './entries'
 import { proposalValidUntil } from './acts'
 import { isOpen, type IntentRecord } from './journal'
 
@@ -326,31 +325,6 @@ function preview(items: readonly ConversationItem[], decisions: ReadonlyMap<stri
   return null
 }
 
-/** a line as the person's entry reads it today (Trust 2140, 6a.4): a line booked under an id that was
- *  merged or chained into another contact later belongs to that contact's conversation, and names that
- *  contact. The log keeps the id it was written under; only the reading changes (#587) */
-function asEntry(entry: Entries, l: LogLine): LogLine {
-  if (entry.none) return l
-  const key = entryKey(entry, l.key)
-  if (l.kind === 'message') return { ...l, key, contactId: l.contactId === DEPARTED ? l.contactId : entry(l.contactId) }
-  if (l.kind === 'system' && l.subject !== undefined) return { ...l, key, subject: entry(l.subject) }
-  return key === l.key ? l : { ...l, key }
-}
-
-/** the read marks per conversation as the entries read them: a mark kept under an id that became an
- *  alias counts for its entry; of several, the latest */
-function marksOf(entry: Entries, reads: ReadMarks): ReadMarks {
-  if (entry.none) return reads
-  const out: Record<string, ReadMarks[string]> = {}
-  for (const [k, m] of Object.entries(reads)) {
-    if (!m) continue
-    const key = entryKey(entry, k)
-    const had = out[key]
-    if (!had || compareOrder(m, had) > 0) out[key] = m
-  }
-  return out as ReadMarks
-}
-
 /** when this device saw the block (its system line), else 0 */
 function blockedSince(lines: readonly LogLine[], contactId: string): number {
   let at = 0
@@ -437,11 +411,9 @@ export function project(raw: ProjectionInput): ReadModels {
     })
   }
 
-  // conversation lines per key, chronological, day dividers inserted; every line read as its entry
-  const entry = entryIds(input.contacts)
-  const reads = marksOf(entry, input.reads)
+  // conversation lines per key, chronological, day dividers inserted
   const byKey = new Map<ConversationKey, LogLine[]>()
-  for (const l of lines.map((x) => asEntry(entry, x))) {
+  for (const l of lines) {
     const list = byKey.get(l.key) ?? []
     list.push(l)
     byKey.set(l.key, list)
@@ -468,7 +440,7 @@ export function project(raw: ProjectionInput): ReadModels {
       for (const l of sorted) if (l.kind === 'message' && l.mid !== null) all.set(l.mid, l)
       reportable.set(contactId, sorted.filter((l): l is MessageLine => l.kind === 'message').map((l) => messageItem(l, all, names)))
     }
-    const mark = reads[key]
+    const mark = input.reads[key]
     const items: ConversationItem[] = []
     let day: string | null = null
     let openDecisions = 0
@@ -503,11 +475,6 @@ export function project(raw: ProjectionInput): ReadModels {
     })
     const last = visible.at(-1)
     summaries.set(key, { key, preview: preview(items, decisionById, names), unread, openDecisions, lastActivityAt: last ? last.at : null, muted: false })
-  }
-  // a screen or link that kept an id merged into a contact since opens that contact's conversation
-  for (const c of input.contacts) {
-    const own = conversations.get(`c:${c.id}`)
-    if (own) for (const a of c.aliases) if (a !== c.id && !conversations.has(`c:${a}`)) conversations.set(`c:${a}`, own)
   }
 
   const contactDetails = new Map<string, ContactDetail>()
@@ -640,7 +607,7 @@ export function project(raw: ProjectionInput): ReadModels {
     visibility: input.contacts.filter((c) => c.trust.given).map((c) => ({ contactId: c.id as ContactId, name: c.displayName ?? null, paused: c.trust.paused })),
     blocked: input.contacts
       .filter((c) => c.blocked)
-      .map((c) => ({ target: { kind: 'contact' as const, contactId: c.id as ContactId }, label: c.displayName ?? '', since: blockedSince(input.lines.map((l) => asEntry(entry, l)), c.id) })),
+      .map((c) => ({ target: { kind: 'contact' as const, contactId: c.id as ContactId }, label: c.displayName ?? '', since: blockedSince(input.lines, c.id) })),
     intents,
   }
 }

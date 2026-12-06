@@ -254,12 +254,6 @@ describe('an equal gesture under the fresh and the known id is one act (invite, 
           // never two; without a cut exactly one
           if (crash) expect(effects).toBeLessThanOrEqual(1)
           else expect(effects).toBe(1)
-          // the inviter's line stands once in the conversation it sees, the known one, naming the known
-          // contact, whichever id the gesture was taken under (#587)
-          if (cmd === 'invite' && !crash) {
-            const lines = conversationOf(w.A, onlyContact(w.A))?.items.filter((i) => i.kind === 'system' && i.system === 'invitedInto') ?? []
-            expect(lines).toMatchObject([{ subject: onlyContact(w.A), values: { group: 'Garten' } }])
-          }
         }, 180_000)
       }
     }

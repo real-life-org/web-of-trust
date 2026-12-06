@@ -26,7 +26,7 @@ import { keysFromRootIkm } from './keys'
 import { loginDesk, loginTransport, servicesOf, type LoginDesk } from './login'
 import { LOGIN_APP_LINK } from '../../lib/login-link'
 import { idbHolderStore, type HolderStore } from './store-idb'
-import { entryDedupe, entryIds, entryInput, entryKey, readMarkKey, type Entries } from './entries'
+import { entryDedupe, entryIds, entryInput, entryKey, type Entries } from './entries'
 import { challengeEnd, challengeOpen, depositKey, DRAIN_LIMIT_MS, type AnyLease, type Carriage, type CarrierOpening, type DisplayedCard } from './transport'
 
 export const holderDbName = (ns: string) => `wot-v3-holder-${ns}`
@@ -1670,15 +1670,12 @@ async function build(deps: SessionDeps, r: { store: HolderStore; app: AppDb; sea
       if (stopped) return false
       // the line of the item, so the mark uses the conversation's own order (R1-4)
       const line = await app.get<LogLine>('log', upTo)
-      // the line and the conversation are compared as their entries: a line booked under an id merged
-      // into the contact since stands in its conversation (#587); the mark is kept under the entry
-      const at = line ? readMarkKey(entries, key, line.key) : null
-      if (!line || at === null) return false
+      if (!line || line.key !== key) return false
       const mark = orderKey(line)
       const reads = (await app.get<ReadMarks>('kv', KV.reads)) ?? {}
-      const cur = reads[at]
+      const cur = reads[key]
       if (cur && compareOrder(cur, mark) >= 0) return false
-      await app.write([{ store: 'kv', key: KV.reads, value: { ...reads, [at]: mark } }])
+      await app.write([{ store: 'kv', key: KV.reads, value: { ...reads, [key]: mark } }])
       return true
     })
       .then((changed) => (changed ? sync() : undefined))

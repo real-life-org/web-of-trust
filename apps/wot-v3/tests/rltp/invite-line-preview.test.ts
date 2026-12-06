@@ -2,7 +2,7 @@
 // names, as the conversation does, and not with its placeholders (#585).
 import { expect, it } from 'vitest'
 import { project, type ProjectionInput } from '../../src/adapters/rltp/projection'
-import { EMPTY_ENCOUNTERS, orderKey, type LogLine, type MessageLine } from '../../src/adapters/rltp/app-data'
+import { EMPTY_ENCOUNTERS, type LogLine } from '../../src/adapters/rltp/app-data'
 import { previewText } from '../../src/ui/components/preview'
 import { de } from '../../src/i18n/de'
 import type { Revision } from '../../src/port'
@@ -24,35 +24,4 @@ it('the preview names the contact and the group', () => {
 
 it('without the group\'s name it still names the contact', () => {
   expect(shown()).toBe('⏳ Einladung an Bea gesendet')
-})
-
-// ── two contact ids that became one person (#587): every line is read as the entry today ──
-
-
-const merged = (over: Record<string, unknown> = {}) => ({ ...(contact as object), aliases: ['bea-2'], ...over }) as never
-const under = (l: LogLine): LogLine => ({ ...l, key: 'c:bea-2', ...(l.kind === 'system' ? { subject: 'bea-2' } : {}) }) as LogLine
-const inMsg: MessageLine = { kind: 'message', id: 'msg:in:1', key: 'c:bea-2', at: T - 60_000, dir: 'in', contactId: 'bea-2', text: 'Hallo', mid: 'm1', replyTo: null,
-  sentAt: T - 60_000, receivedAt: T - 60_000, digest: null, draftKey: null, held: null, status: null }
-const groups = [{ id: 'g1', name: 'Garten', phase: 'member', members: [], pending: [], listed: true, vouchThreshold: '1' }] as never
-
-it('a line booked under the merged id stands in the entry\'s conversation, names the entry, and the preview says the same name', () => {
-  const model = project(input({ contacts: [merged()], lines: [inMsg, under(line)], groups }))
-  // one conversation; the merged id opens it too
-  expect(model.contacts.map((c) => c.id)).toEqual(['bea'])
-  expect(model.conversations.get('c:bea-2')).toBe(model.conversations.get('c:bea'))
-  const items = model.conversations.get('c:bea')!.items
-  expect(items.filter((i) => i.kind === 'system')).toMatchObject([{ system: 'invitedInto', subject: 'bea', values: { group: 'Garten' } }])
-  expect(items.filter((i) => i.kind === 'message')).toMatchObject([{ text: 'Hallo', author: { kind: 'contact', contactId: 'bea', name: 'Bea' } }])
-  expect(previewText(model.contacts[0]!.conversation.preview, { t: de, f } as never, { group: false })).toBe('⏳ Du hast Bea in „Garten“ eingeladen')
-})
-
-it('a read mark kept under the merged id counts for the entry', () => {
-  expect(project(input({ contacts: [merged()], lines: [inMsg] })).contacts[0]!.conversation.unread).toBe(1)
-  expect(project(input({ contacts: [merged()], lines: [inMsg], reads: { 'c:bea-2': orderKey(inMsg) } })).contacts[0]!.conversation.unread).toBe(0)
-})
-
-it('a block of the entry hides what came in under the merged id', () => {
-  const model = project(input({ contacts: [merged({ blocked: true, canMessage: false })], lines: [inMsg] }))
-  expect(model.conversations.get('c:bea')!.items.filter((i) => i.kind === 'message')).toEqual([])
-  expect(model.contacts[0]!.conversation.unread).toBe(0)
 })
