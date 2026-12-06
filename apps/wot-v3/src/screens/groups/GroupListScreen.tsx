@@ -11,6 +11,9 @@ import type { Translations } from '../../i18n/types'
 
 type Invite = Extract<Decision, { kind: 'group-invite' }>
 
+/** the groups the list shows: a group the person left is gone from it */
+export const shownGroups = (list: readonly GroupListItem[]): readonly GroupListItem[] => list.filter((g) => g.membership !== 'left')
+
 /** what a group's row says under its name: the own standing where it is not plain membership, else how many are in it */
 export function groupLine(g: GroupListItem, x: Translations['groups'], f: (s: string, v: Record<string, string | number>) => string): string {
   // accepted, the inviter has not answered: say whom the join waits for
@@ -33,7 +36,7 @@ export function GroupListScreen({ alone = false }: { alone?: boolean }) {
   const found = () => send({ type: 'push', route: { kind: 'group-found' } })
   const invites = decisions.status === 'ready' ? decisions.value.filter((d): d is Invite => d.kind === 'group-invite') : []
   const names = new Map<string, string>(contacts.status === 'ready' ? contacts.value.map((c) => [c.id, c.name ?? t.contacts.unnamed] as const) : [])
-  const list = groups.status === 'ready' ? groups.value : []
+  const list = groups.status === 'ready' ? shownGroups(groups.value) : []
   const empty = groups.status === 'ready' && list.length === 0 && invites.length === 0
 
   return (

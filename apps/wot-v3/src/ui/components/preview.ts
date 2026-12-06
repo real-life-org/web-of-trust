@@ -27,7 +27,8 @@ export function previewText(p: ConversationPreview | null, { t, f }: I18n, opts:
   }
   const key = p.i18n?.key ?? ''
   const values = p.i18n?.values ?? {}
-  if (p.kind === 'system' && isSystemKind(key)) return `${SYSTEM_GLYPH[key].glyph} ${f(t.system[key], values)}`
+  // a contact without a name is "Unnamed", as in the conversation (#590)
+  if (p.kind === 'system' && isSystemKind(key)) return `${SYSTEM_GLYPH[key].glyph} ${f(t.system[key], { ...values, name: values.name || t.contacts.unnamed })}`
   if (p.kind === 'decision' && isDecisionKind(key)) {
     const d = t.decision[key]
     const title = key === 'group-invite' && !values.group ? t.decision['group-invite'].titleUnknown : d.title

@@ -336,7 +336,8 @@ function preview(items: readonly ConversationItem[], decisions: ReadonlyMap<stri
     const item = items[i]
     if (!item || item.kind === 'day') continue
     if (item.kind === 'message') return { kind: 'message', authorLabel: item.author, text: item.text, at: item.at }
-    if (item.kind === 'system') return { kind: 'system', authorLabel: null, text: '', i18n: { key: item.system, values: {} }, at: item.at }
+    // the same values the line has in the conversation: whom it is about, and what it carries (a group)
+    if (item.kind === 'system') return { kind: 'system', authorLabel: null, text: '', i18n: { key: item.system, values: { name: item.subject ? (names.get(item.subject) ?? '') : '', ...item.values } }, at: item.at }
     const d = decisions.get(item.decision)
     if (d && item.resolution === null && d.kind === 'encounter-confirm') {
       return { kind: 'decision', authorLabel: null, text: '', i18n: { key: d.kind, values: { name: names.get(d.contactId) ?? '' } }, at: item.at }
@@ -515,7 +516,10 @@ export function project(raw0: ProjectionInput): ReadModels {
         items.push({ kind: 'day', id: `day:${d}`, day: d })
       }
       if (l.kind === 'system') {
-        items.push({ kind: 'system', id: l.id, system: l.system, at: l.at, basis: l.basis, ...(l.subject ? { subject: l.subject as ContactId } : {}) })
+        // an invitation names its group where the device still holds the group's name
+        const group = l.group !== undefined ? input.groups?.find((g) => g.id === l.group)?.name : undefined
+        const system = l.system === 'invited' && group ? 'invitedInto' : l.system
+        items.push({ kind: 'system', id: l.id, system, at: l.at, basis: l.basis, ...(l.subject ? { subject: l.subject as ContactId } : {}), ...(group && system === 'invitedInto' ? { values: { group } } : {}) })
       } else if (l.kind === 'decision') {
         const open = decisionById.has(l.decision)
         if (open) openDecisions++

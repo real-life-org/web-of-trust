@@ -47,6 +47,7 @@ export const SYSTEM_GLYPH: Record<SystemKind, { glyph: string; tone: Tone }> = {
   resumed: { glyph: '·', tone: 'muted' },
   introduced: { glyph: '◇', tone: 'warning' },
   invited: { glyph: '⏳', tone: 'warning' },
+  invitedInto: { glyph: '⏳', tone: 'warning' },
   vouched: { glyph: '✓', tone: 'primary' },
   admitted: { glyph: '✓', tone: 'primary' },
   founded: { glyph: '✓', tone: 'primary' },

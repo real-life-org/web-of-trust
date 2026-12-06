@@ -139,6 +139,15 @@ function sizeOf(verification: Verification, trust: TrustBetween): number {
 
 const trustOf = (t: TrustState): TrustBetween => (t.given && t.received ? 'both' : t.given ? 'given' : t.received ? 'received' : 'none')
 
+/** a line from a to b that ends r1 before a's middle and r2 before b's: it meets the circles, not their
+ *  middles. None where there is no room between the circles (two nodes dragged onto each other): the
+ *  ends would cross and the line stand out beyond them (#588) */
+export function between(a: { x: number; y: number }, b: { x: number; y: number }, r1: number, r2: number): { x1: number; y1: number; x2: number; y2: number } | null {
+  const ux = b.x - a.x, uy = b.y - a.y, len = Math.hypot(ux, uy)
+  if (len <= r1 + r2) return null
+  return { x1: a.x + (ux / len) * r1, y1: a.y + (uy / len) * r1, x2: b.x - (ux / len) * r2, y2: b.y - (uy / len) * r2 }
+}
+
 export function graphModel(input: GraphInput): GraphModel {
   const held = new Set<string>(input.contacts.map((c) => c.id))
   const nodes: GraphNode[] = [{ id: 'me', me: true, name: input.me.name, image: input.me.image, size: ME_SIZE }]

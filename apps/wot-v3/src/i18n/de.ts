@@ -135,6 +135,7 @@ export const de: Translations = {
     resumed: 'Offenlegung wieder aktiv',
     introduced: 'Du hast {name} vorgestellt',
     invited: 'Einladung an {name} gesendet',
+    invitedInto: 'Du hast {name} in „{group}“ eingeladen',
     vouched: 'Du hast für {name} gebürgt · {have} von {need}',
     admitted: '{name} ist aufgenommen',
     founded: 'Du hast die Gruppe gegründet',

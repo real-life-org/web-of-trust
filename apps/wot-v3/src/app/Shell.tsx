@@ -19,7 +19,7 @@ import { ReportScreen } from '../screens/report/ReportScreen'
 import { InteropProbeScreen } from '../screens/developer/InteropProbeScreen'
 import { ProfileNameScreen } from '../screens/identity/ProfileNameScreen'
 import { GraphScreen } from '../screens/graph/GraphScreen'
-import { GroupListScreen } from '../screens/groups/GroupListScreen'
+import { GroupListScreen, shownGroups } from '../screens/groups/GroupListScreen'
 import { GroupDetailScreen } from '../screens/groups/GroupDetailScreen'
 import { GroupFoundScreen } from '../screens/groups/GroupFoundScreen'
 import { GroupInviteScreen } from '../screens/groups/GroupInviteScreen'
@@ -88,7 +88,7 @@ export function Shell({ links }: { links: LinkInbox }) {
   // from one column to two (review 481 B3)
   const groups = useGroups()
   const decisions = useDecisions()
-  const noGroups = groups.status === 'ready' && groups.value.length === 0 && decisions.status === 'ready' && !decisions.value.some((d) => d.kind === 'group-invite')
+  const noGroups = groups.status === 'ready' && shownGroups(groups.value).length === 0 && decisions.status === 'ready' && !decisions.value.some((d) => d.kind === 'group-invite')
   const panes = shellPanes(state.stack, { tab: state.tab, empty: state.tab === 'groups' ? noGroups : contacts.status === 'ready' && contacts.value.length === 0 })
   // an identity flow handed over by the gate is the page; the navigation stays as it is below it
   const mode = identityPage ? 'page' : panes.mode

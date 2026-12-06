@@ -66,6 +66,9 @@ describe('groups over the real adapter (loopback)', () => {
     const cards = value(w.B.port.stores.conversation(`c:${w.bId}`) as ReadStore<Loadable<Conversation>>).items.filter((i): i is DecisionCardItem => i.kind === 'decision')
     expect(cards.some((c) => c.decision === open[0]!.id && c.resolution === null)).toBe(true)
     expect(value(w.B.port.stores.groups)).toEqual([])
+    // A keeps a line in its conversation with B that it invited B, and into which group
+    const atAChat = value(w.A.port.stores.conversation(`c:${w.aId}`) as ReadStore<Loadable<Conversation>>).items
+    expect(atAChat.filter((i) => i.kind === 'system' && i.system === 'invitedInto')).toMatchObject([{ subject: w.aId, values: { group: 'Garten' }, basis: 'own-act' }])
 
     // B accepts: A admits it, B fetches the group's log from A and is a member once it confirms
     expect((await w.B.port.trust.decide(open[0]!.id, 'accept').done).ok).toBe(true)

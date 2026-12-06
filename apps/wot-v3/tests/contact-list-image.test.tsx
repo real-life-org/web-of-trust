@@ -71,3 +71,16 @@ describe('the profile picture in the contact list', () => {
     await vi.waitFor(() => expect(document.querySelectorAll(`img[src="${PICTURE}"]`).length).toBeGreaterThan(1))
   })
 })
+
+describe('the unread count beside the row\'s action', () => {
+  it('the line under the name keeps room for the action, so the count is not hidden under it', () => {
+    render(
+      <LanguageProvider lang="en">
+        <ConversationRow kind="contact" name="Janosch" time="10:15" preview="Moin moin" pending={false} unread={1} action={<span>switch</span>} />
+      </LanguageProvider>,
+    )
+    const count = screen.getByText('1')
+    // the count's line is the one that leaves the room, not only the preview in it
+    expect(count.parentElement!.parentElement!.className).toContain('pr-11')
+  })
+})

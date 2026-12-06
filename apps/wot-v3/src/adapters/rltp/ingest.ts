@@ -179,11 +179,16 @@ export function ingest(input: IngestInput): IngestOutput {
 
   const ledgerPrompts = { ...input.ledger.prompts }
   for (const p of input.prompts) {
-    if (ledgerPrompts[p.id]) continue
-    ledgerPrompts[p.id] = { contactId: p.contactId ?? null, kind: p.kind, openedAt: p.openedAt }
+    const booked = ledgerPrompts[p.id]
+    // a group invitation booked by an app without groups got no card: it gets it now, while it is open
+    // (an open prompt's card carries no resolution yet, so writing it again loses nothing)
+    if (booked && (booked.carded || p.kind !== 'group-invite')) continue
+    const of = p.kind === 'encounter-confirm' || p.kind === 'group-invite' ? p.kind : null
+    const card = of !== null && p.contactId !== undefined
+    ledgerPrompts[p.id] = { contactId: p.contactId ?? null, kind: p.kind, openedAt: p.openedAt, ...(card ? { carded: true as const } : {}) }
     // an invitation into a group is answered in the conversation with the contact it came over
-    if ((p.kind === 'encounter-confirm' || p.kind === 'group-invite') && p.contactId !== undefined) {
-      lines.push({ kind: 'decision', id: `dec:${p.id}`, key: `c:${p.contactId}`, at: p.openedAt, decision: p.id, of: p.kind, ...(p.kind === 'group-invite' && typeof p.groupName === 'string' && p.groupName.length > 0 ? { groupName: p.groupName } : {}) })
+    if (of !== null && p.contactId !== undefined) {
+      lines.push({ kind: 'decision', id: `dec:${p.id}`, key: `c:${p.contactId}`, at: p.openedAt, decision: p.id, of, ...(p.kind === 'group-invite' && typeof p.groupName === 'string' && p.groupName.length > 0 ? { groupName: p.groupName } : {}) })
     }
   }
 

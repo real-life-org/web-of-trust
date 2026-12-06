@@ -135,6 +135,7 @@ export const en = {
     resumed: 'Disclosure active again',
     introduced: 'You introduced {name}',
     invited: 'Invitation sent to {name}',
+    invitedInto: 'You invited {name} into “{group}”',
     vouched: 'You vouched for {name} · {have} of {need}',
     admitted: '{name} was admitted',
     founded: 'You founded the group',

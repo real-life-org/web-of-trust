@@ -231,7 +231,8 @@ function summaryOf(
         kind: 'system',
         authorLabel: null,
         text: '',
-        i18n: { key: item.system, values: Object.fromEntries(Object.entries(item.values ?? {}).map(([k, v]) => [k, String(v)])) },
+        // the same values the line has in the conversation: whom it is about, and what it carries
+        i18n: { key: item.system, values: { name: item.subject ? (state.persons.get(item.subject)?.name ?? '') : '', ...Object.fromEntries(Object.entries(item.values ?? {}).map(([k, v]) => [k, String(v)])) } },
         at: item.at,
       }
     } else {
