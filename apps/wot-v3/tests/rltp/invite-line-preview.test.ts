@@ -22,6 +22,11 @@ it('the preview names the contact and the group', () => {
   expect(shown({ groups: [{ id: 'g1', name: 'Garten', phase: 'member', members: [], pending: [], listed: true, vouchThreshold: '1' }] as never })).toBe('⏳ Du hast Bea in „Garten“ eingeladen')
 })
 
+it('a contact without a name is "Unbenannt" in the preview, as in the conversation (#590)', () => {
+  const nameless = { ...(contact as object), displayName: undefined } as never
+  expect(shown({ contacts: [nameless] })).toBe(`⏳ Einladung an ${de.contacts.unnamed} gesendet`)
+})
+
 it('without the group\'s name it still names the contact', () => {
   expect(shown()).toBe('⏳ Einladung an Bea gesendet')
 })
