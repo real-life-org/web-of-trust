@@ -95,7 +95,9 @@ export function applyEncounterEvents(
         break
       }
       case 'encounter.scanned':
-        sent[e.contactId] = { qr: encodeCardLink(e.card) }
+        // with the place of its scan in the library's commits: the event's own, the same however often it
+        // is processed (an act's finish and the sync both do)
+        sent[e.contactId] = { qr: encodeCardLink(e.card), seq: e.commitSeq }
         break
       case 'encounter.recorded': {
         recorded.add(e.contactId)
@@ -104,9 +106,9 @@ export function applyEncounterEvents(
         break
       }
       case 'contact.chained': {
+        // a chaining is no meeting: the meetings are the records of the contacts joined (read through the
+        // entry's aliases, projection) and the ends of their ceremonies
         chained.add(e.contactId)
-        const m = met[e.contactId]
-        met[e.contactId] = { metAt: m?.metAt ?? now, lastMetAt: now }
         break
       }
       default:
@@ -134,9 +136,21 @@ export function ingest(input: IngestInput): IngestOutput {
   // goes with the own credential (outgoing, mutual) or with the contact.
   const counter: Record<string, { until: number }> = { ...(input.encounters.counter ?? {}) }
   for (const p of input.prompts) {
-    if (p.kind === 'encounter-confirm' && p.contactId !== undefined && p.expiresAt !== undefined) counter[p.contactId] = { until: p.expiresAt }
+    // the window that ends later holds: an open request of an earlier record never shortens the window a
+    // later record of the person left (two meetings, their contacts joined)
+    if (p.kind === 'encounter-confirm' && p.contactId !== undefined && p.expiresAt !== undefined && p.expiresAt > (counter[p.contactId]?.until ?? -Infinity)) counter[p.contactId] = { until: p.expiresAt }
   }
   const present = new Set(input.contacts.map((c) => c.id))
+  // the window kept for a contact that was joined into another is the entry's from then on, the one that
+  // ends later holding. (A sent card stays under the contact it was made for: which of several is the
+  // person's is read when it is asked for, session.sentCard)
+  for (const c of input.contacts) {
+    for (const a of c.aliases) {
+      const w = counter[a]
+      if (w && w.until > (counter[c.id]?.until ?? -Infinity)) counter[c.id] = w
+      delete counter[a]
+    }
+  }
   for (const c of input.contacts) if (c.verification === 'outgoing' || c.verification === 'mutual') delete counter[c.id]
   for (const k of Object.keys(counter)) if (!present.has(k)) delete counter[k]
   const lines: LogLine[] = []
@@ -173,7 +187,8 @@ export function ingest(input: IngestInput): IngestOutput {
       if (!before.blocked && after.blocked) line(c.id, 'blocked', 'observed')
       if (before.blocked && !after.blocked) line(c.id, 'unblocked', 'observed')
     }
-    if (c.verification === 'mutual') delete sent[c.id]
+    // mutual: no way back is needed any more, under any id of the person
+    if (c.verification === 'mutual') for (const id of [c.id, ...c.aliases]) delete sent[id]
     ledgerContacts[c.id] = after
   }
 

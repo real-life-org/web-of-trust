@@ -145,6 +145,32 @@ describe('rltp projection: an alias reads as its entry', () => {
     ])
   })
 
+  it('a cache an older version wrote at the join does not stand for a meeting: two ceremonies, met at the first’s end, last met at the second’s (review of #591)', () => {
+    const first = { ...(connection('e-1', 'bea') as object), closedAt: T - 9000 } as never
+    const second = { ...(connection('e-2', 'bea2') as object), closedAt: T - 5000 } as never
+    // the older ingest booked the chaining (at T - 4000) as first and last meeting of the known contact
+    const encounters = { ...EMPTY_ENCOUNTERS, met: { bea: { metAt: T - 4000, lastMetAt: T - 4000 } } }
+    const d = project(input([], { encounters, connections: [first, second] })).contactDetails.get('bea')
+    expect([d?.metAt, d?.lastMetAt]).toEqual([T - 9000, T - 5000])
+  })
+
+  it('two card encounters joined by an older version: the join’s time is no meeting, the records of both contacts stay', () => {
+    const remet: LogLine = { kind: 'system', id: 'sys:remet', key: 'c:bea', at: T - 4000, system: 'remet', basis: 'event' }
+    const cards = (lastMetAt: number) => ({
+      ...EMPTY_ENCOUNTERS,
+      met: { bea: { metAt: T - 9000, lastMetAt }, bea2: { metAt: T - 5000, lastMetAt: T - 5000 } },
+    })
+    const person = [contact('bea', { aliases: ['bea2'] })]
+    const at = (encounters: ProjectionInput['encounters'], lines: LogLine[]) => {
+      const d = project(input(lines, { encounters, contacts: person, connections: [] })).contactDetails.get('bea')
+      return [d?.metAt, d?.lastMetAt]
+    }
+    // the known contact's last meeting was overwritten with the join's time: the second contact's record is the last
+    expect(at(cards(T - 4000), [remet])).toEqual([T - 9000, T - 5000])
+    // a last meeting that is no join's time is a meeting and stays
+    expect(at(cards(T - 3000), [remet])).toEqual([T - 9000, T - 3000])
+  })
+
   it('an encounter record goes before the ceremony’s end, per contact, as without an alias', () => {
     const encounters = { ...EMPTY_ENCOUNTERS, met: { bea: { metAt: T - 9000, lastMetAt: T - 8000 } } }
     const m = project(input([], { encounters, contacts: [contact('bea', { sharedConnect: { enactmentId: 'e-1', channel: 'scan', theirChannel: 'displayed', met: true } })], connections: [connection('e-1', 'bea')] }))
