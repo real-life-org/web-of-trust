@@ -35,3 +35,32 @@ ls "$FD/config.yml" 2>/dev/null && echo "config.yml left behind, remove it"
 ```
 
 4. Check the live index: `https://fdroid.utopia-lab.org/fdroid/repo/index-v2.json`, package `org.reallife.weboftrust`, `metadata.description` must have both locales.
+
+## The official F-Droid repository (f-droid.org)
+
+f-droid.org builds the app itself from the tagged commit and publishes it only when its build is
+byte-identical to the APK we sign: Reproducible Builds with our signature (`Binaries` and
+`AllowedAPKSigningKeys` in its metadata). The APK it compares with is the release artifact's
+`app-fdroid-release-unsigned.apk` (`scripts/build-android.sh`, step 6), signed by wot-release.
+
+That APK has no live update, on purpose: F-Droid admits code that is downloaded later only behind an
+explicit opt-in (Inclusion Policy). Both builds run `scripts/fdroid-prepare.sh` and then
+`assembleRelease`; F-Droid's recipe passes the version as `gradleprops: wotVersionName=<version>`.
+
+F-Droid's source scanner rejects the prebuilt tools pnpm installs (esbuild, turbo) and the archives of
+the Capacitor CLI. The web bundle is built by then, so the recipe deletes them before the scan
+(`scandelete`); `node_modules/@capacitor/android` stays, Gradle needs it.
+
+### Checking that F-Droid's build matches ours
+
+`repro/` holds a recipe and a script that run F-Droid's build the way its pipeline does, in
+`registry.gitlab.com/fdroid/fdroidserver:buildserver-trixie`. Set `commit:` in the recipe to the
+commit to test (it reads the repository mounted at `/src`), then:
+
+```bash
+T=$(mktemp -d); mkdir -p "$T/metadata"
+cp repro/org.reallife.weboftrust.yml "$T/metadata/"; cp repro/run.sh "$T/"
+docker run --rm -v "$T":/work -v /path/to/web-of-trust:/src:ro \
+  registry.gitlab.com/fdroid/fdroidserver:buildserver-trixie /work/run.sh
+sha256sum "$T"/org.reallife.weboftrust_*.apk   # compare with our unsigned F-Droid APK of the same commit
+```
