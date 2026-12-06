@@ -80,6 +80,10 @@ export interface ConversationSummary {
   readonly key: ConversationKey
   readonly preview: ConversationPreview | null
   readonly unread: number
+  /** the first unread message, by the same read marks as `unread`: where the conversation opens. Null
+   *  without one. Not derivable from the count: read and unread messages can alternate (a conversation
+   *  joined from two contacts keeps the read mark of each) */
+  readonly firstUnread: string | null
   readonly openDecisions: number
   readonly lastActivityAt: number | null
   readonly muted: boolean
@@ -245,8 +249,12 @@ export interface Connection {
   readonly status: 'open' | 'complete' | 'declined' | 'failed'
   /** the other side's name as its code or its proposal states it, unverified */
   readonly name: string | null
-  /** the contact the complete ceremony opened; null before, and for a counterpart whose app gives no channel */
+  /** the contact the complete ceremony opened, as it stands now (a contact it was joined into); null
+   *  before, and for a counterpart whose app gives no channel */
   readonly contactId: ContactId | null
+  /** the ceremony's contact was joined into a contact this device knew before: a second meeting with a
+   *  known person, recognized after the ceremony (Trust 6a.4) */
+  readonly recognized: boolean
   /** both sides read the code in one place */
   readonly met: boolean
   /** how the other side ended a failed ceremony: the code and the message of its error, as sent (its
