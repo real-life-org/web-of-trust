@@ -11,13 +11,12 @@
 #
 # Drei Arten von Releases, alle legitim:
 #   - npm-Pakete (core, adapter-yjs, adapter-automerge) → publish.yml je Tag
-#   - die App (eigene Komponente, Tag app-v*)           → eigener Job, nicht hier
 #   - die Dienste (relay, vault, profiles)              → nur Docker, kein npm
 # Ein Durchgang kann jede Teilmenge davon enthalten, auch nur Dienste.
 #
 # Abgebrochen wird bei genau zwei Dingen, beides echte Stoerungen:
 #   1. Ein Paket meldet released=true, hat aber keinen Tag-Output.
-#   2. Es wurde gar nichts erkannt — kein Paket, keine App, kein Dienst.
+#   2. Es wurde gar nichts erkannt — kein Paket, kein Dienst.
 #      Das ist der Schema-Drift-Waechter: aendert release-please seine
 #      Output-Namen, laufen sonst alle Releases still ins Leere.
 #
@@ -72,12 +71,12 @@ fi
 # Guten: dann bliebe echte Output-/Schema-Drift still gruen, und kein Paket
 # wuerde je publiziert, ohne dass es jemand merkt.
 other_released=""
-for flag in "${APP_RELEASED:-}" "${RELAY_RELEASED:-}" "${VAULT_RELEASED:-}" "${PROFILES_RELEASED:-}"; do
+for flag in "${RELAY_RELEASED:-}" "${VAULT_RELEASED:-}" "${PROFILES_RELEASED:-}"; do
   [ "$flag" = "true" ] && other_released="ja"
 done
 
 if [ "$started" -eq 0 ] && [ -z "$other_released" ]; then
-  echo "ABBRUCH: releases_created=true, aber weder ein Paket-, App- noch Dienst-Release erkannt." >&2
+  echo "ABBRUCH: releases_created=true, aber weder ein Paket- noch ein Dienst-Release erkannt." >&2
   echo "Vermutlich hat sich das Output-Schema von release-please geaendert." >&2
   exit 1
 fi

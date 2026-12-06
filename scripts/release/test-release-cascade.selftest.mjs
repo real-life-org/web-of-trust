@@ -23,31 +23,37 @@ const HERE = dirname(fileURLToPath(import.meta.url))
 const CHECKER = join(HERE, 'test-release-cascade.mjs')
 
 // --------------------------------------------------------------- Fixture-Bau
-// Bewusst minimal, aber strukturgleich zum echten Repo: eine App-Komponente mit
-// component "app", ein konsumiertes Workspace-Paket, Marker in der Versionsdatei.
+// Bewusst minimal, aber strukturgleich zum echten Repo: zwei Paket-Komponenten,
+// die eine haengt per workspace:* an der anderen; keine App-Komponente; die zwei
+// Workflows, wie sie sein sollen.
+const BUILD_OK = `      - name: Build
+        run: |
+          if [[ "$TAG" =~ ^app-v([0-9]+)\\. ]] && [ "$((10#\${BASH_REMATCH[1]}))" -ge 3 ]; then
+            apps/wot-v3/scripts/build-android.sh "$TAG"
+          else
+            echo "ABBRUCH" >&2
+            exit 1
+          fi
+
+      - uses: actions/upload-artifact@v4
+`
 const VALID = () => ({
   'release-please-config.json': {
     packages: {
       'packages/core': { 'package-name': '@scope/core' },
-      'apps/demo': {
-        'release-type': 'node',
-        component: 'app',
-        'include-component-in-tag': true,
-        'extra-files': [{ type: 'generic', path: 'android/version.properties' }],
-      },
+      'packages/adapter': { 'package-name': '@scope/adapter' },
     },
     plugins: ['node-workspace'],
   },
-  '.release-please-manifest.json': { 'packages/core': '1.0.0', 'apps/demo': '0.2.7' },
-  'apps/demo/package.json': {
-    name: 'demo',
-    private: true,
-    version: '0.2.7',
+  '.release-please-manifest.json': { 'packages/core': '1.0.0', 'packages/adapter': '0.3.0' },
+  'packages/core/package.json': { name: '@scope/core', version: '1.0.0' },
+  'packages/adapter/package.json': {
+    name: '@scope/adapter',
+    version: '0.3.0',
     dependencies: { '@scope/core': 'workspace:*' },
   },
-  'packages/core/package.json': { name: '@scope/core', version: '1.0.0' },
-  'apps/demo/android/version.properties':
-    '# x-release-please-start-version\nVERSION_NAME=0.2.7\n# x-release-please-end\n',
+  '.github/workflows/release-please.yml': 'jobs:\n  release-please:\n    steps:\n      - uses: googleapis/release-please-action@v4\n',
+  '.github/workflows/build-on-tag.yml': BUILD_OK,
 })
 
 function buildFixture(mutate) {
@@ -74,9 +80,6 @@ function runChecker(root) {
 // ------------------------------------------------------------------ Faelle
 // Jeder Fall bricht GENAU eine Invariante. Erwartung: der Checker wird rot.
 const MUTATIONS = [
-  ['App auf release-type simple (faellt aus dem node-workspace-Graphen)', (f) => {
-    f['release-please-config.json'].packages['apps/demo']['release-type'] = 'simple'
-  }],
   ['Plugin node-workspace entfernt', (f) => {
     delete f['release-please-config.json'].plugins
   }],
@@ -84,59 +87,38 @@ const MUTATIONS = [
     delete f['release-please-config.json'].packages['packages/core']
     delete f['.release-please-manifest.json']['packages/core']
   }],
-  ['extra-files zeigt auf package.json (existiert, aber falsches Ziel)', (f) => {
-    f['release-please-config.json'].packages['apps/demo']['extra-files'] = [
-      { type: 'generic', path: 'package.json' },
-    ]
-  }],
-  ['extra-files ganz entfernt', (f) => {
-    delete f['release-please-config.json'].packages['apps/demo']['extra-files']
-  }],
-  ['extra-files type ist nicht generic', (f) => {
-    f['release-please-config.json'].packages['apps/demo']['extra-files'] = [
-      { type: 'json', path: 'android/version.properties' },
-    ]
-  }],
-  ['extra-files-Eintrag ohne String-Pfad', (f) => {
-    f['release-please-config.json'].packages['apps/demo']['extra-files'] = [
-      { type: 'generic' },
-      { type: 'generic', path: 'android/version.properties' },
-    ]
-  }],
-  ['release-please-Marker entfernt', (f) => {
-    f['apps/demo/android/version.properties'] = 'VERSION_NAME=0.2.7\n'
-  }],
-  ['Blockmarker unvollstaendig (nur -end)', (f) => {
-    f['apps/demo/android/version.properties'] = 'VERSION_NAME=0.2.7\n# x-release-please-end\n'
-  }],
-  ['VERSION_NAME liegt ausserhalb des Blocks', (f) => {
-    f['apps/demo/android/version.properties'] =
-      'VERSION_NAME=0.2.7\n# x-release-please-start-version\n# x-release-please-end\n'
-  }],
-  ['version.properties fehlt', (f) => {
-    f['apps/demo/android/version.properties'] = null
-  }],
-  ['version.properties driftet vom Manifest', (f) => {
-    f['apps/demo/android/version.properties'] =
-      '# x-release-please-start-version\nVERSION_NAME=0.9.9\n# x-release-please-end\n'
+  ['Konsumiertes Paket auf release-type simple', (f) => {
+    f['release-please-config.json'].packages['packages/core']['release-type'] = 'simple'
   }],
   ['package.json driftet vom Manifest', (f) => {
-    f['apps/demo/package.json'].version = '9.9.9'
+    f['packages/core/package.json'].version = '9.9.9'
   }],
-  ['VERSION_NAME ist kein major.minor.patch', (f) => {
-    f['apps/demo/android/version.properties'] =
-      '# x-release-please-start-version\nVERSION_NAME=0.2\n# x-release-please-end\n'
-    f['.release-please-manifest.json']['apps/demo'] = '0.2'
-    f['apps/demo/package.json'].version = '0.2'
+  ['Komponente fehlt im Manifest', (f) => {
+    delete f['.release-please-manifest.json']['packages/adapter']
   }],
-  ['versionCode-Formel gebrochen (minor >= 100)', (f) => {
-    f['apps/demo/android/version.properties'] =
-      '# x-release-please-start-version\nVERSION_NAME=0.100.0\n# x-release-please-end\n'
-    f['.release-please-manifest.json']['apps/demo'] = '0.100.0'
-    f['apps/demo/package.json'].version = '0.100.0'
+  ['App-Komponente wieder eingetragen', (f) => {
+    f['release-please-config.json'].packages['apps/demo'] = { 'release-type': 'node', component: 'app' }
+    f['.release-please-manifest.json']['apps/demo'] = '0.4.0'
+    f['apps/demo/package.json'] = { name: 'demo', version: '0.4.0' }
   }],
-  ['keine App-Komponente (component "app" fehlt)', (f) => {
-    delete f['release-please-config.json'].packages['apps/demo'].component
+  ['apps/demo nur im Manifest', (f) => {
+    f['.release-please-manifest.json']['apps/demo'] = '0.4.0'
+    f['apps/demo/package.json'] = { name: 'demo', version: '0.4.0' }
+  }],
+  ['release-please.yml liest apps/demo', (f) => {
+    f['.github/workflows/release-please.yml'] += "    outputs:\n      app_tag: ${{ steps.release.outputs['apps/demo--tag_name'] }}\n"
+  }],
+  ['release-please.yml stoesst build-on-tag an', (f) => {
+    f['.github/workflows/release-please.yml'] += '      - run: gh workflow run build-on-tag.yml -f tag="$APP_TAG"\n'
+  }],
+  ['build-on-tag baut Gen-2-Tags mit dem alten Skript', (f) => {
+    f['.github/workflows/build-on-tag.yml'] = BUILD_OK.replace('echo "ABBRUCH" >&2\n            exit 1', 'scripts/release/build-android.sh "$TAG"')
+  }],
+  ['build-on-tag ohne Abbruch unter app-v3', (f) => {
+    f['.github/workflows/build-on-tag.yml'] = BUILD_OK.replace('            exit 1\n', '')
+  }],
+  ['release-please.yml fehlt', (f) => {
+    f['.github/workflows/release-please.yml'] = null
   }],
 ]
 

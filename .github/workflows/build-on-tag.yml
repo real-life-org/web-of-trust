@@ -1,6 +1,7 @@
-# Duenne Huelle um scripts/release/build-android.sh — die gesamte Logik lebt
+# Duenne Huelle um apps/wot-v3/scripts/build-android.sh — die gesamte Logik lebt
 # dort ("Plattform ist Trigger, nicht Gehirn"). Ein Umzug zu Forgejo/GitLab
-# ersetzt nur diese Datei.
+# ersetzt nur diese Datei. Gebaut wird nur die App (apps/wot-v3, app-v3.* und
+# spaeter); die Gen-2-App (apps/demo, app-v0.* bis app-v2.*) ist abgeloest.
 #
 # Das Artefakt ist ein UNSIGNIERTES/debug-signiertes APK und wird bewusst NICHT
 # ans GitHub-Release gehaengt: dort liegt ausschliesslich das mit dem
@@ -19,7 +20,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'App-Tag, der gebaut werden soll (z.B. app-v0.2.7)'
+        description: 'App-Tag, der gebaut werden soll (app-v3.* und spaeter, z.B. app-v3.4.0)'
         required: true
 
 permissions:
@@ -51,24 +52,21 @@ jobs:
       # (ein Dispatch-Input wie '"; boesartig; echo "' liefe als Shell-Code).
       # Ueber env ist der Wert ein inertes Datum, das Skript quotet ihn.
       #
-      # Zwei Apps, ein Workflow (der Signierdienst wot-release bindet an genau
-      # diesen Workflow-Pfad und das Artefakt android-<tag>):
-      #   app-v0.* / app-v1.* / app-v2.*  → apps/demo (Gen 2), wie bisher
-      #   app-v3.* und spaeter            → apps/wot-v3 (Play-AAB und APK, beide ohne OTA)
-      # Gen 2 und v3 teilen den Tag-Namensraum app-v*, die Weiche ist die
-      # Hauptversion: Gen 2 (apps/demo, release-please) muss deshalb unter 3.0.0
-      # bleiben; ein Gen-2-Tag >= 3.0.0 liefe in den v3-Build und baute die
-      # v3-App unter dieser Version.
+      # Der Signierdienst wot-release bindet an genau diesen Workflow-Pfad und das
+      # Artefakt android-<tag>. Nur app-v3.* und spaeter (apps/wot-v3, AAB und APK).
+      # app-v0.* bis app-v2.* waren die Gen-2-App (apps/demo); die ist abgeloest,
+      # ein solcher Tag baut nichts und bricht ab.
       - name: Build
         env:
           TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
-          # nur der v3-Build liest ihn; fehlt er, bricht apps/wot-v3/scripts/build-android.sh ab
+          # fehlt er, bricht apps/wot-v3/scripts/build-android.sh ab
           VITE_MEDIATOR_DID: ${{ vars.VITE_MEDIATOR_DID }}
         run: |
           if [[ "$TAG" =~ ^app-v([0-9]+)\. ]] && [ "$((10#${BASH_REMATCH[1]}))" -ge 3 ]; then
             apps/wot-v3/scripts/build-android.sh "$TAG"
           else
-            scripts/release/build-android.sh "$TAG"
+            echo "ABBRUCH: $TAG ist kein Tag der App (app-v3.* und spaeter). Die Gen-2-App (apps/demo) ist abgeloest und wird nicht mehr gebaut." >&2
+            exit 1
           fi
 
       - uses: actions/upload-artifact@v4
