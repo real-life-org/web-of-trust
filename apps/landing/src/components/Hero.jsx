@@ -54,8 +54,8 @@ export default function Hero() {
           {/* CTA Buttons */}
           <div className="flex flex-col sm:flex-row items-center justify-center gap-4 mb-16">
             <Button asChild size="lg">
-              <a href="/demo/">
-                {t.hero.demo}
+              <a href="/app/">
+                {t.hero.app}
               </a>
             </Button>
             <Button asChild size="lg" variant="outline">

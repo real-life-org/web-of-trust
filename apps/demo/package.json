@@ -1,6 +1,7 @@
 {
   "name": "demo",
   "private": true,
+  "description": "RETIRED: the generation-2 Web of Trust app (version 0.x). The app is apps/wot-v3.",
   "version": "0.4.0",
   "type": "module",
   "scripts": {

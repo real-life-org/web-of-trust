@@ -1,5 +1,5 @@
 ---
-description: Zeigt den OTA-Update-Status — welches Bundle läuft auf dem Gerät, was ist auf dem Server, läuft die Pipeline noch? Nutze diesen Skill wenn jemand wissen will ob ein OTA-Update angekommen ist.
+description: ABGELÖST: gilt für die OTA-Updates der Gen-2-App in apps/demo (Version 0.x); es gibt keine neuen mehr. Für die Live-Updates der App (apps/wot-v3) siehe ota-v3.yml. Zeigt den OTA-Update-Status — welches Bundle läuft auf dem Gerät, was ist auf dem Server, läuft die Pipeline noch? Nutze diesen Skill wenn jemand wissen will ob ein OTA-Update angekommen ist.
 allowed-tools: [Bash, Read]
 ---
 

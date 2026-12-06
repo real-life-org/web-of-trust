@@ -8,6 +8,19 @@ A decentralized trust infrastructure for real-life communities. People meet in p
 
 **No central server sees your data.** Everything is end-to-end encrypted and stored locally.
 
+## Status: where to build
+
+The Web of Trust app is **version 3**, in [`apps/wot-v3`](apps/wot-v3/), on the Real Life Trust Protocol ([`real-life-org/trust-protocol`](https://github.com/real-life-org/trust-protocol), library [`@real-life/trust-protocol`](https://www.npmjs.com/package/@real-life/trust-protocol)). **New work on the app, and every variant of it, starts there.**
+
+| Part | Generation | Status |
+| ---- | ---------- | ------ |
+| [`apps/wot-v3`](apps/wot-v3/) | 3 (RLTP) | **The app.** Web at [web-of-trust.de/app](https://web-of-trust.de/app/), Android and iOS from the same sources |
+| [`apps/landing`](apps/landing/) | | The website [web-of-trust.de](https://web-of-trust.de) |
+| [`apps/demo`](apps/demo/) | 2 | **Retired.** The earlier app (version 0.x). Not deployed, not released, no new features. Do not build on it |
+| `packages/wot-core`, `adapter-yjs`, `adapter-automerge`, `wot-relay`, `wot-vault`, `wot-profiles` | 2 | **Maintenance only.** They still carry the [Real Life Stack](https://github.com/real-life-org/real-life-stack). The v3 app uses none of them. Do not start new apps on them |
+
+Version 3 creates a new identity. Identities, contacts and content of the generation-2 app are not carried over.
+
 ## How it works
 
 ```text
@@ -24,32 +37,36 @@ A decentralized trust infrastructure for real-life communities. People meet in p
 
 ## Protocol Specification
 
-The protocol is specified in the [WoT Spec](https://github.com/real-life-org/wot-spec) — an open, standards-based protocol combining W3C Verifiable Credentials, DIDComm v2.1, Ed25519, and ECIES for decentralized identity and trust.
+Two generations of the protocol exist:
 
-Current version: **v0.1.0-draft**
+- **Generation 3, current:** the Real Life Trust Protocol (RLTP) in [`real-life-org/trust-protocol`](https://github.com/real-life-org/trust-protocol): specifications, the library [`@real-life/trust-protocol`](https://www.npmjs.com/package/@real-life/trust-protocol) and the simulators. The app in `apps/wot-v3` runs on it.
+- **Generation 2:** the [WoT Spec](https://github.com/real-life-org/wot-spec) (W3C Verifiable Credentials, DIDComm v2.1, Ed25519, ECIES), version **v0.1.0-draft**. The packages in `packages/` implement it; they are kept working for the Real Life Stack.
 
-This repository is **generation 2**: the spec above, in production in the app at [web-of-trust.de](https://web-of-trust.de) and in the [Real Life Stack](https://github.com/real-life-org/real-life-stack). Its successor is the **Real Life Trust Protocol (RLTP)**, generation 3, in [`real-life-org/trust-protocol`](https://github.com/real-life-org/trust-protocol): specifications, the library [`@real-life/trust-protocol`](https://www.npmjs.com/package/@real-life/trust-protocol), the simulators, and a new Web of Trust app. Fixes here move toward generation 3. Users move to generation 3 once their identities are migrated, planned as the last step.
+## The app
 
-## Live Demo
+- **Web:** [web-of-trust.de/app](https://web-of-trust.de/app/)
+- **Android:** F-Droid, from our own repository: add `https://fdroid.utopia-lab.org/fdroid/repo` in your F-Droid client and install **Web of Trust**. The signed APK is also attached to the [`app-v3.*` releases](https://github.com/real-life-org/web-of-trust/releases). Google Play is in closed testing.
+- **iOS:** App Store
+- **Simulator:** [web-of-trust.de/simulator](https://web-of-trust.de/simulator/): the real app on the real library, several phones on one stage, no server
 
-- **Demo App:** [web-of-trust.de/demo](https://web-of-trust.de/demo)
-- **CRDT Benchmark:** [web-of-trust.de/benchmark](https://web-of-trust.de/benchmark) — measure Yjs vs Automerge on your device
+How the app is built, run and released: [`apps/wot-v3/README.md`](apps/wot-v3/README.md).
+
+The generation-2 demo that ran at `web-of-trust.de/demo` is switched off; the address says so and leads to the app.
+
+## Generation 2: library and services
+
+Everything from here on describes generation 2: the packages in `packages/` and the retired app in `apps/demo`. It is the reference for maintaining them, not the place to start something new.
+
+Services of generation 2, in use by the Real Life Stack:
+
 - **Relay:** `wss://relay.web-of-trust.de`
 - **Vault:** `https://vault.web-of-trust.de`
 - **Profiles:** `https://profiles.web-of-trust.de`
+- **CRDT Benchmark:** [web-of-trust.de/benchmark](https://web-of-trust.de/benchmark): Yjs vs Automerge on your device
 
-## Android App
+### Architecture
 
-The demo app also ships as a native Android app (Capacitor), distributed through our own F-Droid repository:
-
-1. Add the repository in your F-Droid client: `https://fdroid.utopia-lab.org/fdroid/repo`
-2. Install **Web of Trust**
-
-Web content updates arrive over-the-air; native updates ship through the repository.
-
-## Architecture
-
-### 7-Adapter System
+#### 7-Adapter System
 
 The system is built on swappable adapters — same interfaces, different implementations. This allows experimenting with different CRDT frameworks, messaging protocols, and storage backends without touching application code.
 
@@ -147,10 +164,11 @@ All data is encrypted before it leaves the device. The relay server only sees ci
 # Install dependencies
 pnpm install
 
-# Start demo app (default: Yjs)
-pnpm dev:demo
+# Start the app (version 3, harness target)
+pnpm --filter wot-v3 dev
 
-# Start demo app with Automerge
+# Start the retired generation-2 demo, to maintain the generation-2 packages (default: Yjs)
+pnpm dev:demo
 VITE_CRDT=automerge pnpm dev:demo
 
 # Start landing page
@@ -158,7 +176,7 @@ pnpm dev:landing
 
 # Run tests
 pnpm test                            # all packages (Vitest)
-cd apps/demo && npx playwright test  # browser E2E tests (Playwright)
+cd apps/demo && npx playwright test  # generation 2: browser E2E tests (Playwright)
 
 # Build
 pnpm build:core
@@ -177,7 +195,8 @@ web-of-trust/
 │   ├── wot-profiles/        # Public Profile Service (HTTP, SQLite, JWS)
 │   └── wot-fdroid/          # F-Droid repository (Android distribution)
 ├── apps/
-│   ├── demo/                # Demo App (React 19, i18n, Dark Mode)
+│   ├── wot-v3/              # The app, version 3, on the Real Life Trust Protocol
+│   ├── demo/                # Retired: the generation-2 app (version 0.x)
 │   ├── benchmark/           # CRDT Benchmark (Yjs vs Automerge)
 │   └── landing/             # Landing Page
 └── docs/                    # Architecture docs & specifications
@@ -231,11 +250,13 @@ console.log(mnemonic)          // 12-word BIP39 mnemonic
 console.log(identity.getDid()) // did:key:z6Mk...
 ```
 
-## Tests
+## Tests (generation 2)
 
 **2,400+ automated tests** across all packages (Vitest), plus **22 Playwright end-to-end tests** covering onboarding, verification, spaces, and multi-relay failover. A dedicated encrypted-sync E2E suite runs against a real relay — with **both** CRDT adapters (Yjs and Automerge).
 
-## Demo App Features
+## Features of the retired generation-2 demo
+
+What `apps/demo` (version 0.x) did. The app in `apps/wot-v3` is described in its own [README](apps/wot-v3/README.md).
 
 - **Onboarding** — Create identity with 12 Magic Words + passphrase
 - **Recovery** — Restore identity from seed on any device
@@ -253,6 +274,8 @@ console.log(identity.getDid()) // did:key:z6Mk...
 - **Debug Panel** — Persistence metrics, relay status, CRDT info
 
 ## Documentation
+
+The documents under `docs/` describe generation 2. The v3 app documents itself in [`apps/wot-v3`](apps/wot-v3/), the protocol in [`real-life-org/trust-protocol`](https://github.com/real-life-org/trust-protocol).
 
 | Document | Description |
 | -------- | ----------- |
@@ -276,7 +299,7 @@ We're looking for:
 
 - Communities who want to try it
 - Feedback on UX and concept
-- Developers who want to build with us
+- Developers who want to build with us: on the app in [`apps/wot-v3`](apps/wot-v3/) or on the library [`@real-life/trust-protocol`](https://www.npmjs.com/package/@real-life/trust-protocol), not on `apps/demo`
 
 ## License
 

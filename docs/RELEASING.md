@@ -2,7 +2,12 @@
 
 Wie aus einem Merge auf `main` veröffentlichte Artefakte werden — für **beide**
 Ausgänge dieses Repos: die **npm-Pakete** (für externe Entwickler) und die
-**App** (Web of Trust Demo, für Nutzer auf F-Droid / Play / Obtainium).
+**App** (Web of Trust, für Nutzer auf F-Droid / Play / App Store / Obtainium).
+
+> Die App ist Version 3 in `apps/wot-v3`, veröffentlicht über `app-v3.*`-Tags. Die Gen-2-App in
+> `apps/demo` (Version 0.x) ist abgelöst: sie wird nicht mehr ausgeliefert, und es gibt kein neues
+> 0.x-Release. Wo dieses Dokument `apps/demo` als release-please-Komponente nennt, beschreibt es
+> nur noch die Mechanik, nicht einen Auslieferungsweg.
 
 Ein einziger Motor treibt beides: **release-please**. Er sammelt Conventional
 Commits, hält *eine* Release-PR offen und erzeugt beim Merge die passenden Tags.
@@ -51,7 +56,7 @@ erzeugt zuverlässig auch einen `app-v*`-Tag → nativen Build → Play-Ausliefe
 
 | Ereignis | Läuft |
 |---|---|
-| **Merge auf `main`** (App-/Paket-Pfade) | `deploy.yml` → Landing, Gen-2-Demo (`/demo/`), v3-Web-App (`/app/`); **OTA-Update** nur, wenn sich `apps/demo`, die Gen-2-Pakete, das Lockfile oder die Workspace-Dateien seit dem **live ausgelieferten** Bundle geändert haben (`scripts/release/gen2-ota-needed.sh`, Basis = `bundleId` der Live-`latest.json`; ein abgebrochener Deploy verliert so nichts), sonst bleiben die laufenden OTA-Zeiger; `release-please.yml` → Release-PR; CI/Conformance |
+| **Merge auf `main`** (App-/Paket-Pfade) | `deploy.yml` → Landing, v3-Web-App (`/app/`), Simulator (`/simulator/`), Hinweisseite unter `/demo/` (die Gen-2-Demo ist abgelöst und wird nicht gebaut); keine neuen Gen-2-OTA-Bundles, die letzten OTA-Zeiger der 0.x-Apps werden unverändert mitgenommen; `release-please.yml` → Release-PR; CI/Conformance |
 | **Merge der Release-PR** | Tags entstehen → `publish.yml` (npm) + `build-on-tag` (App) per Dispatch |
 | **`app-v*`-Tag** | `build-on-tag` → APK + AAB als CI-Artefakt; ab `app-v3.*` zusätzlich Job `ios` → signierte IPA → TestFlight (`deploy/ios/README.md`) |
 | **Release published** | `publish.yml` hängt tgz-Assets an (npm-Pakete) |
@@ -171,8 +176,8 @@ Tag-Commit, exakter Hash gegen `SHA256SUMS`, OTA-Zustand). Details im
 
 ## Rollback
 
-- **OTA (Web-Layer, F-Droid):** `deploy.yml` per `workflow_dispatch` mit
-  `rollback_tag: ota-<sha>` — stellt ein früheres Bundle wieder her.
+- **OTA (v3):** ein neues `ota-v3-<n>`-Release mit dem früheren Stand; der Deploy nimmt die Zeiger
+  des neuesten Releases (`scripts/release/v3-ota-pointers.sh`).
 - **Native App:** kein Downgrade möglich (versionCode nur steigend). Fix
   vorwärts: Patch-Release schneiden.
 - **npm:** `npm deprecate` / neue Patch-Version. Kein Unpublish.

@@ -17,7 +17,7 @@ export const translations = {
       titleHighlight: 'echte Begegnungen',
       subtitle: 'Eine digitale Infrastruktur für echte Gemeinschaften. Dezentral, verschlüsselt, selbstbestimmt.',
       cta: 'Mehr erfahren',
-      demo: 'Demo ausprobieren',
+      app: 'App öffnen',
       github: 'Auf GitHub ansehen',
       features: {
         verification: 'Persönliche Verbindung',
@@ -599,7 +599,7 @@ export const translations = {
       links: {
         project: {
           concept: 'Konzept',
-          prototype: 'Demo',
+          app: 'App',
           specification: 'Spezifikation',
         },
         contribute: {
@@ -635,7 +635,7 @@ export const translations = {
       titleHighlight: 'real encounters',
       subtitle: 'A digital infrastructure for real communities. Decentralized, encrypted, self-sovereign.',
       cta: 'Learn more',
-      demo: 'Try the Demo',
+      app: 'Open the app',
       github: 'View on GitHub',
       features: {
         verification: 'Personal verification',
@@ -1207,7 +1207,7 @@ export const translations = {
       links: {
         project: {
           concept: 'Concept',
-          prototype: 'Demo',
+          app: 'App',
           specification: 'Specification',
         },
         contribute: {
@@ -1243,7 +1243,7 @@ export const translations = {
       titleHighlight: 'encuentros reales',
       subtitle: 'Una infraestructura digital para comunidades reales. Descentralizada, cifrada, autodeterminada.',
       cta: 'Saber más',
-      demo: 'Probar la Demo',
+      app: 'Abrir la app',
       github: 'Ver en GitHub',
       features: {
         verification: 'Verificación personal',
@@ -1540,7 +1540,7 @@ export const translations = {
       links: {
         project: {
           concept: 'Concepto',
-          prototype: 'Demo',
+          app: 'App',
           specification: 'Especificación',
         },
         contribute: {
@@ -1576,7 +1576,7 @@ export const translations = {
       titleHighlight: 'encontros reais',
       subtitle: 'Uma infraestrutura digital para comunidades reais. Descentralizada, criptografada, autodeterminada.',
       cta: 'Saiba mais',
-      demo: 'Experimentar a Demo',
+      app: 'Abrir o app',
       github: 'Ver no GitHub',
       features: {
         verification: 'Verificação pessoal',
@@ -1873,7 +1873,7 @@ export const translations = {
       links: {
         project: {
           concept: 'Conceito',
-          prototype: 'Demo',
+          app: 'App',
           specification: 'Especificação',
         },
         contribute: {
@@ -1908,7 +1908,7 @@ export const translations = {
       titleHighlight: 'اللقاءات الحقيقية',
       subtitle: 'بنية تحتية رقمية لمجتمعات حقيقية. لامركزية، مشفرة، ذاتية السيادة.',
       cta: 'اعرف المزيد',
-      demo: 'جرّب العرض التجريبي',
+      app: 'افتح التطبيق',
       github: 'عرض على GitHub',
       features: {
         verification: 'التحقق الشخصي',
@@ -2205,7 +2205,7 @@ export const translations = {
       links: {
         project: {
           concept: 'المفهوم',
-          prototype: 'Demo',
+          app: 'التطبيق',
           specification: 'المواصفات',
         },
         contribute: {
@@ -2240,7 +2240,7 @@ export const translations = {
       titleHighlight: '真实相遇建立信任',
       subtitle: '为真实社区打造的数字基础设施。去中心化、加密、自主自决。',
       cta: '了解更多',
-      demo: '试用演示',
+      app: '打开应用',
       github: '在GitHub上查看',
       features: {
         verification: '亲自验证',
@@ -2537,7 +2537,7 @@ export const translations = {
       links: {
         project: {
           concept: '概念',
-          prototype: 'Demo',
+          app: '应用',
           specification: '规范',
         },
         contribute: {
@@ -2573,7 +2573,7 @@ export const translations = {
       titleHighlight: 'реальные встречи',
       subtitle: 'Цифровая инфраструктура для настоящих сообществ. Децентрализованная, зашифрованная, суверенная.',
       cta: 'Узнать больше',
-      demo: 'Попробовать демо',
+      app: 'Открыть приложение',
       github: 'Смотреть на GitHub',
       features: {
         verification: 'Личная верификация',
@@ -2870,7 +2870,7 @@ export const translations = {
       links: {
         project: {
           concept: 'Концепция',
-          prototype: 'Demo',
+          app: 'Приложение',
           specification: 'Спецификация',
         },
         contribute: {
@@ -2906,7 +2906,7 @@ export const translations = {
       titleHighlight: 'реальні зустрічі',
       subtitle: 'Цифрова інфраструктура для справжніх спільнот. Децентралізована, зашифрована, суверенна.',
       cta: 'Дізнатися більше',
-      demo: 'Спробувати демо',
+      app: 'Відкрити застосунок',
       github: 'Дивитися на GitHub',
       features: {
         verification: 'Особиста верифікація',
@@ -3203,7 +3203,7 @@ export const translations = {
       links: {
         project: {
           concept: 'Концепція',
-          prototype: 'Demo',
+          app: 'Застосунок',
           specification: 'Специфікація',
         },
         contribute: {
@@ -3238,7 +3238,7 @@ export const translations = {
       titleHighlight: 'מפגשים אמיתיים',
       subtitle: 'תשתית דיגיטלית לקהילות אמיתיות. מבוזרת, מוצפנת, ריבונית.',
       cta: 'למד עוד',
-      demo: 'נסה את הדמו',
+      app: 'פתח את האפליקציה',
       github: 'צפה ב-GitHub',
       features: {
         verification: 'אימות אישי',
@@ -3535,7 +3535,7 @@ export const translations = {
       links: {
         project: {
           concept: 'קונספט',
-          prototype: 'Demo',
+          app: 'האפליקציה',
           specification: 'מפרט',
         },
         contribute: {
@@ -3571,7 +3571,7 @@ export const translations = {
       titleHighlight: 'incontri reali',
       subtitle: 'Un\'infrastruttura digitale per comunità reali. Decentralizzata, crittografata, autodeterminata.',
       cta: 'Scopri di più',
-      demo: 'Prova la Demo',
+      app: "Apri l'app",
       github: 'Vedi su GitHub',
       features: {
         verification: 'Verifica personale',
@@ -3868,7 +3868,7 @@ export const translations = {
       links: {
         project: {
           concept: 'Concetto',
-          prototype: 'Demo',
+          app: 'App',
           specification: 'Specifica',
         },
         contribute: {
@@ -3903,7 +3903,7 @@ export const translations = {
       titleHighlight: 'gerçek karşılaşmalarla',
       subtitle: 'Gerçek topluluklar için dijital bir altyapı. Merkeziyetsiz, şifreli, özerk.',
       cta: 'Daha fazla bilgi',
-      demo: 'Demoyu Dene',
+      app: 'Uygulamayı aç',
       github: 'GitHub\'da görüntüle',
       features: {
         verification: 'Kişisel doğrulama',
@@ -4200,7 +4200,7 @@ export const translations = {
       links: {
         project: {
           concept: 'Konsept',
-          prototype: 'Demo',
+          app: 'Uygulama',
           specification: 'Şartname',
         },
         contribute: {
@@ -4236,7 +4236,7 @@ export const translations = {
       titleHighlight: 'de vraies rencontres',
       subtitle: 'Une infrastructure numérique pour de vraies communautés. Décentralisée, chiffrée, souveraine.',
       cta: 'En savoir plus',
-      demo: 'Essayer la démo',
+      app: "Ouvrir l'app",
       github: 'Voir sur GitHub',
       features: {
         verification: 'Vérification en personne',
@@ -4808,7 +4808,7 @@ export const translations = {
       links: {
         project: {
           concept: 'Concept',
-          prototype: 'Demo',
+          app: 'App',
           specification: 'Spécification',
         },
         contribute: {

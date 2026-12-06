@@ -1,5 +1,5 @@
 ---
-description: Baut ein neues APK der WoT Demo App mit nativen Änderungen und deployt es auf ein verbundenes Android-Gerät. Nur nötig bei nativen Änderungen (Java/Swift Plugins, Gradle, Permissions, Capacitor Plugins). Für reine Web-Änderungen (TS, CSS, React) reicht ein Push auf main — das OTA-System deployed automatisch.
+description: ABGELÖST: gilt für die Gen-2-App in apps/demo (Version 0.x), die nicht mehr ausgeliefert wird. Für die App (apps/wot-v3) siehe apps/wot-v3/README.md. Baut ein neues APK der WoT Demo App mit nativen Änderungen und deployt es auf ein verbundenes Android-Gerät. Nur nötig bei nativen Änderungen (Java/Swift Plugins, Gradle, Permissions, Capacitor Plugins). Für reine Web-Änderungen (TS, CSS, React) reicht ein Push auf main — das OTA-System deployed automatisch.
 allowed-tools: [Bash, Read, Glob]
 ---
 
