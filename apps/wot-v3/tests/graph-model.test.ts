@@ -149,6 +149,13 @@ describe('where a line ends', () => {
   it('at the circles, not in their middles: r1 short of a, r2 short of b', () => {
     expect(between({ x: 0, y: 0 }, { x: 100, y: 0 }, 20, 30)).toEqual({ x1: 20, y1: 0, x2: 70, y2: 0 })
     const d = between({ x: 0, y: 0 }, { x: 30, y: 40 }, 5, 10)
-    expect(d.x1).toBeCloseTo(3); expect(d.y1).toBeCloseTo(4); expect(d.x2).toBeCloseTo(24); expect(d.y2).toBeCloseTo(32)
+    expect(d!.x1).toBeCloseTo(3); expect(d!.y1).toBeCloseTo(4); expect(d!.x2).toBeCloseTo(24); expect(d!.y2).toBeCloseTo(32)
+  })
+
+  it('no line where the circles touch or overlap: the ends would cross (#588)', () => {
+    expect(between({ x: 0, y: 0 }, { x: 50, y: 0 }, 20, 30)).toBeNull()
+    expect(between({ x: 0, y: 0 }, { x: 10, y: 0 }, 20, 30)).toBeNull()
+    expect(between({ x: 5, y: 5 }, { x: 5, y: 5 }, 20, 30)).toBeNull()
+    expect(between({ x: 0, y: 0 }, { x: 51, y: 0 }, 20, 30)).toEqual({ x1: 20, y1: 0, x2: 21, y2: 0 })
   })
 })

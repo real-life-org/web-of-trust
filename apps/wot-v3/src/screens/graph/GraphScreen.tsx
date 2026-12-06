@@ -214,11 +214,13 @@ export function GraphScreen() {
               const hub = hubById.get(m.hub)
               if (!a || !b || !hub) return null
               const touched = selected !== null && (m.hub === selected || m.node === selected)
+              const ends = between(a, b, m.node === 'me' ? 30 : (sizes.get(m.node) ?? 16) + 3, hub.size + 2)
+              if (!ends) return null
               return (
                 <line
                   key={m.key}
                   data-edge={`member:${m.key}`}
-                  {...between(a, b, m.node === 'me' ? 30 : (sizes.get(m.node) ?? 16) + 3, hub.size + 2)}
+                  {...ends}
                   data-by={m.by}
                   // grey a membership: solid by the log, dashed while you are joining; the contact's word
                   // dotted violet, as every star is
@@ -248,7 +250,9 @@ export function GraphScreen() {
               const cluster = selected !== null && !touched && neighbours.has(s.a) && neighbours.has(s.b)
               const op = selected === null ? 0.7 : touched ? 0.9 : cluster ? 0.45 : 0.15
               // clear of both avatars, as every other line: it ends at the circle, not in its middle
-              return <line key={s.key} data-edge={`star:${s.key}`} {...between(a, b, (sizes.get(s.a) ?? 16) + 3, (sizes.get(s.b) ?? 16) + 3)} stroke={STAR} strokeOpacity={op} strokeWidth={touched ? 2 : 1.5} strokeDasharray="1.5 5" strokeLinecap="round" />
+              const ends = between(a, b, (sizes.get(s.a) ?? 16) + 3, (sizes.get(s.b) ?? 16) + 3)
+              if (!ends) return null
+              return <line key={s.key} data-edge={`star:${s.key}`} {...ends} stroke={STAR} strokeOpacity={op} strokeWidth={touched ? 2 : 1.5} strokeDasharray="1.5 5" strokeLinecap="round" />
             })}
             {model.mine.map((e) => {
               const a = at('me'), b = at(e.contact)
@@ -259,6 +263,7 @@ export function GraphScreen() {
               const op = selected === null ? 0.7 : touched ? 1 : cluster ? 0.45 : 0.12
               // clear of your gold ring, so an arrow toward you is seen
               const out = between(a, b, 38, (sizes.get(e.contact) ?? 16) + 4)
+              if (!out) return null
               // an arrow points away from the one who acted: a line is drawn from them
               const from = (arrow: 'out' | 'in' | null) => (arrow === 'in' ? { x1: out.x2, y1: out.y2, x2: out.x1, y2: out.y1 } : out)
               return (
