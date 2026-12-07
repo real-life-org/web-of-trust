@@ -58,8 +58,11 @@ android {
             resValue "string", "title_activity_main", "Web of Trust v3 (debug)"
         }
         release {
-            minifyEnabled false
-            proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
+            // R8 (code shrinking and optimization; f-droid.org asks for it). The plugins survive by the
+            // rules Capacitor ships (every subclass of com.getcapacitor.Plugin is kept whole) and
+            // proguard-rules.pro. Resources are not shrunk: plugins look some up by name.
+            minifyEnabled true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
             resValue "string", "app_name", "Web of Trust"
             resValue "string", "title_activity_main", "Web of Trust"
         }

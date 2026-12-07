@@ -1,21 +1,10 @@
-# Add project specific ProGuard rules here.
-# You can control the set of applied configuration files using the
-# proguardFiles setting in build.gradle.
+# R8 rules of the v3 app (release builds, minifyEnabled in build.gradle).
 #
-# For more details, see
-#   http://developer.android.com/guide/developing/tools/proguard.html
+# Capacitor ships its own rules (consumerProguardFiles of @capacitor/android): every subclass of
+# com.getcapacitor.Plugin is kept whole, with its annotated methods, so the bridge finds the npm plugins
+# and the app's own (BiometricKeystorePlugin, ScreenProtectionPlugin, AppSettingsPlugin) by name. The
+# default rules keep @JavascriptInterface methods, through which the web view talks to the bridge.
 
-# If your project uses WebView with JS, uncomment the following
-# and specify the fully qualified class name to the JavaScript interface
-# class:
-#-keepclassmembers class fqcn.of.javascript.interface.for.webview {
-#   public *;
-#}
-
-# Uncomment this to preserve the line number information for
-# debugging stack traces.
-#-keepattributes SourceFile,LineNumberTable
-
-# If you keep the line number information, uncomment this to
-# hide the original source file name.
-#-renamesourcefileattribute SourceFile
+# The activity's base class keeps its name: scripts/check-native-artifact.sh finds the bridge by it
+# (positive control), and the bridge's lifecycle hooks live there.
+-keep class com.getcapacitor.BridgeActivity { *; }
