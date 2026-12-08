@@ -1,6 +1,3 @@
-Erste Version im offiziellen F-Droid-Verzeichnis. Sie lädt keine Programmteile nach: Neue Versionen kommen nur über F-Droid.
-
-Korrekturen:
 * Verlassene Gruppen verschwinden aus der Liste.
 * Die Zahl ungelesener Nachrichten ist in der Kontaktliste wieder zu sehen.
 * Im Graph liegen Linien nicht mehr über Kontakten und Namen.

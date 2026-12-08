@@ -1,10 +1,13 @@
 # R8 rules of the v3 app (release builds, minifyEnabled in build.gradle).
 #
-# Capacitor ships its own rules (consumerProguardFiles of @capacitor/android): every subclass of
-# com.getcapacitor.Plugin is kept whole, with its annotated methods, so the bridge finds the npm plugins
-# and the app's own (BiometricKeystorePlugin, ScreenProtectionPlugin, AppSettingsPlugin) by name. The
-# default rules keep @JavascriptInterface methods, through which the web view talks to the bridge.
-
-# The activity's base class keeps its name: scripts/check-native-artifact.sh finds the bridge by it
-# (positive control), and the bridge's lifecycle hooks live there.
--keep class com.getcapacitor.BridgeActivity { *; }
+# Capacitor's bridge works by reflection throughout: it reads @CapacitorPlugin, @Permission,
+# @PluginMethod and the callback annotations at run time and calls plugin methods by name. Its own
+# rules (consumerProguardFiles of @capacitor/android) keep the plugin subclasses, but not the bridge:
+# R8 then sees no implementation of the annotation interfaces (Java creates them at run time) and
+# removes the code that reads them; the permission states of every plugin came back empty, so the
+# scanner never got the camera (review of web-of-trust#595). So the whole bridge, its annotation
+# types and the annotations themselves stay as they are; the plugins and the app's own code are
+# still shrunk.
+-keepattributes *Annotation*,Signature,InnerClasses,EnclosingMethod
+-keep class com.getcapacitor.** { *; }
+-keep interface com.getcapacitor.** { *; }
