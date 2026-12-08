@@ -15,7 +15,8 @@ sed -i -e "s/@VERSION_NAME@/$VNAME/g" -e "s/@VERSION_CODE@/$VCODE/g" -e "s/@COMM
 export ANDROID_HOME=/opt/android-sdk
 apt-get update -q >/dev/null
 source /etc/profile.d/bsenv.sh
-sdkmanager "platform-tools" "build-tools;31.0.0" >/dev/null
+# as fdroiddata's job; licenses are confirmed, since a prompt without a terminal never ends
+yes | timeout 600 sdkmanager "platform-tools" "build-tools;31.0.0" >/dev/null || true
 rm -rf $fdroidserver
 git clone --shallow-since=2026-07-13 https://gitlab.com/fdroid/fdroidserver.git $fdroidserver
 git -C $fdroidserver checkout -B master a35fdfddd9c66823987a410566a6101186e39c84
