@@ -128,6 +128,12 @@ PLUGINS="$(unzip -p "$FILE" "${PREFIX}assets/capacitor.plugins.json" 2>/dev/null
 for own in 'Lcom/getcapacitor/BridgeActivity;' 'Lorg/reallife/weboftrust/BiometricKeystorePlugin;' 'Lorg/reallife/weboftrust/ScreenProtectionPlugin;' 'Lorg/reallife/weboftrust/AppSettingsPlugin;'; do
   grep -qxF "$own" "$WORK/classes.txt" || abort "positive control: $own not found in the dex files of $FILE"
 done
+# the bridge reads these annotations by reflection; they must keep their names. R8 without the keep
+# rules of android/app/proguard-rules.pro renames them and removes the code that reads them: every
+# plugin's permissions come back empty and the scanner never gets the camera (web-of-trust#595)
+for ann in 'Lcom/getcapacitor/annotation/CapacitorPlugin;' 'Lcom/getcapacitor/annotation/Permission;' 'Lcom/getcapacitor/PluginMethod;'; do
+  grep -qxF "$ann" "$WORK/classes.txt" || abort "$ann not found in the dex files of $FILE: Capacitor's annotations were renamed or removed (R8 keep rules, android/app/proguard-rules.pro)"
+done
 grep -q 'CapacitorBarcodeScanner\|zxing' <<<"$PLUGINS" || abort "positive control: the scanner plugin is not in capacitor.plugins.json"
 
 LU_CLASSES=$(grep -c '^Lio/capawesome/capacitorjs/plugins/liveupdate/' "$WORK/classes.txt" || true)

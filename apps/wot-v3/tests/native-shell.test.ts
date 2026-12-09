@@ -89,6 +89,9 @@ describe('check-native-artifact.sh on synthetic artifacts', () => {
     'Lorg/reallife/weboftrust/BiometricKeystorePlugin;',
     'Lorg/reallife/weboftrust/ScreenProtectionPlugin;',
     'Lorg/reallife/weboftrust/AppSettingsPlugin;',
+    'Lcom/getcapacitor/annotation/CapacitorPlugin;',
+    'Lcom/getcapacitor/annotation/Permission;',
+    'Lcom/getcapacitor/PluginMethod;',
   ]
   const LIVE_UPDATE_CLASS = 'Lio/capawesome/capacitorjs/plugins/liveupdate/LiveUpdatePlugin;'
   const SCANNER = { pkg: '@real-life-org/capacitor-zxing-scanner', classpath: 'org.reallife.capacitor.zxingscanner.ZxingScannerPlugin' }
@@ -130,6 +133,16 @@ describe('check-native-artifact.sh on synthetic artifacts', () => {
     expect(r.ok).toBe(false)
     expect(r.out).toContain('live-update plugin classes')
   })
+
+  it.each(['Lcom/getcapacitor/annotation/CapacitorPlugin;', 'Lcom/getcapacitor/annotation/Permission;', 'Lcom/getcapacitor/PluginMethod;'])(
+    'an artifact where R8 renamed %s is refused: the bridge would read no permissions (#595)',
+    (gone) => {
+      // as R8 leaves it without the keep rules: the annotation under a short name
+      const r = run(artifact(`renamed-${gone.length}`, { classes: [...OWN.filter((c) => c !== gone), 'Lo2/b;'] }), 'no-ota')
+      expect(r.ok).toBe(false)
+      expect(r.out).toContain("Capacitor's annotations were renamed or removed")
+    },
+  )
 
   it('a play artifact whose configuration names LiveUpdate is refused', () => {
     const r = run(artifact('config', { config: { appId: 'org.reallife.weboftrust', plugins: { LiveUpdate: { appId: 'x' } } } }), 'no-ota')
