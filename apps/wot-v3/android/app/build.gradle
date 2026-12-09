@@ -3,11 +3,12 @@ apply plugin: 'com.android.application'
 def versionProps = new Properties()
 versionProps.load(new FileInputStream(rootProject.file("version.properties")))
 
-// versionName: the release tag passes it (scripts/build-android.sh, -PwotVersionName=<tag without
-// app-v>); local and debug builds use version.properties. versionCode follows from the name with the
-// formula of apps/demo (major*10000 + minor*100 + patch): 3.0.0 -> 30000. Fail-closed when minor or
-// patch would collide (>= 100).
-def appVersionName = (project.findProperty('wotVersionName') ?: versionProps['VERSION_NAME']).toString()
+// Version from version.properties, for every build: a release bumps the file before its tag
+// (scripts/build-android.sh checks that both agree), and the official F-Droid repository builds the
+// tagged commit without passing a version. versionCode follows from the name with the formula of
+// apps/demo (major*10000 + minor*100 + patch): 3.0.0 -> 30000; the file's VERSION_CODE must be that
+// number. Fail-closed when minor or patch would collide (>= 100).
+def appVersionName = versionProps['VERSION_NAME'].toString()
 def _vm = (appVersionName =~ /^(\d+)\.(\d+)\.(\d+)$/)
 if (!_vm.matches()) {
     throw new GradleException("versionName '${appVersionName}' is not major.minor.patch")
@@ -19,6 +20,9 @@ if (_mn >= 100 || _pt >= 100) {
     throw new GradleException("the versionCode formula needs minor/patch < 100: '${appVersionName}'")
 }
 def appVersionCode = _mj * 10000 + _mn * 100 + _pt
+if (versionProps['VERSION_CODE'].toString() != appVersionCode.toString()) {
+    throw new GradleException("version.properties: VERSION_CODE ${versionProps['VERSION_CODE']} is not ${appVersionCode} (from VERSION_NAME ${appVersionName})")
+}
 
 android {
     namespace = "org.reallife.weboftrust"
@@ -54,8 +58,11 @@ android {
             resValue "string", "title_activity_main", "Web of Trust v3 (debug)"
         }
         release {
-            minifyEnabled false
-            proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
+            // R8 (code shrinking and optimization; f-droid.org asks for it). The plugins survive by the
+            // rules Capacitor ships (every subclass of com.getcapacitor.Plugin is kept whole) and
+            // proguard-rules.pro. Resources are not shrunk: plugins look some up by name.
+            minifyEnabled true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
             resValue "string", "app_name", "Web of Trust"
             resValue "string", "title_activity_main", "Web of Trust"
         }

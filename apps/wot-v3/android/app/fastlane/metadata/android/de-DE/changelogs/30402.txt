@@ -1,0 +1,4 @@
+* Verlassene Gruppen verschwinden aus der Liste.
+* Die Zahl ungelesener Nachrichten ist in der Kontaktliste wieder zu sehen.
+* Im Graph liegen Linien nicht mehr über Kontakten und Namen.
+* Gruppeneinladungen erscheinen zuverlässig im Gespräch.

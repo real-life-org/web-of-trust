@@ -13,8 +13,11 @@ const CHECK = path.join(APP, 'scripts', 'check-native-artifact.sh')
 
 describe('capacitor.config.ts per target', () => {
   const env = process.env.VITE_TARGET
+  const off = process.env.VITE_DISABLE_LIVE_UPDATE
   afterEach(() => {
     process.env.VITE_TARGET = env
+    if (off === undefined) delete process.env.VITE_DISABLE_LIVE_UPDATE
+    else process.env.VITE_DISABLE_LIVE_UPDATE = off
     vi.resetModules()
   })
 
@@ -48,6 +51,24 @@ describe('capacitor.config.ts per target', () => {
     expect(c.webDir).toBe(`dist-${target}`)
   })
 
+  it('the APK of the official F-Droid repository (VITE_DISABLE_LIVE_UPDATE=true): every other plugin, the live-update plugin left out with its configuration', async () => {
+    process.env.VITE_DISABLE_LIVE_UPDATE = 'true'
+    const c = await load('fdroid')
+    expect(c.includePlugins).toEqual([
+      '@capacitor/app',
+      '@capacitor/clipboard',
+      '@capacitor/filesystem',
+      '@capacitor/keyboard',
+      '@capacitor/local-notifications',
+      '@capacitor/share',
+      '@real-life-org/capacitor-zxing-scanner',
+      'capacitor-email-composer',
+    ])
+    expect(c.plugins).not.toHaveProperty('LiveUpdate')
+    expect(c.plugins?.Keyboard).toEqual({ resize: 'native' })
+    expect(c.webDir).toBe('dist-fdroid')
+  })
+
   it('the client verifies envelopes with the committed OTA public key', async () => {
     const { OTA_PUBLIC_KEY } = await import('../src/platform/capacitor/ota-public-key')
     expect(OTA_PUBLIC_KEY).toBe(readFileSync(path.join(APP, 'ota', 'live-update-public.pem'), 'utf8').trim())
@@ -68,6 +89,9 @@ describe('check-native-artifact.sh on synthetic artifacts', () => {
     'Lorg/reallife/weboftrust/BiometricKeystorePlugin;',
     'Lorg/reallife/weboftrust/ScreenProtectionPlugin;',
     'Lorg/reallife/weboftrust/AppSettingsPlugin;',
+    'Lcom/getcapacitor/annotation/CapacitorPlugin;',
+    'Lcom/getcapacitor/annotation/Permission;',
+    'Lcom/getcapacitor/PluginMethod;',
   ]
   const LIVE_UPDATE_CLASS = 'Lio/capawesome/capacitorjs/plugins/liveupdate/LiveUpdatePlugin;'
   const SCANNER = { pkg: '@real-life-org/capacitor-zxing-scanner', classpath: 'org.reallife.capacitor.zxingscanner.ZxingScannerPlugin' }
@@ -109,6 +133,16 @@ describe('check-native-artifact.sh on synthetic artifacts', () => {
     expect(r.ok).toBe(false)
     expect(r.out).toContain('live-update plugin classes')
   })
+
+  it.each(['Lcom/getcapacitor/annotation/CapacitorPlugin;', 'Lcom/getcapacitor/annotation/Permission;', 'Lcom/getcapacitor/PluginMethod;'])(
+    'an artifact where R8 renamed %s is refused: the bridge would read no permissions (#595)',
+    (gone) => {
+      // as R8 leaves it without the keep rules: the annotation under a short name
+      const r = run(artifact(`renamed-${gone.length}`, { classes: [...OWN.filter((c) => c !== gone), 'Lo2/b;'] }), 'no-ota')
+      expect(r.ok).toBe(false)
+      expect(r.out).toContain("Capacitor's annotations were renamed or removed")
+    },
+  )
 
   it('a play artifact whose configuration names LiveUpdate is refused', () => {
     const r = run(artifact('config', { config: { appId: 'org.reallife.weboftrust', plugins: { LiveUpdate: { appId: 'x' } } } }), 'no-ota')
