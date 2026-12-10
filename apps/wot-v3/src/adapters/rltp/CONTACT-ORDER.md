@@ -116,12 +116,49 @@ running gesture or an open record is looked for (`keyNow`, `runningUnder`: found
 person), and when a journaled key is read. A draft key or a group id that equals a contact id stays
 what it is.
 
-**Open across the join: not covered.** A record of the contact order taken for the fresh contact
-before the app read the join and run only after it (held, a failure, a restart) stays in the fresh
-contact's queue, and its act reaches the person through the library's reading of the alias. It is not
-ordered against the entry's queue: an `unblock` taken for the fresh contact can run after a `block`
-of the known one and lift it. The same holds for a gesture on the known contact that waits while the
-fresh one is restricted and joined. What these records should do is issue #566.
+**Open across the join.** A record of the contact order can be taken for the fresh contact, or for the
+known one, before the app read their join and run only after it: held, after a failure, after a restart.
+Four rules cover it.
+
+1. *The gesture names what it saw.* A record carries the `joined` mark (the library's
+   `ContactView.joined`) of the contact the human tapped, as the read models published last showed it,
+   and its act hands it back (`ifJoined`). Not as the session holds the holder's views: those are taken
+   over before they are published, and a gesture in between still saw two contacts. A gesture on a
+   contact the read models do not hold, and a record journaled before the mark existed (an earlier
+   build), run with no contact's mark: where they lift they are refused, what an act of theirs already
+   committed stands, and the human takes the gesture again. The library judges where the act commits: an act that lifts (`unblock`, the pause ended,
+   `giveTrust`, a class not `off`) is refused with `contact-joined` once an entry or a relationship was
+   joined into the contact since; an act that restricts runs on the person as it is. So no gesture lifts
+   a restriction of a person it did not see, a restriction taken for either contact holds for the
+   person, and no reading of the app stands between the judgement and the act. The handle answers
+   `refused/superseded`: the gesture was overtaken and is taken again where it is still wanted. That
+   also holds where the other contact brought no restriction: the library does not keep what each held.
+2. *The queue is the person's; a gesture reaches what it saw.* A join may widen what a gesture waits
+   for, never what it reaches. A gesture waits behind whatever runs under any id the session knows of
+   the person, and takes its place behind every open record under them. It replaces, reuses and runs
+   ahead of itself only the records whose own gesture was for a contact the screen showed as this one
+   (the id tapped, kept in the record's input; the id a record is kept under may be the joined
+   person's already while the screen showed two): an `unblock`
+   of the fresh contact, tapped while the screen still showed two, does not end an open `block` of the
+   known one; it is refused, and that `block` runs by its own recovery. The same the other way round: a `block` of
+   the fresh contact tapped in that state is not ended by an `unblock` of the known one. Once the screen
+   shows one contact, a gesture on it replaces what it covers under both earlier ids. A recovery's queue is the open
+   records under every id the person has now. A gesture taken on the person
+   after the join comes behind the records left over under either id (its `seq` is greater than all of
+   them), replaces those it covers and waits for the rest: the last gesture taken sets the state.
+   Records left over under two ids were both taken before the join and may share a `seq`. Their order
+   changes nothing: of those, every lifting act is refused and the restricting ones set the same state
+   in either order; it is fixed by `seq`, time and actId. A gesture does not replace a record under an
+   id it did not see. The section is the person's too: it runs behind whatever runs under any of its
+   ids. Whoever enters a section reads and runs the records under the ids it entered for and no others:
+   a record under an id that joined the person since may be running in a section of its own. A recovery
+   waits for the contacts of its opening, without which the ids of a person are not known.
+3. *The same gesture after the join is another.* A gesture joins a running one, or reuses an open
+   record, only with the same mark.
+4. *A block stays whole.* An `unblock` refused as joined may have replaced a half-done `block` when it
+   was journaled. Where the person is blocked it sets the pause (`<actId>:whole`); a failure there
+   keeps the record open. A later part refused as joined after a committed one (the resume of an
+   `unblock`) ends the record: the pause it would lift may be the other contact's.
 
 ## Timers
 
@@ -157,4 +194,6 @@ failures and a dedupe read held across a reopening, `review-422-r5`/`-r6` the in
 timer of an ended opening that fires anyway, plus a `gc-only` probe that the locked opening's holder
 is collectible before its planned recovery was due. `tests/rltp/trust.loopback.test.ts` holds the
 trust acts in the queue (review 483 B1, rounds 1 to 3). `tests/rltp/re-meet-commands.loopback.test.ts` and
-`re-meet-order.loopback.test.ts` hold the commands on a person met again, once its ids are one.
+`re-meet-order.loopback.test.ts` hold the commands on a person met again, once its ids are one;
+`re-meet-across-join.loopback.test.ts` those open across the join: the runs of #566, a part committed
+before the join, and generated runs with the join anywhere between the commands.

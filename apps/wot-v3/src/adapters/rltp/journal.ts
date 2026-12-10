@@ -30,6 +30,12 @@ export interface IntentRecord {
    *  open record of the contact when it was journaled; a timestamp alone would not tell two gestures
    *  of one millisecond apart. Records written before 3.0.4 have none and come first. */
   readonly seq?: number
+  /** an ordered record: the contact's `joined` mark when the gesture was taken (the library's
+   *  `ContactView.joined`), handed to the act as `ifJoined`: a lifting act is refused once an entry or a
+   *  relationship was joined into the contact since (CONTACT-ORDER.md "A contact joined meanwhile").
+   *  A record written without it (journaled before the mark existed) is run with no contact's mark: where
+   *  it lifts, it is refused. */
+  readonly joined?: string
   readonly attempts: number
   /** what the human confirms again (needs-confirmation only) */
   readonly preview?: CardPreview
