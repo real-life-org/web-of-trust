@@ -5,6 +5,9 @@
 // of a person it did not see; a restriction taken for either contact holds for the person; the last gesture
 // taken on the person sets its state; no record stays open; a block is whole.
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import type * as AppDbModule from '../../src/adapters/rltp/app-db'
+import type { AppDb } from '../../src/adapters/rltp/app-db'
+import type { IntentRecord } from '../../src/adapters/rltp/journal'
 import type { ContactId, IntentHandle } from '../../src/port'
 import { secret } from '../../src/port'
 import { CARRIER_TICK_MS } from '../../src/adapters/rltp'
@@ -32,6 +35,31 @@ vi.mock('@real-life/trust-protocol', async (original) => {
     },
   }
 })
+// every app-db the devices open, to edit the intent journal
+const dbs: AppDb[] = []
+vi.mock('../../src/adapters/rltp/app-db', async (original) => {
+  const real = await original<typeof AppDbModule>()
+  return {
+    ...real,
+    idbAppDb: (opts: Parameters<typeof real.idbAppDb>[0]) => {
+      const db = real.idbAppDb(opts)
+      dbs.push(db)
+      return db
+    },
+  }
+})
+/** the journal that holds `actId`, with its db */
+async function journalOf(actId: string): Promise<{ db: AppDb; record: IntentRecord }> {
+  for (const db of [...dbs].reverse()) {
+    try {
+      const r = (await db.readAll()).intents.get(actId) as IntentRecord | undefined
+      if (r) return { db, record: r }
+    } catch {
+      // a closed db (an ended opening)
+    }
+  }
+  throw new Error(`no journal holds ${actId}`)
+}
 afterEach(() => {
   lib.failPause = 0
 })
@@ -455,3 +483,105 @@ describe('the commands on one person across its ids, the chaining anywhere betwe
 })
 
 // ── the unordered commands whose dedupe key names a contact: one act per gesture ──
+
+describe('what the gesture saw is what the screens showed; a record without a mark; a retry beside a running section (review of #596)', () => {
+  it('both contacts blocked, the join taken over by the session but not yet published: an unblock of the fresh contact, still shown as one of two, is refused', async () => {
+    const { w, fresh, known } = await beforeChaining()
+    expect((await issue(w.A, 'block', fresh).done).ok).toBe(true)
+    expect((await issue(w.A, 'block', known).done).ok).toBe(true)
+    await w.settle()
+    // the publishing waits: the holder's views are taken over by the session, the read models still show two contacts
+    const g = gate()
+    const session = w.A.port.session()!
+    w.A.faults.hold = async (p) => {
+      if (p === 'publish:before' && session.entryOf(fresh) === known) await g.p
+    }
+    for (let t = 0; t < 3 * 60_000 && session.entryOf(fresh) === fresh; t += CARRIER_TICK_MS) await w.passHeld(CARRIER_TICK_MS)
+    expect(session.entryOf(fresh)).toBe(known)
+    expect(contactsOf(w.A).map((c) => c.id).sort()).toEqual([fresh, known].sort())
+    const h = issue(w.A, 'unblock', fresh)
+    w.A.faults.hold = null
+    g.open()
+    expect(await h.done).toMatchObject({ ok: false, error: { kind: 'refused', code: 'superseded' } })
+    await rest(w)
+    expect(held(w.A, known)).toEqual({ blocked: true, paused: true })
+    expect(openOrdered(w.A)).toEqual([])
+  }, 120_000)
+
+  it('an open unblock(fresh) journaled without a mark (an earlier build), block(known) done, chained, recovered at the next opening: it lifts nothing', async () => {
+    const { w, fresh, known, chain } = await beforeChaining()
+    expect((await issue(w.A, 'block', fresh).done).ok).toBe(true)
+    await w.settle()
+    w.A.faults.killAt = 'after-journal'
+    const cut = issue(w.A, 'unblock', fresh)
+    await cut.done
+    // as the earlier build wrote it: no mark
+    const { db, record } = await journalOf(cut.actId)
+    const { joined: _mark, ...bare } = record
+    void _mark
+    await db.write([{ store: 'intents', key: record.actId, value: bare }])
+    const g = gate()
+    w.A.faults.hold = async (p, actId) => {
+      if (p === 'act:before' && actId === cut.actId) await g.p
+    }
+    expect((await issue(w.A, 'block', known).done).ok).toBe(true)
+    await chain()
+    g.open()
+    w.A.faults.hold = null
+    await reopen(w.A)
+    await rest(w)
+    await w.pass(70_000)
+    expect(held(w.A, known)).toEqual({ blocked: true, paused: true })
+    expect(openOrdered(w.A)).toEqual([])
+  }, 120_000)
+
+  it('block(fresh) and giveTrust(known) held before their acts, a retry asked for the first, chained, the first let go: the second runs once', async () => {
+    const { w, fresh, known, chain } = await beforeChaining()
+    const g1 = gate()
+    const g2 = gate()
+    const reached: string[] = []
+    let first: string | null = null
+    w.A.faults.hold = async (p, actId) => {
+      if (p !== 'act:before') return
+      reached.push(actId)
+      first ??= actId
+      await (actId === first ? g1.p : g2.p)
+    }
+    const h1 = issue(w.A, 'block', fresh)
+    await turns(() => reached.length === 1)
+    const h2 = issue(w.A, 'giveTrust', known)
+    await turns(() => reached.length === 2)
+    const retry = w.A.port.intents.retryIntent(h1.actId)
+    await chain()
+    g1.open()
+    await h1.done
+    await retry.done
+    for (let i = 0; i < 200; i++) await new Promise((r) => setTimeout(r, 0))
+    expect(reached.filter((a) => a === h2.actId)).toHaveLength(1)
+    g2.open()
+    w.A.faults.hold = null
+    await h2.done
+    await rest(w)
+    expect(openOrdered(w.A)).toEqual([])
+  }, 120_000)
+
+  it('giveTrust(fresh) held, block(known) done, chained, let go: overtaken by the join, and that is what the handle says', async () => {
+    const { w, fresh, known, chain } = await beforeChaining()
+    const g = gate()
+    let first: string | null = null
+    w.A.faults.hold = async (p, actId) => {
+      if (p !== 'act:before') return
+      first ??= actId
+      if (actId === first) await g.p
+    }
+    const h = issue(w.A, 'giveTrust', fresh)
+    await turns(() => first !== null)
+    expect((await issue(w.A, 'block', known).done).ok).toBe(true)
+    await chain()
+    g.open()
+    w.A.faults.hold = null
+    expect(await h.done).toMatchObject({ ok: false, error: { kind: 'refused', code: 'superseded' } })
+    await rest(w)
+    expect(state(w.A, known)).toEqual({ blocked: true, given: false })
+  }, 120_000)
+})

@@ -120,9 +120,13 @@ what it is.
 known one, before the app read their join and run only after it: held, after a failure, after a restart.
 Four rules cover it.
 
-1. *The gesture names what it saw.* A record carries the contact's `joined` mark (the library's
-   `ContactView.joined`) as the app held it when the gesture was taken, and its act hands it back
-   (`ifJoined`). The library judges where the act commits: an act that lifts (`unblock`, the pause ended,
+1. *The gesture names what it saw.* A record carries the `joined` mark (the library's
+   `ContactView.joined`) of the contact the human tapped, as the read models published last showed it,
+   and its act hands it back (`ifJoined`). Not as the session holds the holder's views: those are taken
+   over before they are published, and a gesture in between still saw two contacts. A gesture on a
+   contact the read models do not hold, and a record journaled before the mark existed (an earlier
+   build), run with no contact's mark: where they lift they are refused, what an act of theirs already
+   committed stands, and the human takes the gesture again. The library judges where the act commits: an act that lifts (`unblock`, the pause ended,
    `giveTrust`, a class not `off`) is refused with `contact-joined` once an entry or a relationship was
    joined into the contact since; an act that restricts runs on the person as it is. So no gesture lifts
    a restriction of a person it did not see, a restriction taken for either contact holds for the
@@ -137,8 +141,9 @@ Four rules cover it.
    changes nothing: of those, every lifting act is refused and the restricting ones set the same state
    in either order; it is fixed by `seq`, time and actId. A gesture does not replace a record under an
    id it did not see. The section is the person's too: it runs behind whatever runs under any of its
-   ids. A recovery waits for the contacts of its opening, without which the ids of a person are not
-   known.
+   ids. Whoever enters a section reads and runs the records under the ids it entered for and no others:
+   a record under an id that joined the person since may be running in a section of its own. A recovery
+   waits for the contacts of its opening, without which the ids of a person are not known.
 3. *The same gesture after the join is another.* A gesture joins a running one, or reuses an open
    record, only with the same mark.
 4. *A block stays whole.* An `unblock` refused as joined may have replaced a half-done `block` when it

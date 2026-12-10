@@ -332,6 +332,9 @@ export const ACTS: Partial<Record<CommandName, ActSpec>> = {
           async () => {
             const id = str(i, 'contactId')
             const contact = (await h.contacts()).find((c) => c.id === id || c.aliases.includes(id))
+            // joined meanwhile comes first: the gesture did not see this contact, blocked or not (the library
+            // judges the same again where the act commits)
+            if (contact && o.ifJoined !== undefined && contact.joined !== o.ifJoined) return { ok: false, code: JOINED }
             return contact?.blocked ? { ok: false, code: 'blocked' } : h.trust(id, o)
           },
         ],

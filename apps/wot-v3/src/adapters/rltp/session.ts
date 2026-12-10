@@ -71,7 +71,7 @@ export interface RltpFaults {
   /** hold points of the re-meeting tests: an unordered gesture before its journal is read and written
    *  (`journal:before`), and any act after its journal, right before its library effect (`act:before`).
    *  Without a hook no turn passes at these points: the order of everything else stays as it is */
-  hold?: ((point: 'journal:before' | 'act:before', actId: string) => Promise<void> | void) | null
+  hold?: ((point: 'journal:before' | 'act:before' | 'publish:before', actId: string) => Promise<void> | void) | null
 }
 
 export interface Session {
@@ -317,6 +317,10 @@ async function build(deps: SessionDeps, r: { store: HolderStore; app: AppDb; sea
   }
   undo.push(() => cancelTimers())
   let models: ReadModels | null = null
+  /** the contacts of the read models published last: what the screens show, and so what a gesture saw. The
+   *  holder's views are taken over before they are published (`lastViews`), and a gesture taken in between
+   *  still saw the ones before */
+  let shownContacts: readonly ContactView[] | null = null
   let appSeq = 0
   /** the one reading of a contact id (entries.ts), from the last bundle's contacts */
   let entries: Entries = entryIds([])
@@ -348,6 +352,9 @@ async function build(deps: SessionDeps, r: { store: HolderStore; app: AppDb; sea
 
   const publishFromDb = async (): Promise<void> => {
     if (stopped || !lastViews) return
+    const used = lastViews.contacts
+    // a hold point of the tests: the holder's views are taken over, the read models not yet published
+    if (deps.faults?.hold) await deps.faults.hold('publish:before', '')
     const snap = await app.readAll()
     const lines = [...snap.log.values()] as LogLine[]
     const intents = [...snap.intents.values()] as IntentRecord[]
@@ -361,7 +368,7 @@ async function build(deps: SessionDeps, r: { store: HolderStore; app: AppDb; sea
       now: timeNow(),
       timeZone: clock.timeZone(),
       anchorShort: deps.anchorShort,
-      contacts: lastViews.contacts,
+      contacts: used,
       prompts: lastViews.prompts,
       profile: lastViews.profile,
       connections: lastViews.connections,
@@ -378,6 +385,7 @@ async function build(deps: SessionDeps, r: { store: HolderStore; app: AppDb; sea
     })
     if (stopped) return
     models = next
+    shownContacts = used
     deps.publish(next)
   }
 
@@ -799,19 +807,27 @@ async function build(deps: SessionDeps, r: { store: HolderStore; app: AppDb; sea
   // serial section, entered synchronously when the gesture is taken. The last gesture taken sets the
   // target state; a record left open is completed in the same order, also after the deadline.
   const sections = new Map<string, Promise<unknown>>()
-  /** The person a contact target stands for as the last bundle shows it: the targets of its entry and of
-   *  every alias, and the entry's `joined` mark (the library's: what was joined into it so far). A target
-   *  the bundle does not hold stands for itself, with no mark. */
-  const personOf = (target: string): { readonly targets: readonly string[]; readonly joined: string | undefined } => {
-    const id = target.startsWith('c:') ? target.slice(2) : null
-    const c = id === null ? undefined : lastViews?.contacts.find((x) => x.id === id || x.aliases.includes(id))
-    return c ? { targets: [c.id, ...c.aliases].map((x) => `c:${x}`), joined: c.joined } : { targets: [target], joined: undefined }
+  /** no contact's mark: a lifting act that carries it is refused by the library whatever the contact is made of */
+  const NO_MARK = ''
+  /** The person a contact stands for in `contacts`: the targets of its entry and of every alias, and the
+   *  entry's `joined` mark (the library's: what the contact is made of). A contact they do not hold stands
+   *  for itself and has no mark a lifting act could run on. */
+  interface Person {
+    readonly targets: readonly string[]
+    readonly joined: string
   }
-  /** The serial section of a person: behind whatever runs under any of its ids (a gesture taken for the
-   *  fresh contact of a second meeting before the app read the join runs under that id), and ahead of
-   *  whatever enters under any of them later. */
-  const section = <T>(target: string, fn: () => Promise<T>): Promise<T> => {
-    const ids = [...new Set([target, ...personOf(target).targets])]
+  const personIn = (contacts: readonly ContactView[] | null | undefined, target: string): Person => {
+    const id = target.startsWith('c:') ? target.slice(2) : null
+    const c = id === null ? undefined : contacts?.find((x) => x.id === id || x.aliases.includes(id))
+    return c ? { targets: [c.id, ...c.aliases].map((x) => `c:${x}`), joined: c.joined } : { targets: [target], joined: NO_MARK }
+  }
+  /** the person as the holder's views stand: whose records a recovery completes */
+  const personOf = (target: string): Person => personIn(lastViews?.contacts, target)
+  /** The serial section over the given ids of a person: behind whatever runs under any of them (a gesture
+   *  taken for the fresh contact of a second meeting before the app read the join runs under that id), and
+   *  ahead of whatever enters under any of them later. Whoever enters reads and runs the records under
+   *  these ids and no others: a record under an id outside them may be running in a section of its own. */
+  const section = <T>(ids: readonly string[], fn: () => Promise<T>): Promise<T> => {
     const p = Promise.all(ids.map((id) => sections.get(id))).then(fn)
     const tail = p.catch(() => undefined)
     for (const id of ids) sections.set(id, tail)
@@ -916,7 +932,8 @@ async function build(deps: SessionDeps, r: { store: HolderStore; app: AppDb; sea
     if (deps.faults?.hold) await deps.faults.hold('act:before', rec.actId)
     let r: ActOutcome
     try {
-      r = await gate.run((h) => spec.run(h, input, { when: rec.when, actId: rec.actId, ...(rec.joined !== undefined ? { ifJoined: rec.joined } : {}) }, actContext))
+      // a record journaled before the mark existed carries none: a lifting act of it runs on no contact
+      r = await gate.run((h) => spec.run(h, input, { when: rec.when, actId: rec.actId, ifJoined: rec.joined ?? NO_MARK }, actContext))
     } catch (e) {
       const error = toAppError(e)
       // locked: the opening ended, the next one completes the record (replayOpen)
@@ -977,7 +994,7 @@ async function build(deps: SessionDeps, r: { store: HolderStore; app: AppDb; sea
   /** A gesture of the contact order, in its section: journal (every older open record it covers
    *  superseded in the same write), taken; then the queue ahead of it, oldest first, then its own
    *  attempt. A record ahead that stays open keeps this one waiting: taken, open, recovery planned. */
-  const orderedGesture = async <T>(spec: ActSpec, command: string, target: string, seen: ReturnType<typeof personOf>, dedupe: string, input: Readonly<Record<string, unknown>>, actId: ActId, taken: () => void): Promise<Result<T>> => {
+  const orderedGesture = async <T>(spec: ActSpec, command: string, target: string, seen: Person, dedupe: string, input: Readonly<Record<string, unknown>>, actId: ActId, taken: () => void): Promise<Result<T>> => {
     if (stopped || !gate.isOpen()) return LOCKED
     let rec: IntentRecord
     let ahead: IntentRecord[]
@@ -995,8 +1012,7 @@ async function build(deps: SessionDeps, r: { store: HolderStore; app: AppDb; sea
       const same = last && last.dedupe !== undefined && keyNow(last.dedupe, last.input) === dedupe && sameInput(last.input, input) && last.joined === seen.joined ? last : null
       rec = same ?? {
         actId, command: command as IntentRecord['command'], target, policy: spec.policyFor?.(input) ?? spec.policy, state: 'journaled', dedupe,
-        input: structuredClone(input), when: when(), createdAt: now(), seq: (last ? place(last) : 0) + 1, attempts: 0,
-        ...(seen.joined !== undefined ? { joined: seen.joined } : {}),
+        input: structuredClone(input), when: when(), createdAt: now(), seq: (last ? place(last) : 0) + 1, attempts: 0, joined: seen.joined,
       }
       // replaced whole: every older record this gesture covers; the rest stays ahead in the queue
       const superseded = open.filter((r) => r !== same && covers(lanes, r))
@@ -1021,9 +1037,11 @@ async function build(deps: SessionDeps, r: { store: HolderStore; app: AppDb; sea
     return (await runOrdered<T>(rec, spec)).result
   }
   const orderedIntent = <T>(spec: ActSpec, command: string, target: string, dedupe: string, input: Readonly<Record<string, unknown>>): IntentHandle<T> => {
-    // the person as the gesture sees it, now: its ids and what was joined into it (the act carries the
-    // mark, the library refuses a lifting act once it changed)
-    const seen = personOf(target)
+    // the person as the gesture saw it: the contact the human tapped, in the read models published last
+    // (never the holder's views taken over since), with its ids and its mark. The act carries the mark,
+    // and the library refuses a lifting act once the contact is made of something else
+    const tapped = personIn(shownContacts, typeof input.contactId === 'string' ? `c:${input.contactId}` : target)
+    const seen: Person = { targets: [...new Set([target, ...tapped.targets])], joined: tapped.joined }
     const last = lastTaken.get(target)
     if (last?.dedupe === dedupe && last.joined === seen.joined) {
       // the same gesture again with nothing between: it joins; other inputs under the key are refused (R9-3)
@@ -1035,7 +1053,7 @@ async function build(deps: SessionDeps, r: { store: HolderStore; app: AppDb; sea
     let taken: (v: boolean) => void = () => undefined
     const journaled = new Promise<boolean>((r) => (taken = r))
     // entered now, synchronously: the order of the sections is the order of the gestures
-    const done = section(target, () => orderedGesture<T>(spec, command, target, seen, dedupe, input, actId, () => taken(true)))
+    const done = section(seen.targets, () => orderedGesture<T>(spec, command, target, seen, dedupe, input, actId, () => taken(true)))
       .catch((e: unknown): Result<T> => ({ ok: false, error: toAppError(e) }))
       .finally(() => {
         taken(false)
@@ -1062,12 +1080,15 @@ async function build(deps: SessionDeps, r: { store: HolderStore; app: AppDb; sea
     const target = entryKey(entries, given)
     if (recovering.has(target)) return { ok: false, error: { kind: 'unavailable', reason: 'in-flight' } }
     recovering.add(target)
-    return section(target, async (): Promise<Result<unknown>> => {
+    // the ids of the person now, fixed here: the section covers them, and the records read inside it are
+    // the ones under them. A record under an id that joins the person later runs in its own section
+    const ids = [...new Set([target, ...personOf(target).targets])]
+    return section(ids, async (): Promise<Result<unknown>> => {
       recovering.delete(target)
       if (stopped || !gate.isOpen()) return LOCKED
       let recs: IntentRecord[]
       try {
-        const open = openOrdered((await app.readAll()).intents.values(), personOf(target).targets)
+        const open = openOrdered((await app.readAll()).intents.values(), ids)
         const invalid = undecidable(open)
         // never under the contract; dropped like at opening, nothing of them runs
         if (invalid.length > 0) await dropInvalid(invalid)
