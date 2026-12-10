@@ -546,7 +546,7 @@ describe('what the gesture saw is what the screens showed; a record without a ma
     expect(openOrdered(w.A)).toEqual([])
   }, 120_000)
 
-  it('the other way round: block(fresh) tapped while the screen shows two and the session knows the join, open after a failure; an unblock of the known contact is refused and does not end it, which runs after a restart', async () => {
+  it('the other way round: block(fresh) tapped while the screen shows two and the session knows the join, open after a failure; an unblock of the known contact is refused and does not end it, and the planned recovery of the block runs it', async () => {
     const { w, fresh, known } = await beforeChaining()
     const g = gate()
     const session = w.A.port.session()!
@@ -564,11 +564,10 @@ describe('what the gesture saw is what the screens showed; a record without a ma
     w.A.faults.hold = null
     await b.done
     expect(await h.done).toMatchObject({ ok: false, error: { kind: 'refused', code: 'superseded' } })
-    // the block is still owed
+    // the block is still owed, and its recovery still planned: it runs without a new opening
     await w.A.port.session()?.idle()
     expect(openOrdered(w.A)).toEqual(['block'])
     lib.failBlock = 0
-    await reopen(w.A)
     await rest(w)
     await w.pass(70_000)
     expect(held(w.A, known)).toEqual({ blocked: true, paused: true })

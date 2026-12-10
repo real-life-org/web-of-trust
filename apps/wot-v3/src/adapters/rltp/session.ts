@@ -972,10 +972,18 @@ async function build(deps: SessionDeps, r: { store: HolderStore; app: AppDb; sea
     }
     try {
       await putIntent({ ...rec, state: 'done', input: null, attempts: rec.attempts + 1, outcome, finishedAt: now() })
-      // a finished record resets the contact's backoff and its planned recovery (review 422 R8-2)
+      // a finished record resets the contact's backoff (review 422 R8-2), and its planned recovery where
+      // nothing under the id is left open. A gesture does not run every open record under its id (one of
+      // another contact, as the screen showed it, is left to its own recovery): that recovery stays planned
       tries.delete(rec.target)
-      planned.get(rec.target)?.()
-      planned.delete(rec.target)
+      const left = await app
+        .readAll()
+        .then((snap) => openOrdered(snap.intents.values(), [rec.target]).some((r) => r.actId !== rec.actId))
+        .catch(() => true)
+      if (!left) {
+        planned.get(rec.target)?.()
+        planned.delete(rec.target)
+      }
     } catch (e) {
       // the library's state stands; the next attempt finds the act in its journal and finishes
       if (toAppError(e).kind === 'locked') return stillOpen(LOCKED)
