@@ -25,8 +25,9 @@ vi.mock('@real-life/trust-protocol', async (importOriginal) => {
     createHolder: async (o: { store: Store }, ...rest: unknown[]) => {
       if (fault.downgrade) {
         // the device's own state as lib 0.14.0 (the 3.1 builds) wrote it: codec 5, which differs from
-        // the codec of today (7) in its version, the shared-connect slice (codec 6, lib 0.16.0) and the
-        // logins slice (codec 7, lib 0.28.0)
+        // the codec of today (8) in its version, the shared-connect slice (codec 6, lib 0.16.0) and the
+        // logins slice (codec 7, lib 0.28.0); codec 8 (lib 0.42.0) adds a member an encounter record may
+        // carry, and this state holds no record
         const snap = await o.store.read()
         const own = { ...(snap.state as Record<string, unknown>) }
         delete own.sharedConnect
@@ -72,7 +73,7 @@ it.each(CASES)('%s: the opening answers state-unreadable with its cause, and an 
   }
 })
 
-it('a codec-5 state (lib 0.14.0, the 3.1 builds) opens under the library of today: migrations 5 → 6 → 7', async () => {
+it('a codec-5 state (lib 0.14.0, the 3.1 builds) opens under the library of today: migrations 5 → 6 → 7 → 8', async () => {
   const clock = virtualClock(Date.parse('2026-10-26T10:00:00Z'), 'UTC')
   const A = await loopbackDevice({ carrier: memoryCarrier(), clock, id: 'A', name: 'A', words: LOOPBACK_PHRASES[0], seed: 26091 })
   try {
@@ -80,8 +81,8 @@ it('a codec-5 state (lib 0.14.0, the 3.1 builds) opens under the library of toda
     expect((await A.port.runtime.unlock.passphrase(secret('harness passphrase'))).ok).toBe(true)
     fault.downgrade = true
     expect((await A.port.runtime.unlock.open()).ok).toBe(true)
-    // the library itself writes codec 7; the state it found was set back to 5 and opened
-    expect(fault.seenCodec).toBe(7)
+    // the library itself writes codec 8; the state it found was set back to 5 and opened
+    expect(fault.seenCodec).toBe(8)
     expect(A.port.runtime.state.get()).toMatchObject({ status: 'unlocked' })
     // and the opening works on: a card can be shown
     expect((await A.port.trust.showCard().done).ok).toBe(true)
