@@ -823,6 +823,8 @@ async function build(deps: SessionDeps, r: { store: HolderStore; app: AppDb; sea
   interface Seen extends Person {
     readonly replaces: readonly string[]
   }
+  // `replaces` is compared with the contact an older record's gesture was for (`tappedOf`), not with the
+  // id the record is kept under
   const personIn = (contacts: readonly ContactView[] | null | undefined, target: string): Person => {
     const id = target.startsWith('c:') ? target.slice(2) : null
     const c = id === null ? undefined : contacts?.find((x) => x.id === id || x.aliases.includes(id))
@@ -861,6 +863,9 @@ async function build(deps: SessionDeps, r: { store: HolderStore; app: AppDb; sea
   const covers = (lanes: readonly string[], older: IntentRecord) => lanesOf(older).every((l) => lanes.includes(l))
   /** a record's place in its contact's queue; a record written before 3.0.4 has no seq and comes first */
   const place = (r: IntentRecord) => r.seq ?? 0
+  /** the contact a record's gesture was for, as a target: the id the human tapped, which the input keeps
+   *  as given (the record's own target is read as the entry the session knew then) */
+  const tappedOf = (r: IntentRecord): string => (typeof r.input?.contactId === 'string' ? `c:${r.input.contactId}` : r.target)
   /** the open ordered records under the given targets (the ids of one person), in queue order. Records
    *  under two ids were taken before the app read their join and may share a place: among them the order
    *  changes nothing (CONTACT-ORDER.md "A contact joined meanwhile"), so it is only fixed */
@@ -1008,11 +1013,12 @@ async function build(deps: SessionDeps, r: { store: HolderStore; app: AppDb; sea
     try {
       await deps.faults?.probe?.('dedupe:before', actId)
       // every open record of the person, for the place in the queue; and of those the ones the gesture saw:
-      // under the ids of the contact as shown, or its own (taken under this target on the same mark). A
-      // record under an id joined in since was not seen: it is not replaced by this gesture, not reused,
-      // and not run by it; its own recovery runs it
+      // the records whose own gesture was for a contact the screen showed as this one (`tappedOf`: a record
+      // is kept under the id the session read its contact as, which may be the joined person already while
+      // the screen showed two). A record of another contact, as shown, was not seen: it is not replaced by
+      // this gesture, not reused, and not run by it; its own recovery runs it
       const known = openOrdered((await app.readAll()).intents.values(), seen.targets)
-      const open = known.filter((r) => seen.replaces.includes(r.target) || (r.target === target && r.joined === seen.joined))
+      const open = known.filter((r) => seen.replaces.includes(tappedOf(r)))
       await deps.faults?.probe?.('dedupe:after', actId)
       const lanes = spec.lanes?.(input) ?? [command]
       // the same gesture at the end of the queue (a failure, a restart): that record and its actId;

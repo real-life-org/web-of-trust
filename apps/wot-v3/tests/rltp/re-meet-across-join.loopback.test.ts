@@ -546,6 +546,35 @@ describe('what the gesture saw is what the screens showed; a record without a ma
     expect(openOrdered(w.A)).toEqual([])
   }, 120_000)
 
+  it('the other way round: block(fresh) tapped while the screen shows two and the session knows the join, open after a failure; an unblock of the known contact is refused and does not end it, which runs after a restart', async () => {
+    const { w, fresh, known } = await beforeChaining()
+    const g = gate()
+    const session = w.A.port.session()!
+    w.A.faults.hold = async (p) => {
+      if (p === 'publish:before' && session.entryOf(fresh) === known) await g.p
+    }
+    for (let t = 0; t < 3 * 60_000 && session.entryOf(fresh) === fresh; t += CARRIER_TICK_MS) await w.passHeld(CARRIER_TICK_MS)
+    expect(session.entryOf(fresh)).toBe(known)
+    expect(contactsOf(w.A).map((c) => c.id).sort()).toEqual([fresh, known].sort())
+    // the block of the fresh contact is kept under the id the session reads it as: the known one's
+    lib.failBlock = 1000
+    const b = issue(w.A, 'block', fresh)
+    const h = issue(w.A, 'unblock', known)
+    g.open()
+    w.A.faults.hold = null
+    await b.done
+    expect(await h.done).toMatchObject({ ok: false, error: { kind: 'refused', code: 'superseded' } })
+    // the block is still owed
+    await w.A.port.session()?.idle()
+    expect(openOrdered(w.A)).toEqual(['block'])
+    lib.failBlock = 0
+    await reopen(w.A)
+    await rest(w)
+    await w.pass(70_000)
+    expect(held(w.A, known)).toEqual({ blocked: true, paused: true })
+    expect(openOrdered(w.A)).toEqual([])
+  }, 120_000)
+
   it('an open unblock(fresh) journaled without a mark (an earlier build), block(known) done, chained, recovered at the next opening: it lifts nothing', async () => {
     const { w, fresh, known, chain } = await beforeChaining()
     expect((await issue(w.A, 'block', fresh).done).ok).toBe(true)

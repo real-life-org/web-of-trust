@@ -136,9 +136,13 @@ Four rules cover it.
 2. *The queue is the person's; a gesture reaches what it saw.* A join may widen what a gesture waits
    for, never what it reaches. A gesture waits behind whatever runs under any id the session knows of
    the person, and takes its place behind every open record under them. It replaces, reuses and runs
-   ahead of itself only the records under the ids of the contact as the screen showed it: an `unblock`
+   ahead of itself only the records whose own gesture was for a contact the screen showed as this one
+   (the id tapped, kept in the record's input; the id a record is kept under may be the joined
+   person's already while the screen showed two): an `unblock`
    of the fresh contact, tapped while the screen still showed two, does not end an open `block` of the
-   known one; it is refused, and that `block` runs by its own recovery. A recovery's queue is the open
+   known one; it is refused, and that `block` runs by its own recovery. The same the other way round: a `block` of
+   the fresh contact tapped in that state is not ended by an `unblock` of the known one. Once the screen
+   shows one contact, a gesture on it replaces what it covers under both earlier ids. A recovery's queue is the open
    records under every id the person has now. A gesture taken on the person
    after the join comes behind the records left over under either id (its `seq` is greater than all of
    them), replaces those it covers and waits for the rest: the last gesture taken sets the state.
