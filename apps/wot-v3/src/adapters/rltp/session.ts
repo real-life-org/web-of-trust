@@ -816,6 +816,13 @@ async function build(deps: SessionDeps, r: { store: HolderStore; app: AppDb; sea
     readonly targets: readonly string[]
     readonly joined: string
   }
+  /** What a gesture stands for. A join may widen what it waits for, never what it reaches: `targets` are
+   *  every id the session knows of the person by now (the order of running), `replaces` the ids of the
+   *  contact as the screen showed it (whose older records the gesture may replace or reuse), `joined` that
+   *  contact's mark (what its act may lift). */
+  interface Seen extends Person {
+    readonly replaces: readonly string[]
+  }
   const personIn = (contacts: readonly ContactView[] | null | undefined, target: string): Person => {
     const id = target.startsWith('c:') ? target.slice(2) : null
     const c = id === null ? undefined : contacts?.find((x) => x.id === id || x.aliases.includes(id))
@@ -994,15 +1001,18 @@ async function build(deps: SessionDeps, r: { store: HolderStore; app: AppDb; sea
   /** A gesture of the contact order, in its section: journal (every older open record it covers
    *  superseded in the same write), taken; then the queue ahead of it, oldest first, then its own
    *  attempt. A record ahead that stays open keeps this one waiting: taken, open, recovery planned. */
-  const orderedGesture = async <T>(spec: ActSpec, command: string, target: string, seen: Person, dedupe: string, input: Readonly<Record<string, unknown>>, actId: ActId, taken: () => void): Promise<Result<T>> => {
+  const orderedGesture = async <T>(spec: ActSpec, command: string, target: string, seen: Seen, dedupe: string, input: Readonly<Record<string, unknown>>, actId: ActId, taken: () => void): Promise<Result<T>> => {
     if (stopped || !gate.isOpen()) return LOCKED
     let rec: IntentRecord
     let ahead: IntentRecord[]
     try {
       await deps.faults?.probe?.('dedupe:before', actId)
-      // the queue of the person as the gesture saw it: a record under an id joined in since was not seen,
-      // is not replaced by this gesture and does not wait for it
-      const open = openOrdered((await app.readAll()).intents.values(), seen.targets)
+      // every open record of the person, for the place in the queue; and of those the ones the gesture saw:
+      // under the ids of the contact as shown, or its own (taken under this target on the same mark). A
+      // record under an id joined in since was not seen: it is not replaced by this gesture, not reused,
+      // and not run by it; its own recovery runs it
+      const known = openOrdered((await app.readAll()).intents.values(), seen.targets)
+      const open = known.filter((r) => seen.replaces.includes(r.target) || (r.target === target && r.joined === seen.joined))
       await deps.faults?.probe?.('dedupe:after', actId)
       const lanes = spec.lanes?.(input) ?? [command]
       // the same gesture at the end of the queue (a failure, a restart): that record and its actId;
@@ -1012,7 +1022,7 @@ async function build(deps: SessionDeps, r: { store: HolderStore; app: AppDb; sea
       const same = last && last.dedupe !== undefined && keyNow(last.dedupe, last.input) === dedupe && sameInput(last.input, input) && last.joined === seen.joined ? last : null
       rec = same ?? {
         actId, command: command as IntentRecord['command'], target, policy: spec.policyFor?.(input) ?? spec.policy, state: 'journaled', dedupe,
-        input: structuredClone(input), when: when(), createdAt: now(), seq: (last ? place(last) : 0) + 1, attempts: 0, joined: seen.joined,
+        input: structuredClone(input), when: when(), createdAt: now(), seq: Math.max(0, ...known.map(place)) + 1, attempts: 0, joined: seen.joined,
       }
       // replaced whole: every older record this gesture covers; the rest stays ahead in the queue
       const superseded = open.filter((r) => r !== same && covers(lanes, r))
@@ -1041,7 +1051,7 @@ async function build(deps: SessionDeps, r: { store: HolderStore; app: AppDb; sea
     // (never the holder's views taken over since), with its ids and its mark. The act carries the mark,
     // and the library refuses a lifting act once the contact is made of something else
     const tapped = personIn(shownContacts, typeof input.contactId === 'string' ? `c:${input.contactId}` : target)
-    const seen: Person = { targets: [...new Set([target, ...tapped.targets])], joined: tapped.joined }
+    const seen: Seen = { targets: [...new Set([target, ...tapped.targets, ...personOf(target).targets])], replaces: tapped.targets, joined: tapped.joined }
     const last = lastTaken.get(target)
     if (last?.dedupe === dedupe && last.joined === seen.joined) {
       // the same gesture again with nothing between: it joins; other inputs under the key are refused (R9-3)

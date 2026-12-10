@@ -133,8 +133,13 @@ Four rules cover it.
    person, and no reading of the app stands between the judgement and the act. The handle answers
    `refused/superseded`: the gesture was overtaken and is taken again where it is still wanted. That
    also holds where the other contact brought no restriction: the library does not keep what each held.
-2. *The queue is the person's.* A gesture's queue is the open records under every id of the person as
-   the gesture saw it; a recovery's, under every id the person has now. A gesture taken on the person
+2. *The queue is the person's; a gesture reaches what it saw.* A join may widen what a gesture waits
+   for, never what it reaches. A gesture waits behind whatever runs under any id the session knows of
+   the person, and takes its place behind every open record under them. It replaces, reuses and runs
+   ahead of itself only the records under the ids of the contact as the screen showed it: an `unblock`
+   of the fresh contact, tapped while the screen still showed two, does not end an open `block` of the
+   known one; it is refused, and that `block` runs by its own recovery. A recovery's queue is the open
+   records under every id the person has now. A gesture taken on the person
    after the join comes behind the records left over under either id (its `seq` is greater than all of
    them), replaces those it covers and waits for the rest: the last gesture taken sets the state.
    Records left over under two ids were both taken before the join and may share a `seq`. Their order

@@ -15,9 +15,9 @@ import { LOOPBACK_PASSPHRASE, type LoopbackDevice } from '../../harness/loopback
 import { contactsOf, detailOf, metTwice, secondCeremony, type World } from './re-meet.world'
 
 // a part of an act failing in the library's store: the pause of a block, the resume of an unblock
-const lib = vi.hoisted(() => ({ failPause: 0 }))
+const lib = vi.hoisted(() => ({ failPause: 0, failBlock: 0 }))
 vi.mock('@real-life/trust-protocol', async (original) => {
-  const real = await original<{ createHolder: (...args: unknown[]) => Promise<{ pauseTrust(...a: unknown[]): Promise<unknown> }> }>()
+  const real = await original<{ createHolder: (...args: unknown[]) => Promise<{ pauseTrust(...a: unknown[]): Promise<unknown>; block(...a: unknown[]): Promise<unknown> }> }>()
   return {
     ...real,
     createHolder: async (...args: unknown[]) => {
@@ -30,6 +30,13 @@ vi.mock('@real-life/trust-protocol', async (original) => {
             throw new Error('injected storage failure in the pause')
           }
           return h.pauseTrust(...a)
+        },
+        block: async (...a: unknown[]) => {
+          if (lib.failBlock > 0) {
+            lib.failBlock -= 1
+            throw new Error('injected storage failure in the block')
+          }
+          return h.block(...a)
         },
       }
     },
@@ -62,6 +69,7 @@ async function journalOf(actId: string): Promise<{ db: AppDb; record: IntentReco
 }
 afterEach(() => {
   lib.failPause = 0
+  lib.failBlock = 0
 })
 
 type Gesture = 'block' | 'unblock' | 'giveTrust' | 'withdrawTrust'
@@ -504,6 +512,36 @@ describe('what the gesture saw is what the screens showed; a record without a ma
     g.open()
     expect(await h.done).toMatchObject({ ok: false, error: { kind: 'refused', code: 'superseded' } })
     await rest(w)
+    expect(held(w.A, known)).toEqual({ blocked: true, paused: true })
+    expect(openOrdered(w.A)).toEqual([])
+  }, 120_000)
+
+  it('block(known) open after a failure and waiting for its next attempt, the join taken over but not yet published: an unblock of the fresh contact is refused and does not end that block, which runs after a restart', async () => {
+    // the fresh contact is not blocked: only the open block of the known one stands between the person and none
+    const { w, fresh, known } = await beforeChaining()
+    lib.failBlock = 1000
+    await issue(w.A, 'block', known).done
+    await w.A.port.session()?.idle()
+    expect(openOrdered(w.A)).toEqual(['block'])
+    expect(held(w.A, known)).toEqual({ blocked: false, paused: false })
+    const g = gate()
+    const session = w.A.port.session()!
+    w.A.faults.hold = async (p) => {
+      if (p === 'publish:before' && session.entryOf(fresh) === known) await g.p
+    }
+    for (let t = 0; t < 3 * 60_000 && session.entryOf(fresh) === fresh; t += CARRIER_TICK_MS) await w.passHeld(CARRIER_TICK_MS)
+    expect(session.entryOf(fresh)).toBe(known)
+    expect(contactsOf(w.A).map((c) => c.id).sort()).toEqual([fresh, known].sort())
+    const h = issue(w.A, 'unblock', fresh)
+    g.open()
+    w.A.faults.hold = null
+    expect(await h.done).toMatchObject({ ok: false, error: { kind: 'refused', code: 'superseded' } })
+    // the block is still owed
+    expect(openOrdered(w.A)).toEqual(['block'])
+    lib.failBlock = 0
+    await reopen(w.A)
+    await rest(w)
+    await w.pass(70_000)
     expect(held(w.A, known)).toEqual({ blocked: true, paused: true })
     expect(openOrdered(w.A)).toEqual([])
   }, 120_000)
