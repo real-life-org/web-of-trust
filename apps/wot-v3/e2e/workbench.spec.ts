@@ -87,7 +87,8 @@ test('the ceremony: Noah shows his code, Jonas scans it; while the camera is ope
   await expect(noah.getByRole('button', { name: 'Confirm', exact: true })).toBeVisible({ timeout: 15_000 })
   await noah.getByRole('button', { name: 'Confirm', exact: true }).click()
   await expect(noah.getByRole('heading', { name: /^You and Jonas are now connected\.$/ })).toBeVisible({ timeout: 15_000 })
-  await expect(page.locator('.wb-edge.one')).toHaveCount(0)
+  // the graph's own lines: the legend draws a one-way line of its own
+  await expect(page.getByRole('group', { name: 'the trust graph' }).locator('.wb-edge.one')).toHaveCount(0)
 })
 
 test('a second meeting of Noah and Lea: one entry again on both phones, by itself as the clock runs', async ({ page }) => {
@@ -205,4 +206,25 @@ test('a rename in the phone shows on its frame: the name, and the colour of the 
   await expect(win.locator('.wb-win-head .name')).toHaveText('Mia Weber')
   await expect(page.locator('.wb-chip', { hasText: 'Mia' })).toBeVisible()
   expect(await colour()).not.toBe(before)
+})
+
+test('the wire is filterable by task type: hiding the acknowledgements leaves the rest, all brings them back', async ({ page }) => {
+  await bench(page)
+  await expect(page.locator('[data-wire]').first()).toBeVisible()
+  const types = page.getByRole('group', { name: 'Task types shown' })
+  const ack = types.locator('[data-wire-type="delivery-ack/0.1"]')
+  await expect(ack).toHaveAttribute('aria-pressed', 'true')
+  const all = await page.locator('[data-wire]').count()
+  await ack.click()
+  await expect(ack).toHaveAttribute('aria-pressed', 'false')
+  await expect(page.locator('[data-wire] td.type', { hasText: 'delivery-ack/0.1' })).toHaveCount(0)
+  const rest = await page.locator('[data-wire]').count()
+  expect(rest).toBeGreaterThan(0)
+  expect(rest).toBeLessThan(all)
+  await expect(page.locator('.wb-wire-head .sub')).toContainText(`${rest} of ${all} entries`)
+  await types.getByRole('button', { name: 'none', exact: true }).click()
+  await expect(page.locator('[data-wire]')).toHaveCount(0)
+  await expect(page.getByText('every task type on the wire is hidden')).toBeVisible()
+  await types.getByRole('button', { name: 'all', exact: true }).click()
+  await expect(page.locator('[data-wire]')).toHaveCount(all)
 })

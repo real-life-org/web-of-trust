@@ -10,13 +10,16 @@ import { capNote, closeDevice, collapseDevice, corridor, EMPTY, focusDevice, FUL
 import { avatarsSeenBy, useAvatars, type WorkbenchAvatar } from './avatars'
 import { startFlight, type Flight } from './flight'
 import { sceneFor, sceneLinks, type Edge, type Scene, type SceneGroup } from './graph'
+import { shownOnWire, toggleType, wireTypes } from './wire-filter'
 import type { WireEntry, WorkbenchPerson, WorkbenchWorld } from './world'
 
 /** the phone's own viewport: a small phone, so the app draws large on the stage and its code screen
  *  shows the scan button without scrolling */
 const PHONE_W = 300
+/** the window's inner width: the screen's */
+const SCREEN_W = FULL_W - 10
 /** the window's inner width over the phone's viewport */
-const SCALE = (FULL_W - 10) / PHONE_W
+const SCALE = SCREEN_W / PHONE_W
 
 interface Node extends SimulationNodeDatum {
   id: string
@@ -208,7 +211,7 @@ function Window({ person, avatar, pos, screen, src, focused, online, flying, win
   /** the app has loaded in its frame: until then the screen is dark and shows that it is coming */
   const [loaded, setLoaded] = useState(false)
   return (
-    <div ref={winRef} className={'wb-win' + (focused ? ' focus' : '') + (flying ? ` flying-${flying}` : '')} style={{ left: pos.x, top: pos.y, ['--wb-person' as string]: avatar?.solid }} onPointerDown={onFocus} data-window={person.id}>
+    <div ref={winRef} className={'wb-win' + (focused ? ' focus' : '') + (flying ? ` flying-${flying}` : '')} style={{ left: pos.x, top: pos.y, width: FULL_W, ['--wb-person' as string]: avatar?.solid }} onPointerDown={onFocus} data-window={person.id}>
       <div
         className="wb-win-head"
         onPointerDown={(e) => {
@@ -234,7 +237,7 @@ function Window({ person, avatar, pos, screen, src, focused, online, flying, win
           ✕
         </button>
       </div>
-      <div className={'wb-win-screen' + (loaded ? '' : ' loading')} style={{ height: screen }} data-loaded={loaded}>
+      <div className={'wb-win-screen' + (loaded ? '' : ' loading')} style={{ width: SCREEN_W, height: screen }} data-loaded={loaded}>
         <iframe title={person.name} name={person.id} src={src} onLoad={() => setLoaded(true)} style={{ width: PHONE_W, height: Math.round(screen / SCALE), transform: `scale(${SCALE})` }} />
       </div>
     </div>
@@ -281,21 +284,51 @@ function Wire({ world, people, entries, height }: { world: WorkbenchWorld; peopl
   const fmt = useMemo(() => new Intl.DateTimeFormat('en-GB', { timeZone: world.clock.timeZone(), hour: '2-digit', minute: '2-digit', second: '2-digit' }), [world])
   const nameOf = (id: string | null) => (id ? (people.find((p) => p.id === id)?.name.split(' ')[0] ?? id) : '—')
   const cls = (d: WireEntry['disposition']) => (d === 'taken' ? 'wb-disp-taken' : d === 'in flight' ? 'wb-disp-flight' : 'wb-disp-later')
+  // the filter is the page's: which task types the list shows; the wire itself keeps everything
+  const [hidden, setHidden] = useState<ReadonlySet<string>>(() => new Set())
+  const types = useMemo(() => wireTypes(entries), [entries])
+  const shown = useMemo(() => shownOnWire(entries, hidden), [entries, hidden])
+  const filtered = shown.length !== entries.length
   return (
     <section className="wb-wire" aria-label="On the wire" style={{ height }}>
       <div className="wb-wire-head">
         <span className="wb-label">On the wire · deliveries</span>
         <span className="sub">
-          {`${entries.length} ${entries.length === 1 ? 'entry' : 'entries'} · newest first · as the phones saw it`}
+          {`${filtered ? `${shown.length} of ` : ''}${entries.length} ${entries.length === 1 ? 'entry' : 'entries'} · newest first · as the phones saw it`}
         </span>
+        {types.length > 0 && (
+          <div className="wb-wire-types" role="group" aria-label="Task types shown">
+            {types.map((t) => (
+              <button
+                key={t.type}
+                type="button"
+                className="wb-chip"
+                aria-pressed={!hidden.has(t.type)}
+                data-wire-type={t.type}
+                onClick={() => setHidden((h) => toggleType(h, t.type))}
+              >
+                {t.type}
+                <span className="count">{t.count}</span>
+              </button>
+            ))}
+            <button type="button" className="wb-chip all" disabled={hidden.size === 0} onClick={() => setHidden(new Set())}>
+              all
+            </button>
+            <button type="button" className="wb-chip all" disabled={shown.length === 0} onClick={() => setHidden(new Set(types.map((t) => t.type)))}>
+              none
+            </button>
+          </div>
+        )}
       </div>
       <div className="wb-wire-list">
         {entries.length === 0 ? (
           <div className="wb-empty">— nothing on the wire yet · verify someone from a phone —</div>
+        ) : shown.length === 0 ? (
+          <div className="wb-empty">— every task type on the wire is hidden —</div>
         ) : (
           <table>
             <tbody>
-              {entries.map((e) => (
+              {shown.map((e) => (
                 <tr key={e.digest + ':' + e.attempt} data-wire={e.n}>
                   <td className="n">{e.n}</td>
                   <td>{fmt.format(e.at)}</td>

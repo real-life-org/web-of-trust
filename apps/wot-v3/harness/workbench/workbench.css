@@ -338,7 +338,7 @@
   border-radius: 22px;
   padding: 0 5px 5px;
   box-shadow: var(--wb-shadow);
-  width: 280px;
+  /* the width is berths.ts FULL_W, set on the element */
 }
 .wb-win.focus {
   z-index: 601;
@@ -385,7 +385,7 @@
   border-color: var(--wb-amber);
 }
 .wb-win-screen {
-  width: 270px;
+  /* the width is the window's inner width, set on the element */
   overflow: hidden;
   border-radius: 17px;
   background: oklch(14% 0.012 265);
@@ -497,6 +497,31 @@
   align-items: center;
   gap: 9px;
   padding: 7px 12px 5px;
+}
+.wb-wire-head {
+  flex-wrap: wrap;
+  row-gap: 5px;
+}
+/* the task types on the wire: a chip each, pressed while its entries show */
+.wb-wire-types {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-left: auto;
+}
+.wb-wire-types .wb-chip {
+  font-family: ui-monospace, monospace;
+  font-size: 10px;
+  font-weight: 600;
+  padding: 2px 8px;
+}
+.wb-wire-types .wb-chip .count {
+  color: var(--wb-muted);
+  font-variant-numeric: tabular-nums;
+}
+.wb-wire-types .wb-chip[aria-pressed='false'] {
+  opacity: 0.45;
+  text-decoration: line-through;
 }
 .wb-wire-head .sub {
   font-size: 10.5px;

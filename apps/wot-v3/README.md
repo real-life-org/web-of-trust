@@ -41,7 +41,7 @@ the page is `harness/workbench/`.
   eye draws everything, which no device holds; a person's camera draws only what their device holds.
   Clicking a node opens that phone.
 - **Phones**: floating windows on the stage, each the full app in its own frame
-  (`?scenario=workbench&phone=<id>`, a 300 px phone scaled into a 280 px window, up to 560 px tall so
+  (`?scenario=workbench&phone=<id>`, a 300 px phone scaled into a 240 px window, up to 480 px tall so
   the code screen shows the scan button without scrolling), draggable by the
   title bar, with its own online switch, collapsible into the dock. No onboarding: the identities are
   set up through the real port steps with the public test phrases of `harness/loopback.ts`. Where
@@ -60,7 +60,9 @@ the page is `harness/workbench/`.
   nothing flies. God mode's `meet` reads the code directly; the lens is not involved.
 - **Wire**: along the bottom, every sealed envelope a phone handed its carrier, newest first, with the
   phone that took it and the disposition, watched on the phones themselves (`harness/workbench/tap.ts`,
-  matched by the envelope's nonce), so it is the same over every carrier.
+  matched by the envelope's nonce), so it is the same over every carrier. Its head lists the task types
+  on the wire, a chip each with its count: a chip shows or hides its type, `all` and `none` set every
+  type at once (`harness/workbench/wire-filter.ts`). The filter is the page's; the wire keeps every entry.
 - **Parameters**: `people=jonas,noah,lea,mara,sam` (2 to 5, in that order), `met=jonas-noah,noah-lea`
   (the pairs that met before the page opened; `met=none` for a fresh room), `carrier=mediator | memory
   | live` (default: the VTI mediator double in the page, the apps' own carrier path, offline; over the
