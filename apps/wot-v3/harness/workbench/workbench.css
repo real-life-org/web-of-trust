@@ -459,6 +459,8 @@
 }
 .wb-wire-handle {
   flex: none;
+  position: relative;
+  z-index: 700;
   height: 8px;
   cursor: row-resize;
   background: var(--wb-bg);
@@ -485,6 +487,9 @@
 }
 .wb-wire {
   flex: none;
+  /* above the phones on the stage: a taller wire covers their feet, it does not resize them */
+  position: relative;
+  z-index: 700;
   border-top: 1px solid var(--wb-border);
   background: var(--wb-bar);
   display: flex;

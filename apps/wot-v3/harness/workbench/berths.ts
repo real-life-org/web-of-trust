@@ -12,7 +12,7 @@
 //   never moves the window. Lowering the cap drops by the same rule and re-seats the survivors.
 // - The graph's centre leans away from an occupied flank: one device open, the graph takes the free
 //   strip beside it; two or more, the strip between the flanks.
-// - A phone's screen is as tall as the stage allows, between 150 and 480 px (the real app's code screen
+// - A phone's screen is as tall as the stage allows with the wire at its first height, between 150 and 480 px (the real app's code screen
 //   needs the height: the code, and the scan button under it without scrolling).
 
 export const FULL_W = 240

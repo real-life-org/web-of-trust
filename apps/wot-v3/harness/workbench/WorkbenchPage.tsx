@@ -407,7 +407,9 @@ export function WorkbenchPage({ world, query }: { world: WorkbenchWorld; query: 
   const scene = useMemo(() => sceneFor(camera, world.people, graph.edges as readonly Edge[], graph.stars, graph.groups), [camera, world.people, graph])
   const visible = layout.open.filter((id) => !layout.collapsed[id])
   const centre = corridor(stage, visible.length).cx
-  const screen = screenH(stage)
+  // a phone is as tall as the stage is with the wire at its first height: dragging the wire taller or
+  // shorter moves the wire over the stage and resizes no phone (Anton 16.12.)
+  const screen = screenH({ w: stage.w, h: stage.h + (wireH - WIRE_DEFAULT) })
   const src = (id: string) => {
     const q = new URLSearchParams(query)
     q.set('phone', id)

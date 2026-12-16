@@ -182,12 +182,16 @@ test('the wire can be dragged taller and shorter by its handle', async ({ page }
   await expect(page.frameLocator('iframe[name=jonas]').getByRole('heading', { name: 'Contacts' })).toBeVisible({ timeout: 60_000 })
   const wire = page.getByRole('region', { name: 'On the wire' })
   const before = (await wire.boundingBox())!.height
+  const phone = page.locator('[data-window=jonas] .wb-win-screen')
+  const phoneBefore = (await phone.boundingBox())!.height
   const handle = (await page.getByRole('separator', { name: 'Resize the wire' }).boundingBox())!
   await page.mouse.move(handle.x + handle.width / 2, handle.y + 4)
   await page.mouse.down()
   await page.mouse.move(handle.x + handle.width / 2, handle.y - 200, { steps: 5 })
   await page.mouse.up()
   await expect.poll(async () => (await wire.boundingBox())!.height).toBeGreaterThan(before + 150)
+  // the wire moves over the stage: no phone changes its size
+  expect((await phone.boundingBox())!.height).toBe(phoneBefore)
   await page.getByRole('separator', { name: 'Resize the wire' }).focus()
   await page.keyboard.press('ArrowDown')
   await expect.poll(async () => (await wire.boundingBox())!.height).toBeLessThan(before + 200)
