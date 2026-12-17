@@ -1336,11 +1336,25 @@ describe('verify transitions, the connection ceremony without a carrier', () => 
     expect(await expiring.fa.until('scanError')).toMatchObject({ code: 'back-expired' })
     expect(expiring.fa.rows()).toContain('backCode.expire')
     // a back-code that cannot be made: the reason; a failure of this device is said as one
-    for (const [error, code] of [[{ kind: 'refused', code: 'code-too-long' }, 'code-too-long'], [{ kind: 'refused', code: 'no-card' }, 'no-card'], [{ kind: 'refused', code: 'code-used' }, 'code-expired'], [{ kind: 'infra', code: 'storage', retryable: true }, 'failed']] as const) {
+    for (const [error, code] of [[{ kind: 'refused', code: 'code-too-long' }, 'code-too-long'], [{ kind: 'refused', code: 'code-used' }, 'code-expired'], [{ kind: 'infra', code: 'storage', retryable: true }, 'failed']] as const) {
       const refused = await run({}, { offline: true, back: async () => ({ ok: false, error: error as never }) })
       expect(await refused.fa.until('scanError')).toMatchObject({ code })
       expect(refused.fa.rows()).toContain('backing.result.failed')
     }
+    // a code of another app carries no card: no back-code, and no error either; the scanner waits on for the
+    // other app (which may answer only while it is open), long wait and keep-waiting as over a link, and the
+    // acceptance still ends it as connected
+    const foreign = await run({}, { offline: true, back: async () => ({ ok: false, error: { kind: 'refused', code: 'no-card' } as never }) })
+    expect(await foreign.fa.until('connecting')).toMatchObject({ phase: 'foreign', waitLong: false })
+    expect(foreign.fa.rows()).toContain('backing.result.noCard')
+    clockA.advance(WAIT_LONG_MS)
+    for (let i = 0; i < 100 && !(foreign.fa.state() as { waitLong?: boolean }).waitLong; i++) await tick()
+    expect(foreign.fa.state()).toMatchObject({ name: 'connecting', phase: 'foreign', waitLong: true })
+    expect(foreign.fa.rows()).toContain('connecting.result.long')
+    expect(foreign.backs()).toBe(1)
+    foreign.set({ status: 'open', accepted: true }, 3)
+    await tick()
+    expect(foreign.fa.rows()).toContain('scanner.accepted')
     // in the background no back-code act runs; back in front, the newest state decides
     const lifecycle = A.platform.lifecycle as unknown as { emit(s: 'active' | 'background'): void }
     lifecycle.emit('background')

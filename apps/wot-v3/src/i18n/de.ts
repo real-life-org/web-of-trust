@@ -311,6 +311,7 @@ export const de: Translations = {
     declinedTitle: '{name} hat abgelehnt',
     declinedBody: 'Es wurde keine Verbindung angelegt.',
     declinedBodyKept: 'Der Kontakt bleibt auf diesem Gerät; die Verbindung wurde nicht bestätigt.',
+    connectForeignBody: 'Die App von {name} hat noch nicht geantwortet. Sie antwortet vielleicht nur, solange sie geöffnet ist: lass sie auf dem anderen Telefon offen.',
     connectUnknownBody: 'Deine Anfrage ist auf diesem Gerät gespeichert; wie sie steht, ist noch nicht bekannt.',
     readBackPending: 'Code gelesen. Die Bestätigung öffnet sich, sobald sie bereitsteht.',
     connectAcceptedBody: '{name} hat bestätigt. Der Rest kommt über die Verbindung.',

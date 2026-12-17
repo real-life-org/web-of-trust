@@ -36,7 +36,7 @@ export interface ProposalRef {
 export type ConnectionState = Pick<Connection, 'status' | 'contactId' | 'name' | 'camera' | 'accepted' | 'backShown' | 'relayed' | 'expiresAt' | 'decision' | 'recognized'>
 
 /** `connect-failed`: the other side ended the connection ceremony with an error (its code is in the diagnostics) */
-export type ScanErrorCode = Extract<RefusalCode, 'card-invalid' | 'card-self' | 'already-scanned' | 'code-expired' | 'code-used' | 'no-card' | 'code-too-long'> | 'failed' | 'connect-failed'
+export type ScanErrorCode = Extract<RefusalCode, 'card-invalid' | 'card-self' | 'already-scanned' | 'code-expired' | 'code-used' | 'code-too-long'> | 'failed' | 'connect-failed'
   /** a back-code that came in otherwise than through the camera: it counts only read in person */
   | 'back-not-camera'
   /** the own back-code outlived the code it answers; the contact it opened stays */
@@ -78,8 +78,10 @@ interface Base {
  *  `wait` (read by the camera: the back-code after BACK_AFTER_MS without an acceptance), `link` (not read by
  *  the camera: no back-code), `accepted` (the acceptance arrived, the rest of the ceremony is under way).
  *  `kept`: the person chose "keep waiting" on the back-code. `due`: the wait's deadline passed while the
- *  ceremony was `unknown` (its first state then takes the back-code at once: the time already waited counts) */
-export type ScannerPhase = 'unknown' | 'wait' | 'link' | 'accepted'
+ *  ceremony was `unknown` (its first state then takes the back-code at once: the time already waited counts).
+ *  `foreign`: read by the camera, but the code carries no card (another app), so there is no back-code: the
+ *  scanner waits for the other app's answer, which may come only while that app is open */
+export type ScannerPhase = 'unknown' | 'wait' | 'link' | 'foreign' | 'accepted'
 
 export type VerifyState =
   | (Base & { readonly name: 'showing'; readonly error: boolean })
@@ -320,7 +322,8 @@ export const VERIFY_TABLE: readonly Row[] = [
   row('scanner.wait.link', 'scannerStep', 'connecting{scanner}', 'free', '–', { guard: 'open, not accepted, not read by the camera: no back-code', effects: ['ver.wait WAIT_LONG_MS'] }),
   row('backCode.keepWaiting', 'keepWaiting', 'connecting{scanner}', 'free', 'the contact stays; the acceptance over the carrier ends the wait', { guard: 'the link names a relay', effects: ['ver.wait BACK_AFTER_MS'] }),
   row('backing.result.ok', 'result ver.back', 'backCode{qr, expiresAt}', 'free', 'intent replay: the same code again; the contact opened once', { guard: 'the ceremony neither ended nor accepted in the last bundle', effects: ['ver.expire'] }),
-  row('backing.result.failed', 'result ver.back', 'scanError{no-card | code-too-long | code-expired | back-expired | failed}', 'free', 'the proposal stays in the core and goes out with a carrier'),
+  row('backing.result.noCard', 'result ver.back', 'connecting{scanner, foreign}', 'free', 'the proposal went out; the other app answers when it can', { guard: 'the code carries no card (another app): no back-code', effects: ['ver.wait WAIT_LONG_MS'] }),
+  row('backing.result.failed', 'result ver.back', 'scanError{code-too-long | code-expired | back-expired | failed}', 'free', 'the proposal stays in the core and goes out with a carrier'),
   row('backCode.expire', 'result ver.expire', 'scanError{back-expired | code-expired}', 'free', 'the contact stays when there is one', { guard: 'the code it answers ended; "the contact stays" only with this ceremony\'s contact' }),
   row('backCode.leave', 'leave', 'exit(chat)', 'free', 'the contact exists; the rest goes out with a carrier', { guard: 'the contact is in the last bundle, else exit(back)' }),
   row('previewing.result.back', 'result ver.preview', 'readingBack', 'free', 'not a human act; the confirmation is the decision', { guard: 'a back-code that answers an own shown code, read by the camera', effects: ['ver.readBack'] }),
@@ -652,7 +655,7 @@ function step(s: S, e: E): Out {
         // the wait for the acceptance is over: the encounter goes on by camera, unless the last bundle says otherwise
         if (isResult(e, s.run, 'ver.wait') && s.phase === 'wait') return scannerStep(s, s.connection, 'due')
         if (isResult(e, s.run, 'ver.wait') && s.phase === 'unknown') return goto(s, { ...pickConnecting(s), waitLong: false, due: true }, 'connecting.unknown.due')
-        if (isResult(e, s.run, 'ver.wait') && s.phase !== 'link') return stay(s)
+        if (isResult(e, s.run, 'ver.wait') && s.phase !== 'link' && s.phase !== 'foreign') return stay(s)
       } else {
         const ended = e.type === 'bundle' ? connectionEnd(s, s.connection, s.name2) : null
         if (ended) return ended
@@ -684,7 +687,10 @@ function step(s: S, e: E): Out {
         // without a back-code the proposal stays and goes out with a carrier; an ended code is one to scan
         // anew; anything else is a failure of this device, said as such
         const code = e.result.code
-        const said: ScanErrorCode = code === 'no-card' || code === 'code-too-long' ? code : code === 'back-expired' ? expiredCode(c) : code === 'code-used' || code === 'code-expired' ? 'code-expired' : 'failed'
+        // a code without a card (another app) has no back-code: no failure, nothing for the network to fix; the
+        // proposal went out, the other app answers when it can (it may answer only while it is open)
+        if (code === 'no-card') return emit(s, { name: 'connecting', connection: s.connection, name2: s.name2, role: 'scanner', waitLong: false, phase: 'foreign' }, 'backing.result.noCard', (r) => [{ id: 'ver.wait', run: r, ms: WAIT_LONG_MS }])
+        const said: ScanErrorCode = code === 'code-too-long' ? code : code === 'back-expired' ? expiredCode(c) : code === 'code-used' || code === 'code-expired' ? 'code-expired' : 'failed'
         return goto(s, { name: 'scanError', code: said }, 'backing.result.failed')
       }
       if (e.type === 'leave' || e.type === 'back') {
