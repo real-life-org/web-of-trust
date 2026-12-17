@@ -55,6 +55,7 @@ const S: Record<string, VerifyState> = {
   'readingBack-pending': { ...base, name: 'readingBack', connection: 'e-noah' as ConnectionId },
   'connecting-scanner-unknown': { ...base, name: 'connecting', connection: 'e-noah' as ConnectionId, name2: 'Noah Lindqvist', role: 'scanner', waitLong: false, phase: 'unknown' },
   'connecting-scanner-foreign': { ...base, name: 'connecting', connection: 'e-noah' as ConnectionId, name2: 'Noah Lindqvist', role: 'scanner', waitLong: false, phase: 'foreign' },
+  'connecting-scanner-foreign-offline': { ...base, name: 'connecting', connection: 'e-noah' as ConnectionId, name2: 'Noah Lindqvist', role: 'scanner', waitLong: false, phase: 'foreign', inReach: false },
   'connecting-scanner-foreign-long': { ...base, name: 'connecting', connection: 'e-noah' as ConnectionId, name2: 'Noah Lindqvist', role: 'scanner', waitLong: true, phase: 'foreign' },
   'scanError-code-too-long': { ...base, name: 'scanError', code: 'code-too-long' },
   declined: { ...base, name: 'declined', name2: 'Noah Lindqvist', kept: false },

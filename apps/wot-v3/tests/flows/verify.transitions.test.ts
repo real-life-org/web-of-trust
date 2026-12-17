@@ -1345,7 +1345,12 @@ describe('verify transitions, the connection ceremony without a carrier', () => 
     // other app (which may answer only while it is open), long wait and keep-waiting as over a link, and the
     // acceptance still ends it as connected
     const foreign = await run({}, { offline: true, back: async () => ({ ok: false, error: { kind: 'refused', code: 'no-card' } as never }) })
-    expect(await foreign.fa.until('connecting')).toMatchObject({ phase: 'foreign', waitLong: false })
+    // offline when the back-code is refused: the screen knows (inReach), and says the request goes out once online
+    expect(await foreign.fa.until('connecting')).toMatchObject({ phase: 'foreign', waitLong: false, inReach: false })
+    // back online: the same wait, no second back-code
+    foreign.connectivity.set({ ...foreign.connectivity.get(), network: 'online' })
+    for (let i = 0; i < 100 && (foreign.fa.state() as { inReach?: boolean }).inReach !== true; i++) await tick()
+    expect(foreign.fa.state()).toMatchObject({ name: 'connecting', phase: 'foreign', inReach: true })
     expect(foreign.fa.rows()).toContain('backing.result.noCard')
     clockA.advance(WAIT_LONG_MS)
     for (let i = 0; i < 100 && !(foreign.fa.state() as { waitLong?: boolean }).waitLong; i++) await tick()

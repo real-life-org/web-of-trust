@@ -313,6 +313,7 @@ export const en = {
     declinedBody: 'No connection was created.',
     declinedBodyKept: 'The contact stays on this device; the connection was not confirmed.',
     connectForeignBody: "{name}'s app has not answered yet. It may answer only while it is open: keep it open on the other phone.",
+    connectForeignOfflineBody: "This phone is offline. Your request goes out once it is online again; {name}'s app may answer only while it is open.",
     connectUnknownBody: 'Your request is stored on this device; how it stands is not known yet.',
     readBackPending: 'Code read. The confirmation opens as soon as it is ready.',
     connectAcceptedBody: '{name} confirmed. The rest arrives over the connection.',
