@@ -8,7 +8,7 @@ file server for the DID log.
 
 | | |
 |---|---|
-| Image | `ghcr.io/affinidi/messaging-mediator:v0.45.0`, pinned by digest |
+| Image | `ghcr.io/affinidi/messaging-mediator:v0.66.0`, pinned by digest |
 | Protocol | TSP 1.0 (`YTSP-BAA`) and DIDComm v2 |
 | DID | `did:webvh:<SCID>:mediator.web-of-trust.de`, full log at `/.well-known/did.jsonl` |
 | DID keys | update and pre-rotation keys held in an offline VTA (OpenVTC), see "Mediator identity" |
@@ -19,7 +19,7 @@ file server for the DID log.
 | Updates | manual tag change; Watchtower is switched off for all containers |
 
 Clients must speak TSP 1.0 (`@openvtc/vti-tsp-js` 0.4.0, `@openvtc/vti-didcomm-js`
-0.13.0). Per the 0.45.0 release notes a TSP message addressed to the mediator
+0.13.0). Since 0.45.0 a TSP message addressed to the mediator
 itself must be TSP 1.0, while Rev 3 messages between endpoints are still
 routed: a Rev 3 client (`vti-tsp-js` 0.3.x) can deposit `direct`, but its
 routed deposits (addressed to `C`) are refused.
@@ -50,16 +50,17 @@ open, routing-capable mediator:
 | `ENABLE_INTER_MEDIATOR_RELAY` | `true` | Accept anonymous relay hops from other mediators on `/inbound`. With `SEND_FORWARDED` in the default ACL the mediator does this anyway (deprecated implicit relay, warns at boot); the explicit flag keeps it working when upstream drops the implicit path. |
 | `LOCAL_DIRECT_DELIVERY_ALLOWED` | `true` | A TSP message whose envelope names a local recipient is stored for pickup. The fallback form `egress-session` depends on it; without it every such deposit ends in 403 `direct_delivery.denied`. |
 | `FORCE_SESSION_DID_MATCH` | `true` | The envelope sender must be the authenticated DID. Both of our forms satisfy it. |
-| `DID_WEB_SELF_HOSTED` | `did/did-latest.jsonl` | The mediator's own DID document: the last entry of the log, one line. See "DID log". |
+| `DID_WEB_SELF_HOSTED` | `did/did-latest.jsonl` | The mediator's own copy of the whole log. See "DID log". |
 | `CORS_ALLOW_ORIGIN` | `*` | Browser and Capacitor clients send an `Origin`; without it they are refused. Endpoints use bearer tokens, not cookies. |
 | `LIMIT_MESSAGE_EXPIRY_SECONDS` | `604800` | 7 days; must stay above the 72 h give-up horizon of the VTI profile. |
 | `LIMIT_DELIVERED_EXPIRY_SECONDS` | `0` | A collected but unacknowledged message is kept for the full 7 days. |
 | `LIMIT_RATE_LIMIT_PER_IP` | `0` | Behind Traefik the mediator sees one address for everyone; the per-IP limit lives in Traefik. |
+| `METRICS_ALLOW_CIDRS` | `127.0.0.1/32` | `/mediator/v1/metrics` (message, session and queue counts) answers only inside the container. The default admits private addresses, and through Traefik every client has one. |
 
 Upstream references: `crates/affinidi-messaging-mediator/conf/mediator.toml`
 (the `Env:` lines), `docs/acls.md`, `docs/multi-mediator.md` §4–§6,
 `docs/cors-and-origin.md`, `docs/secrets-backend.md` in
-[affinidi/affinidi-messaging-mediator](https://github.com/affinidi/affinidi-messaging-mediator/tree/v0.45.0).
+[affinidi/affinidi-messaging-mediator](https://github.com/affinidi/affinidi-messaging-mediator/tree/v0.66.0).
 
 ### Access control
 
@@ -205,13 +206,13 @@ git-ignored).
 #### 4a. JWT key and admin credential
 
 ```bash
-IMAGE=ghcr.io/affinidi/messaging-mediator:v0.45.0@sha256:3e53ea634d9a3a26352480ff0b5266b8486489e0e672faa6bd6705549005f538
+IMAGE=ghcr.io/affinidi/messaging-mediator:v0.66.0@sha256:6275ece05a24045644fcb4b8d6d363cfd776464eb614dbbb71c139d1cab61d10
 mkdir -p setup secrets did
 docker run --rm --user "$(id -u):$(id -g)" -v "$PWD/setup:/work" -w /work \
   --entrypoint mediator-setup "$IMAGE" \
   --non-interactive --deployment container --protocol tsp \
   --did-method webvh --public-url "https://mediator.web-of-trust.de/mediator/v1" \
-  --secret-storage file --database-url "redis://redis:6379/" \
+  --secret-storage file --allow-plaintext-file --database-url "redis://redis:6379/" \
   --admin generate -c conf/mediator.toml > /dev/null
 ```
 
@@ -398,8 +399,7 @@ docker logs mediator 2>&1 | grep -E '"level":"(WARN|ERROR)"'
 
 Expected warnings: plaintext `file://` secret backend, no TLS on the
 container port (Traefik terminates TLS), Redis without TLS (internal network),
-`trust_task_verification = "warn"`, the deprecated `functions_file` fallback
-of the upstream image profile. Anything else needs a look.
+`trust_task_verification = "warn"`. Anything else needs a look.
 
 If step 2 is not active yet: `docker network connect mediator-edge traefik`.
 
@@ -407,7 +407,7 @@ If step 2 is not active yet: `docker network connect mediator-edge traefik`.
 
 ```bash
 H=https://mediator.web-of-trust.de
-curl -s $H/mediator/v1/healthchecker   # {"message":"… Version: 0.45.0, Started: …","status":"success"}
+curl -s $H/mediator/v1/healthchecker   # {"message":"… Version: 0.66.0, Started: …","status":"success"}
 curl -s $H/mediator/v1/readyz | jq -c '{status, operating_keys_loaded}'   # "ready", true
 curl -s $H/.well-known/did.jsonl | cmp - did/did.jsonl && echo "full log served"
 curl -s $H/.well-known/did.jsonl | tail -n 1 | jq -r .state.id               # equals MEDIATOR_DID
@@ -418,6 +418,8 @@ curl -s -o /dev/null -D - -H 'Origin: https://localhost' $H/mediator/v1/healthch
 # WebSocket route reaches the mediator (401 without a token, not 404/502):
 curl -s -o /dev/null -w '%{http_code}\n' -H 'Connection: Upgrade' -H 'Upgrade: websocket' \
   -H 'Sec-WebSocket-Version: 13' -H 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==' $H/mediator/v1/ws
+# Metrics are closed from outside (403):
+curl -s -o /dev/null -w '%{http_code}\n' $H/mediator/v1/metrics
 # Rate limit answers 429 under load (parallel, from one address):
 seq 200 | xargs -P 40 -I{} curl -s -o /dev/null -w '%{http_code}\n' $H/mediator/v1/healthchecker | sort | uniq -c
 ```
@@ -445,18 +447,19 @@ check is the app's `e2e/live-mediator.spec.ts` (`apps/wot-v3`,
 
 The log grows by one entry per change. Resolvers fetch the whole log from
 `/.well-known/did.jsonl` and verify it from the first entry, so that URL must
-always serve every entry. Mediator 0.45.0 cannot do that itself: it parses
-`DID_WEB_SELF_HOSTED` as a single log entry and refuses to start on a file
-with more than one line ("Couldn't parse content as LogEntry or Document").
-Therefore:
+always serve every entry, also while the mediator restarts. The mediator
+verifies the log it is given from the first entry as well, and refuses to
+start on a part of it. (Up to 0.51 it was the other way round: it read one
+entry only.) Two files hold the log, so that a change goes public only after
+the mediator runs with it:
 
 - `did/did.jsonl`, the full log, is served by the `did-log` container
   (Caddy, `did-log.Caddyfile`) with `Access-Control-Allow-Origin: *`,
   `Content-Type: application/jsonl` and `Cache-Control: no-cache`, as the
   mediator serves its own routes. Without the CORS header the app cannot
   resolve `C` in its WebView, and login and delivery fail.
-- `did/did-latest.jsonl`, the last line of the log, is the mediator's own
-  `DID_WEB_SELF_HOSTED`. The mediator uses it for its own document and serves
+- `did/did-latest.jsonl`, the same log, is the mediator's own
+  `DID_WEB_SELF_HOSTED`. `to-server.sh` replaces it first. The mediator uses it for its own document and serves
   it at `/.well-known/did.json` (as did:web).
 - Both containers mount the `did/` directory, not single files, so a file
   replaced by a rename (as `publish-log.sh` does, or `git pull`) is seen at
@@ -468,7 +471,7 @@ Routing, and what happens when a container is down:
 |---|---|
 | normal | `did-log` (router `mediator-did-log`, `Host(…) && Path(…)`, own rate-limit middleware) |
 | mediator restarting or stopped | still `did-log`: its router uses no middleware of the mediator container, whose labels vanish from Traefik while it is not healthy |
-| `did-log` stopped or unhealthy (healthcheck: the log file is readable) | 404. The mediator's router excludes this path (`!Path(…)`), so it never answers with its one-line log, which from version 2 on would be an invalid log. Resolution of `C` fails until `did-log` is back: check with step 8. |
+| `did-log` stopped or unhealthy (healthcheck: the log file is readable) | 404. The mediator's router excludes this path (`!Path(…)`), so it never answers with its own copy, which is ahead of the public log during a change. Resolution of `C` fails until `did-log` is back: check with step 8. |
 
 ## Backup
 
@@ -569,7 +572,7 @@ scripts/to-server.sh            # log update only
 scripts/to-server.sh --keys     # after replacing the operating keys
 ```
 
-`to-server.sh` checks locally first (`did-latest.jsonl` is the last line of
+`to-server.sh` checks locally first (`did-latest.jsonl` equals
 `did.jsonl`; with `--keys`, `secrets.sops.json` decrypts to a complete
 `secrets.json`) and sends nothing if that fails. Then, in this order, each
 step only if the one before succeeded: `secrets.json` (with `--keys`),
@@ -640,8 +643,8 @@ To update:
 
 1. Read the release notes from the current to the new version
    (`gh release list -R affinidi/affinidi-messaging-mediator`). Look for TSP
-   wire changes, ACL or config renames, storage migrations, and whether
-   `DID_WEB_SELF_HOSTED` accepts a multi-entry log (then `did-log` can go).
+   wire changes, ACL or config renames, storage migrations, and how
+   `DID_WEB_SELF_HOSTED` is read.
 2. Get the digest:
    `docker buildx imagetools inspect ghcr.io/affinidi/messaging-mediator:vX.Y.Z`
    (the `Digest:` line of the index).
@@ -652,7 +655,9 @@ To update:
    step 8 and step 9.
 5. Rollback: the previous `image:` line, `docker compose up -d mediator`.
    Redis migrations are forward-only; read the release notes before rolling
-   back across a migration.
+   back across a migration. From 0.66.0 back to 0.45.0 works on the same Redis
+   volume (tested locally) while the DID log has one entry; with more, 0.45.0
+   needs `did/did-latest.jsonl` cut to its last line.
 
 A change of the TSP version (as from Rev 3 to 1.0 in 0.45.0) has to ship
 together with every client: binding, app and `port-experimente`.

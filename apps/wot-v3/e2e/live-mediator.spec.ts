@@ -24,7 +24,7 @@ test('two phones over the live mediator: one scan, both see the success, a messa
   // one scan: Jonas's bundle reaches the instance of Noah's displayed card over the live mediator, and
   // Noah's code screen asks for Jonas by itself (E9)
   await expect(noah.getByRole('heading', { name: 'Is this the person in front of you?' })).toBeVisible({ timeout: 30_000 })
-  await noah.getByRole('button', { name: 'Confirm', exact: true }).click()
+  await noah.getByRole('button', { name: 'Yes, connect' }).click()
   // both roles see the success
   await expect(noah.getByRole('heading', { name: /^You and \S+ are now connected\.$/ })).toBeVisible({ timeout: 30_000 })
   await expect(jonas.getByRole('heading', { name: /^You and \S+ are now connected\.$/ })).toBeVisible({ timeout: 30_000 })

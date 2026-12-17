@@ -36,7 +36,7 @@ trap 'rm -rf "$work"' EXIT
 # local checks, before anything moves
 [ -s did/did.jsonl ] && [ -s did/did-latest.jsonl ] || die "did/did.jsonl or did/did-latest.jsonl missing"
 jq -ce . did/did.jsonl > /dev/null || die "did/did.jsonl is not JSON lines"
-tail -n 1 did/did.jsonl | cmp -s - did/did-latest.jsonl || die "did/did-latest.jsonl is not the last line of did/did.jsonl (run scripts/publish-log.sh)"
+cmp -s did/did.jsonl did/did-latest.jsonl || die "did/did-latest.jsonl differs from did/did.jsonl (run scripts/publish-log.sh)"
 if [ "$keys" = 1 ]; then
   command -v sops >/dev/null 2>&1 || die "sops not found; nothing sent"
   sops -d secrets/secrets.sops.json > "$work/secrets.json" || die "sops could not decrypt secrets/secrets.sops.json; nothing sent"
