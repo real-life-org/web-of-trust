@@ -11,7 +11,7 @@ import { virtualClock } from '../../src/platform/fake'
 import type { FakeScanner } from '../../src/platform/fake'
 import { BACK_AFTER_MS, verify, verifyStart, VERIFY_TABLE, WAIT_LONG_MS, type VerifyEvent, type VerifyState } from '../../src/flows/verify'
 import { createFlowRunner, type FlowRunner } from '../../src/hooks/flow-runner'
-import { bundleEvent, carrierInReach, verifyExecutor, verifyLifetime } from '../../src/hooks/verify'
+import { bundleEvent, carrierReach, verifyExecutor, verifyLifetime } from '../../src/hooks/verify'
 import { connectionOf } from '../../src/adapters/rltp/projection'
 import { LOOPBACK_PHRASES, loopbackDevice, memoryCarrier, type LoopbackDevice } from '../../harness/loopback'
 import { mediatorDouble, phoneNet } from '../../harness/mediator-double'
@@ -1345,13 +1345,12 @@ describe('verify transitions, the connection ceremony without a carrier', () => 
     // other app (which may answer only while it is open), long wait and keep-waiting as over a link, and the
     // acceptance still ends it as connected
     const foreign = await run({}, { offline: true, back: async () => ({ ok: false, error: { kind: 'refused', code: 'no-card' } as never }) })
-    // offline when the back-code is refused: the screen knows (inReach), and says the request goes out once online
-    expect(await foreign.fa.until('connecting')).toMatchObject({ phase: 'foreign', waitLong: false, inReach: false })
+    // offline when the back-code is refused: the screen knows (reach), and says the request goes out once online
+    expect(await foreign.fa.until('connecting')).toMatchObject({ phase: 'foreign', waitLong: false, reach: 'offline' })
     // back online: the same wait, no second back-code
     foreign.connectivity.set({ ...foreign.connectivity.get(), network: 'online' })
-    for (let i = 0; i < 100 && (foreign.fa.state() as { inReach?: boolean }).inReach !== true; i++) await tick()
-    expect(foreign.fa.state()).toMatchObject({ name: 'connecting', phase: 'foreign', inReach: true })
-    expect(foreign.fa.rows()).toContain('backing.result.noCard')
+    for (let i = 0; i < 100 && (foreign.fa.state() as { reach?: string }).reach !== 'ok'; i++) await tick()
+    expect(foreign.fa.state()).toMatchObject({ name: 'connecting', phase: 'foreign', reach: 'ok' })
     clockA.advance(WAIT_LONG_MS)
     for (let i = 0; i < 100 && !(foreign.fa.state() as { waitLong?: boolean }).waitLong; i++) await tick()
     expect(foreign.fa.state()).toMatchObject({ name: 'connecting', phase: 'foreign', waitLong: true })
@@ -1360,6 +1359,23 @@ describe('verify transitions, the connection ceremony without a carrier', () => 
     foreign.set({ status: 'open', accepted: true }, 3)
     await tick()
     expect(foreign.fa.rows()).toContain('scanner.accepted')
+    // the network is there, the carrier is not: the wait names the service, not the network
+    const down = await run({}, { carrier: 'unreachable', back: async () => ({ ok: false, error: { kind: 'refused', code: 'no-card' } as never }) })
+    expect(await down.fa.until('connecting')).toMatchObject({ phase: 'foreign', reach: 'unreachable' })
+    expect(down.backs()).toBe(1)
+    // no carrier set up: waiting could never end, so no wait and no "keep waiting": the error with its way back,
+    // online and offline alike (capability before reach)
+    for (const offline of [false, true]) {
+      const none = await run({}, { offline, carrier: 'not-configured', back: async () => ({ ok: false, error: { kind: 'refused', code: 'no-card' } as never }) })
+      expect(await none.fa.until('scanError')).toMatchObject({ code: 'foreign-no-carrier' })
+      expect(none.fa.rows()).toContain('backing.result.noCarrier')
+    }
+    // a carrier that goes away for good while it waits for another app: the same error
+    const removed = await run({}, { carrier: 'unreachable', back: async () => ({ ok: false, error: { kind: 'refused', code: 'no-card' } as never }) })
+    await removed.fa.until('connecting')
+    removed.connectivity.set({ ...removed.connectivity.get(), carrier: 'not-configured' })
+    expect(await removed.fa.until('scanError')).toMatchObject({ code: 'foreign-no-carrier' })
+    expect(removed.fa.rows()).toContain('connecting.foreign.noCarrier')
     // in the background no back-code act runs; back in front, the newest state decides
     const lifecycle = A.platform.lifecycle as unknown as { emit(s: 'active' | 'background'): void }
     lifecycle.emit('background')
@@ -1899,7 +1915,7 @@ describe('verify transitions, the connection ceremony without a carrier', () => 
     }
     await settle()
     // the responder's carrier is in reach: the code at once comes from the missing relay, not from the carrier
-    expect(carrierInReach(B.port)).toBe(true)
+    expect(carrierReach(B.port)).toBe('ok')
     const fa = flow(A)
     const fb = flow(B)
     await fa.until('ready')

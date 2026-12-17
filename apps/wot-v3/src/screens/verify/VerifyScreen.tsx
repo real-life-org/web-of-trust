@@ -341,7 +341,7 @@ export function VerifyView({ state: s, send, scanTarget }: { state: VerifyState;
         <>
           {/* the scanner whose acceptance arrived waits only for the rest */}
           {s.role === 'scanner' && s.phase !== 'accepted' ? (
-            <Hero icon={<CheckIcon />} title={f(v.connectWaitTitle, { name })} body={f(s.phase === 'unknown' ? v.connectUnknownBody : s.phase === 'foreign' ? (s.inReach === false ? v.connectForeignOfflineBody : v.connectForeignBody) : v.connectWaitBody, { name })} />
+            <Hero icon={<CheckIcon />} title={f(v.connectWaitTitle, { name })} body={f(s.phase === 'unknown' ? v.connectUnknownBody : s.phase === 'foreign' ? (s.reach === 'offline' ? v.connectForeignOfflineBody : s.reach === 'unreachable' ? v.connectForeignUnreachableBody : v.connectForeignBody) : v.connectWaitBody, { name })} />
           ) : (
             <Hero icon={<CheckIcon />} title={f(v.connectFinishTitle, { name })} body={f(s.role === 'scanner' ? v.connectAcceptedBody : v.connectFinishBody, { name })} />
           )}
