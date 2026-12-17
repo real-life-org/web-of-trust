@@ -51,7 +51,8 @@ grep -q "\"versionId\": \"$last\"" "$work/resolved" || die "the log does not res
 tail -n 1 "$work/did.jsonl" | jq -e '.state.service[] | select(.type | index("TSPTransport"))' > /dev/null \
   || die "the last version has no TSPTransport service"
 
-tail -n 1 "$work/did.jsonl" > "$work/did-latest.jsonl"
+# the mediator's copy: the whole log, whose chain it verifies from entry 1
+cp "$work/did.jsonl" "$work/did-latest.jsonl"
 # same file system: rename is atomic; the full log first, it is the public one
 mv -f "$work/did.jsonl" did/did.jsonl
 mv -f "$work/did-latest.jsonl" did/did-latest.jsonl
