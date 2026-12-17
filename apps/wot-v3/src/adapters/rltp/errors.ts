@@ -90,6 +90,11 @@ export const ACT_ERRORS = {
   'service-moved': GENERIC,
   'service-deactivated': GENERIC,
   'service-unknown': GENERIC,
+  // lib 0.44: refusals of adopting a message another device of the person sent (own-log, experimental); the app
+  // does not call that act yet, so any of them here is a bug
+  'unknown-channel': BUG,
+  'own-document': BUG,
+  'document-expired': BUG,
 } as const satisfies Record<ActError, Mapped>
 
 /** Refusals that say "not now", not "no": the library could not write its own log, or this device's

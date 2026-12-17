@@ -239,7 +239,10 @@ export const ACTS: Partial<Record<CommandName, ActSpec>> = {
       if (ctx.legacyCard) return h.show(carrier ? { ...o, carrier } : o)
       // the link on the app's own host: a camera scan opens the app (an app link), a page explains the code
       // to someone without it; the flow stays the registered URI
-      return h.sharedConnectShow({ relays: (ctx.relays ?? []).map((r) => ({ ...r })), minutes: CODE_MINUTES, channel: 'displayed', origin: LINK_ORIGIN, ...(await ownName(h)), ...(carrier ? { carrier } : {}) }, o)
+      // a smaller code: the messaging identity without the `.A` segment (nothing of this ceremony is signed for
+      // assertionMethod under it; Keyring and Consensual read .V.E, checked 17 Dec 2026), and without the card where
+      // the flow says the carrier is in reach (`i.card === false`; lib: the card then travels in the issue step)
+      return h.sharedConnectShow({ relays: (ctx.relays ?? []).map((r) => ({ ...r })), minutes: CODE_MINUTES, channel: 'displayed', origin: LINK_ORIGIN, assertion: false, ...(i.card === false ? { card: false } : {}), ...(await ownName(h)), ...(carrier ? { carrier } : {}) }, o)
     },
     outcome: (events, i) => {
       const link = ev(events, 'sharedconnect.shown')[0]
@@ -273,7 +276,7 @@ export const ACTS: Partial<Record<CommandName, ActSpec>> = {
           const end = read.ok ? read.link.exp * 1000 : read.reason === 'expired' ? 0 : Infinity
           return {
             past: (now) => (now >= end ? CODE_ENDED : null),
-            run: () => h.sharedConnectPropose({ link, relays: (ctx.relays ?? []).map((r) => ({ ...r })), channel: i.origin === 'camera' ? 'scan' : 'link', ...name, ...(carrier ? { carrier } : {}) }, o),
+            run: () => h.sharedConnectPropose({ link, relays: (ctx.relays ?? []).map((r) => ({ ...r })), channel: i.origin === 'camera' ? 'scan' : 'link', assertion: false, ...name, ...(carrier ? { carrier } : {}) }, o),
           }
         })
       }

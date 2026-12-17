@@ -73,7 +73,7 @@ it.each(CASES)('%s: the opening answers state-unreadable with its cause, and an 
   }
 })
 
-it('a codec-5 state (lib 0.14.0, the 3.1 builds) opens under the library of today: migrations 5 → 6 → 7 → 8', async () => {
+it('a codec-5 state (lib 0.14.0, the 3.1 builds) opens under the library of today: migrations 5 → 6 → … → 10', async () => {
   const clock = virtualClock(Date.parse('2026-10-26T10:00:00Z'), 'UTC')
   const A = await loopbackDevice({ carrier: memoryCarrier(), clock, id: 'A', name: 'A', words: LOOPBACK_PHRASES[0], seed: 26091 })
   try {
@@ -81,8 +81,8 @@ it('a codec-5 state (lib 0.14.0, the 3.1 builds) opens under the library of toda
     expect((await A.port.runtime.unlock.passphrase(secret('harness passphrase'))).ok).toBe(true)
     fault.downgrade = true
     expect((await A.port.runtime.unlock.open()).ok).toBe(true)
-    // the library itself writes codec 8; the state it found was set back to 5 and opened
-    expect(fault.seenCodec).toBe(8)
+    // the library itself writes codec 10 (lib 0.44); the state it found was set back to 5 and opened
+    expect(fault.seenCodec).toBe(10)
     expect(A.port.runtime.state.get()).toMatchObject({ status: 'unlocked' })
     // and the opening works on: a card can be shown
     expect((await A.port.trust.showCard().done).ok).toBe(true)

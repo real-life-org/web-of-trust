@@ -6,7 +6,7 @@ import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import type { AppError, AppPort, ContactId, EncounterOutcome, Result, Verification } from '../port'
 import type { Platform } from '../platform/ports'
 import type { EffectResult } from '../flows/machine'
-import { verify, verifyStart, type CaptureFollow, type Reach, type VerifyEffect, type VerifyEvent, type VerifyState } from '../flows/verify'
+import { showCardFor, verify, verifyStart, type CaptureFollow, type Reach, type VerifyEffect, type VerifyEvent, type VerifyState } from '../flows/verify'
 import { createFlowRunner, type FlowRunner } from './flow-runner'
 import { untilFront, untilTime } from './until'
 import { usePlatform, usePort } from './context'
@@ -119,7 +119,7 @@ export function verifyExecutor(
   return async (e: VerifyEffect, signal: AbortSignal = new AbortController().signal): Promise<EffectResult> => {
     switch (e.id) {
       case 'ver.show':
-        return fromResult(await port.trust.showCard().done)
+        return fromResult(await port.trust.showCard({ card: showCardFor(carrierReach(port)) }).done)
       case 'ver.expire':
         return untilTime(platform.clock, e.at, signal)
       case 'ver.wait':

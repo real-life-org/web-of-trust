@@ -53,6 +53,10 @@ export type ScanErrorCode = Extract<RefusalCode, 'card-invalid' | 'card-self' | 
  *  every value but `none`. */
 export type Reach = 'ok' | 'offline' | 'unreachable' | 'none'
 const inReach = (r: Reach | undefined): boolean => r === undefined || r === 'ok'
+/** Whether the shown code carries this side's card. Only where a carrier is in reach can it be left out (a
+ *  smaller code that low-cost cameras read): the card then travels in the issue step. Without one, the card in
+ *  the code is the way back for a scanner without a carrier. Reach not known yet: with the card. */
+export const showCardFor = (r: Reach | undefined): boolean => r !== 'ok'
 
 /** Where a card came in (#489, kept up to the issuance for #487): the app's own camera, a link the
  *  app was opened with (another camera, a messenger), or typed. */

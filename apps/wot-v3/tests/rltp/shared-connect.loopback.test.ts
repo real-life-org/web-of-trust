@@ -107,6 +107,33 @@ describe('the connection ceremony over the VTI mediator (double)', () => {
     expect((await w.A.port.trust.giveTrust(cA!.id).done).ok).toBe(true)
   })
 
+  it('the smaller code (card: false, the carrier in reach): no card, no .A in the identity, about a third shorter; the ceremony completes as with the card, both contacts met and carried', async () => {
+    const w = await world()
+    const full = await w.C.port.trust.showCard().done
+    const shown = await w.B.port.trust.showCard({ card: false }).done
+    if (!shown.ok || !full.ok) throw new Error('show')
+    const qr = decodeURIComponent(shown.value.qr)
+    expect(qr).not.toContain('&csig=')
+    expect(qr).toContain('_label=Bea')
+    const from = qr.slice(qr.indexOf('_from=') + 6, qr.indexOf('&', qr.indexOf('_from=')))
+    expect(from.startsWith('did:peer:2.V')).toBe(true)
+    expect(from).not.toContain('.A')
+    expect(shown.value.qr.length).toBeLessThan(full.value.qr.length - 200)
+    await w.settle()
+    const proposed = await w.A.port.trust.confirmCard(shown.value.qr, 'camera').done
+    expect(proposed).toMatchObject({ ok: true, value: { kind: 'proposed' } })
+    await w.settle()
+    const [d] = value(w.B.port.stores.decisions)
+    expect((await w.B.port.trust.decide(d!.id, 'accept').done).ok).toBe(true)
+    await w.settle()
+    await w.tick()
+    const [cA] = value(w.A.port.stores.contacts)
+    const [cB] = value(w.B.port.stores.contacts)
+    expect([cA?.verification, cB?.verification]).toEqual(['mutual', 'mutual'])
+    expect(w.A.port.stores.connectivity.get().carriage[cA!.id]).toBe('routed')
+    expect(w.B.port.stores.connectivity.get().carriage[cB!.id]).toBe('routed')
+  })
+
   it('declining tells the other side: both ceremonies end declined, no contact', async () => {
     const w = await world()
     await propose(w)
