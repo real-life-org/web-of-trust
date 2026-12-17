@@ -36,13 +36,23 @@ export interface ProposalRef {
 export type ConnectionState = Pick<Connection, 'status' | 'contactId' | 'name' | 'camera' | 'accepted' | 'backShown' | 'relayed' | 'expiresAt' | 'decision' | 'recognized'>
 
 /** `connect-failed`: the other side ended the connection ceremony with an error (its code is in the diagnostics) */
-export type ScanErrorCode = Extract<RefusalCode, 'card-invalid' | 'card-self' | 'already-scanned' | 'code-expired' | 'code-used' | 'no-card' | 'code-too-long'> | 'failed' | 'connect-failed'
+export type ScanErrorCode = Extract<RefusalCode, 'card-invalid' | 'card-self' | 'already-scanned' | 'code-expired' | 'code-used' | 'code-too-long'> | 'failed' | 'connect-failed'
   /** a back-code that came in otherwise than through the camera: it counts only read in person */
   | 'back-not-camera'
   /** the own back-code outlived the code it answers; the contact it opened stays */
   | 'back-expired'
   /** the other side ended the ceremony with an error after the back-code opened the contact here */
   | 'connect-failed-kept'
+  /** another app's code and no carrier set up here: nothing carries the proposal, waiting could never end */
+  | 'foreign-no-carrier'
+
+/** How this device's request can travel, as the last bundle's connectivity says. Capability first: `none`, no
+ *  carrier is set up, so nothing this device sends ever leaves without a code shown in person. Then reach, which
+ *  passes by itself: `offline` (no network) and `unreachable` (the network is there, the carrier is not). `ok`:
+ *  a carrier in reach. Waiting on is offered only where the ceremony can go on without the person acting again:
+ *  every value but `none`. */
+export type Reach = 'ok' | 'offline' | 'unreachable' | 'none'
+const inReach = (r: Reach | undefined): boolean => r === undefined || r === 'ok'
 
 /** Where a card came in (#489, kept up to the issuance for #487): the app's own camera, a link the
  *  app was opened with (another camera, a messenger), or typed. */
@@ -70,16 +80,18 @@ interface Base {
   /** the connection ceremonies of the last published bundle, by id: a state entered after that bundle
    *  still sees a ceremony that ended meanwhile */
   readonly connections?: Readonly<Record<string, ConnectionState>>
-  /** a carrier in reach, as the last bundle's connectivity says (network, mediator) */
-  readonly inReach?: boolean
+  /** how a request of this device travels, as the last bundle's connectivity says (`Reach`) */
+  readonly reach?: Reach
 }
 
 /** Where the scanner's wait stands: `unknown` (its ceremony is not in a bundle yet: no answer either way),
  *  `wait` (read by the camera: the back-code after BACK_AFTER_MS without an acceptance), `link` (not read by
  *  the camera: no back-code), `accepted` (the acceptance arrived, the rest of the ceremony is under way).
  *  `kept`: the person chose "keep waiting" on the back-code. `due`: the wait's deadline passed while the
- *  ceremony was `unknown` (its first state then takes the back-code at once: the time already waited counts) */
-export type ScannerPhase = 'unknown' | 'wait' | 'link' | 'accepted'
+ *  ceremony was `unknown` (its first state then takes the back-code at once: the time already waited counts).
+ *  `foreign`: read by the camera, but the code carries no card (another app), so there is no back-code: the
+ *  scanner waits for the other app's answer, which may come only while that app is open */
+export type ScannerPhase = 'unknown' | 'wait' | 'link' | 'foreign' | 'accepted'
 
 export type VerifyState =
   | (Base & { readonly name: 'showing'; readonly error: boolean })
@@ -167,7 +179,7 @@ export type VerifyEvent =
       /** open proposals of connection ceremonies, and where every ceremony stands */
       readonly proposals?: readonly ProposalRef[]
       readonly connections?: Readonly<Record<string, ConnectionState>>
-      readonly inReach?: boolean
+      readonly reach?: Reach
     }
 
 export type VerifyEffect =
@@ -320,7 +332,10 @@ export const VERIFY_TABLE: readonly Row[] = [
   row('scanner.wait.link', 'scannerStep', 'connecting{scanner}', 'free', '–', { guard: 'open, not accepted, not read by the camera: no back-code', effects: ['ver.wait WAIT_LONG_MS'] }),
   row('backCode.keepWaiting', 'keepWaiting', 'connecting{scanner}', 'free', 'the contact stays; the acceptance over the carrier ends the wait', { guard: 'the link names a relay', effects: ['ver.wait BACK_AFTER_MS'] }),
   row('backing.result.ok', 'result ver.back', 'backCode{qr, expiresAt}', 'free', 'intent replay: the same code again; the contact opened once', { guard: 'the ceremony neither ended nor accepted in the last bundle', effects: ['ver.expire'] }),
-  row('backing.result.failed', 'result ver.back', 'scanError{no-card | code-too-long | code-expired | back-expired | failed}', 'free', 'the proposal stays in the core and goes out with a carrier'),
+  row('backing.result.noCard', 'result ver.back', 'connecting{scanner, foreign}', 'free', 'the proposal went out; the other app answers when it can', { guard: 'the code carries no card (another app): no back-code', effects: ['ver.wait WAIT_LONG_MS'] }),
+  row('backing.result.noCarrier', 'result ver.back', 'scanError{foreign-no-carrier}', 'free', 'the proposal stays in the core; nothing carries it', { guard: 'the code carries no card and no carrier is set up here: waiting could never end' }),
+  row('connecting.foreign.noCarrier', 'bundle', 'scanError{foreign-no-carrier}', 'free', 'the proposal stays in the core; nothing carries it', { guard: 'waiting for another app while the bundle says no carrier is set up' }),
+  row('backing.result.failed', 'result ver.back', 'scanError{code-too-long | code-expired | back-expired | failed}', 'free', 'the proposal stays in the core and goes out with a carrier'),
   row('backCode.expire', 'result ver.expire', 'scanError{back-expired | code-expired}', 'free', 'the contact stays when there is one', { guard: 'the code it answers ended; "the contact stays" only with this ceremony\'s contact' }),
   row('backCode.leave', 'leave', 'exit(chat)', 'free', 'the contact exists; the rest goes out with a carrier', { guard: 'the contact is in the last bundle, else exit(back)' }),
   row('previewing.result.back', 'result ver.preview', 'readingBack', 'free', 'not a human act; the confirmation is the decision', { guard: 'a back-code that answers an own shown code, read by the camera', effects: ['ver.readBack'] }),
@@ -361,7 +376,7 @@ type Next = DistOmit<S, keyof Base> & Partial<Base>
 
 /** what every state carries into the next, except `run` (review 509, #511): one list, checked by the
  *  compiler, so a field added to Base is carried by every transition or the build fails */
-const CARRIED = ['card', 'mutual', 'aliases', 'connections', 'inReach'] as const satisfies readonly Exclude<keyof Base, 'run'>[]
+const CARRIED = ['card', 'mutual', 'aliases', 'connections', 'reach'] as const satisfies readonly Exclude<keyof Base, 'run'>[]
 type Uncarried = Exclude<Exclude<keyof Base, 'run'>, (typeof CARRIED)[number]>
 const _everyBaseFieldCarried: [Uncarried] extends [never] ? true : never = true
 void _everyBaseFieldCarried
@@ -419,9 +434,9 @@ export function verifyTransition(s0: S, e: E): Out {
   const now = Object.keys(e.verifications).filter((id) => e.verifications[id] === 'mutual').sort()
   const aliases = e.aliases ?? {}
   const connections = e.connections ?? {}
-  const inReach = e.inReach ?? s0.inReach
-  const same = now.join() === s0.mutual.join() && JSON.stringify(aliases) === JSON.stringify(s0.aliases ?? {}) && JSON.stringify(connections) === JSON.stringify(s0.connections ?? {}) && inReach === s0.inReach
-  const s = same ? s0 : ({ ...s0, mutual: now, aliases, connections, ...(inReach === undefined ? {} : { inReach }) } as S)
+  const reach = e.reach ?? s0.reach
+  const same = now.join() === s0.mutual.join() && JSON.stringify(aliases) === JSON.stringify(s0.aliases ?? {}) && JSON.stringify(connections) === JSON.stringify(s0.connections ?? {}) && reach === s0.reach
+  const s = same ? s0 : ({ ...s0, mutual: now, aliases, connections, ...(reach === undefined ? {} : { reach }) } as S)
   const out = step(s, e)
   return out.row === null && out.state === s && s !== s0 ? { state: s, effects: [], row: null } : out
 }
@@ -646,13 +661,15 @@ function step(s: S, e: E): Out {
             return next
           }
           // the carrier went away while it waits by the camera: the back-code now (unless the person chose to wait)
-          if (s.phase === 'wait' && !s.kept && s.inReach === false) return emit(s, { name: 'backing', connection: s.connection, name2: s.name2 }, 'connecting.carrier.lost', (r) => [{ id: 'ver.back', run: r, connection: s.connection }])
+          // another app's code with no carrier set up here: waiting can never end in the acceptance
+          if (s.phase === 'foreign' && s.reach === 'none') return goto(s, { name: 'scanError', code: 'foreign-no-carrier' }, 'connecting.foreign.noCarrier')
+          if (s.phase === 'wait' && !s.kept && !inReach(s.reach)) return emit(s, { name: 'backing', connection: s.connection, name2: s.name2 }, 'connecting.carrier.lost', (r) => [{ id: 'ver.back', run: r, connection: s.connection }])
           return stay(s)
         }
         // the wait for the acceptance is over: the encounter goes on by camera, unless the last bundle says otherwise
         if (isResult(e, s.run, 'ver.wait') && s.phase === 'wait') return scannerStep(s, s.connection, 'due')
         if (isResult(e, s.run, 'ver.wait') && s.phase === 'unknown') return goto(s, { ...pickConnecting(s), waitLong: false, due: true }, 'connecting.unknown.due')
-        if (isResult(e, s.run, 'ver.wait') && s.phase !== 'link') return stay(s)
+        if (isResult(e, s.run, 'ver.wait') && s.phase !== 'link' && s.phase !== 'foreign') return stay(s)
       } else {
         const ended = e.type === 'bundle' ? connectionEnd(s, s.connection, s.name2) : null
         if (ended) return ended
@@ -684,7 +701,11 @@ function step(s: S, e: E): Out {
         // without a back-code the proposal stays and goes out with a carrier; an ended code is one to scan
         // anew; anything else is a failure of this device, said as such
         const code = e.result.code
-        const said: ScanErrorCode = code === 'no-card' || code === 'code-too-long' ? code : code === 'back-expired' ? expiredCode(c) : code === 'code-used' || code === 'code-expired' ? 'code-expired' : 'failed'
+        // a code without a card (another app) has no back-code: no failure, nothing for the network to fix; the
+        // proposal went out, the other app answers when it can (it may answer only while it is open)
+        if (code === 'no-card' && s.reach === 'none') return goto(s, { name: 'scanError', code: 'foreign-no-carrier' }, 'backing.result.noCarrier')
+        if (code === 'no-card') return emit(s, { name: 'connecting', connection: s.connection, name2: s.name2, role: 'scanner', waitLong: false, phase: 'foreign' }, 'backing.result.noCard', (r) => [{ id: 'ver.wait', run: r, ms: WAIT_LONG_MS }])
+        const said: ScanErrorCode = code === 'code-too-long' ? code : code === 'back-expired' ? expiredCode(c) : code === 'code-used' || code === 'code-expired' ? 'code-expired' : 'failed'
         return goto(s, { name: 'scanError', code: said }, 'backing.result.failed')
       }
       if (e.type === 'leave' || e.type === 'back') {
@@ -802,7 +823,7 @@ function scannerStep(s: S, connection: ConnectionId, cause: 'entry' | 'due' | 'b
   // the deadline starts at the scan: it runs while the state is unknown and holds when it arrives
   if (!c) return emit(s, { name: 'connecting', connection, name2, role: 'scanner', waitLong: false, phase: 'unknown' }, at('scanner.unknown'), (r) => [{ id: 'ver.wait', run: r, ms: BACK_AFTER_MS }])
   if (!c.camera) return emit(s, { name: 'connecting', connection, name2, role: 'scanner', waitLong: false, phase: 'link' }, at('scanner.wait.link'), (r) => [{ id: 'ver.wait', run: r, ms: WAIT_LONG_MS }])
-  if (cause === 'due' || c.backShown || c.relayed === false || s.inReach === false) return emit(s, { name: 'backing', connection, name2 }, at('scanner.back'), (r) => [{ id: 'ver.back', run: r, connection }])
+  if (cause === 'due' || c.backShown || c.relayed === false || !inReach(s.reach)) return emit(s, { name: 'backing', connection, name2 }, at('scanner.back'), (r) => [{ id: 'ver.back', run: r, connection }])
   return emit(s, { name: 'connecting', connection, name2, role: 'scanner', waitLong: false, phase: 'wait' }, at('scanner.wait'), (r) => [{ id: 'ver.wait', run: r, ms: BACK_AFTER_MS }])
 }
 

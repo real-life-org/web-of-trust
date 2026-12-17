@@ -6,7 +6,7 @@ import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import type { AppError, AppPort, ContactId, EncounterOutcome, Result, Verification } from '../port'
 import type { Platform } from '../platform/ports'
 import type { EffectResult } from '../flows/machine'
-import { verify, verifyStart, type CaptureFollow, type VerifyEffect, type VerifyEvent, type VerifyState } from '../flows/verify'
+import { verify, verifyStart, type CaptureFollow, type Reach, type VerifyEffect, type VerifyEvent, type VerifyState } from '../flows/verify'
 import { createFlowRunner, type FlowRunner } from './flow-runner'
 import { untilFront, untilTime } from './until'
 import { usePlatform, usePort } from './context'
@@ -198,9 +198,14 @@ export function verifyExecutor(
 
 /** A carrier in reach for the documents of a connection ceremony, as the app's connectivity says it: the
  *  network not offline and the carrier neither unreachable nor missing from the build */
-export function carrierInReach(port: AppPort): boolean {
+/** How a request of this device travels (`Reach`): no carrier set up first, then no network, then a carrier the
+ *  network cannot reach; `unknown` network counts as online, as before */
+export function carrierReach(port: AppPort): Reach {
   const c = port.stores.connectivity.get()
-  return c.network !== 'offline' && c.carrier !== 'unreachable' && c.carrier !== 'not-configured'
+  if (c.carrier === 'not-configured') return 'none'
+  if (c.network === 'offline') return 'offline'
+  if (c.carrier === 'unreachable') return 'unreachable'
+  return 'ok'
 }
 
 /** The bundle event: verification per contact and the open encounter-confirm decisions with the card
@@ -230,7 +235,7 @@ export function bundleEvent(port: AppPort): VerifyEvent | null {
       { status: c.status, contactId: c.contactId, name: c.name, camera: c.camera, accepted: c.accepted, backShown: c.backShown, relayed: c.relayed, expiresAt: c.expiresAt, decision: c.decision, recognized: c.recognized },
     ]),
   )
-  return { type: 'bundle', verifications, aliases, decisions: open, proposals, connections, inReach: carrierInReach(port) }
+  return { type: 'bundle', verifications, aliases, decisions: open, proposals, connections, reach: carrierReach(port) }
 }
 
 export interface VerifyFlow {
