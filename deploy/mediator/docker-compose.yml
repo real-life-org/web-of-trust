@@ -1,20 +1,19 @@
 # VTI mediator (Affinidi Messaging Mediator, TSP 1.0) for mediator.web-of-trust.de
-# Server: timo (h2980589.stratoserver.net, NixOS, Traefik v3 + Let's Encrypt)
+# Server: anton (85.215.34.19, NixOS), behind the host's Caddy (Caddyfile.site)
 # Deploy dir: ~/apps/mediator/  ->  docker compose up -d
 # First-time setup, secrets, DID and updates: see README.md in this directory.
 #
 # Deliberate differences to the other deploy/* stacks:
 # - Upstream image, no own build. Tag AND digest are pinned, and both
-#   containers opt OUT of Watchtower (timo's Watchtower runs without
-#   --label-enable, so it updates every container that does not say
-#   `com.centurylinklabs.watchtower.enable=false`). An unplanned mediator
+#   containers opt OUT of Watchtower (anton's Watchtower touches only
+#   containers that ask for it; the label says no explicitly, so the stack
+#   stays out on any host). An unplanned mediator
 #   update can change the TSP wire version and with it break every client
 #   (see README "Updates").
 # - Three containers (mediator, Redis, did-log), so this stack has its own networks
-#   instead of `network_mode: bridge`. Traefik reaches the mediator over the
-#   named network `mediator-edge`, which the NixOS host config must list in
-#   `realLife.traefik.extraNetworks` (real-life-org/infrastructure,
-#   hosts/timo/default.nix). Redis sits on an internal network only.
+#   instead of `network_mode: bridge`. Caddy reaches the mediator and did-log
+#   by name on the host's shared network `net`, which exists before this
+#   stack (external). Redis sits on an internal network only.
 
 name: mediator
 
@@ -111,13 +110,13 @@ services:
       # the recipient acknowledges it.
       LIMIT_MESSAGE_EXPIRY_SECONDS: ${MESSAGE_EXPIRY_SECONDS:-604800}
       LIMIT_DELIVERED_EXPIRY_SECONDS: "0"
-      # Behind Traefik every request comes from Traefik's address, so the
+      # Behind Caddy every request comes from Caddy's address, so the
       # mediator's own per-IP limiter would throttle all clients together.
-      # Per-IP limiting happens in Traefik (labels below).
+      # Per-IP limiting happens in Caddy (Caddyfile.site).
       LIMIT_RATE_LIMIT_PER_IP: "0"
       # The same address is why /mediator/v1/metrics is closed to all but the
       # container itself: the default admits private addresses, and through
-      # Traefik every client has one.
+      # Caddy every client has one.
       METRICS_ALLOW_CIDRS: 127.0.0.1/32
       LIMIT_DID_RATE_LIMIT_PER_SECOND: ${DID_RATE_LIMIT_PER_SECOND:-0}
     networks:
@@ -139,30 +138,14 @@ services:
       start_period: 20s
     logging: *logging
     labels:
-      - "traefik.enable=true"
-      - "traefik.docker.network=mediator-edge"
-      # /.well-known/did.jsonl never reaches the mediator: it would answer
-      # with its own copy, which is ahead of the public log during a change.
-      # Without did-log that path is a 404, not a wrong log.
-      - "traefik.http.routers.mediator.rule=Host(`${MEDIATOR_HOST:-mediator.web-of-trust.de}`) && !Path(`/.well-known/did.jsonl`)"
-      - "traefik.http.routers.mediator.entrypoints=websecure"
-      - "traefik.http.routers.mediator.tls.certresolver=letsencrypt"
-      - "traefik.http.routers.mediator.middlewares=mediator-ratelimit"
-      - "traefik.http.services.mediator.loadbalancer.server.port=7037"
-      - "traefik.http.services.mediator.loadbalancer.healthcheck.path=/mediator/v1/healthchecker"
-      - "traefik.http.services.mediator.loadbalancer.healthcheck.interval=30s"
-      # Per client IP (Traefik is the edge, so the remote address is the
-      # client). A WebSocket counts once, at the upgrade.
-      - "traefik.http.middlewares.mediator-ratelimit.ratelimit.average=${RATE_LIMIT_AVERAGE:-20}"
-      - "traefik.http.middlewares.mediator-ratelimit.ratelimit.burst=${RATE_LIMIT_BURST:-60}"
-      - "traefik.http.middlewares.mediator-ratelimit.ratelimit.period=1s"
       # Updates are manual (README "Updates"); keep Watchtower away.
       - "com.centurylinklabs.watchtower.enable=false"
 
   # Serves the full did:webvh log (every entry since version 1) at
   # https://<host>/.well-known/did.jsonl. Resolvers walk the whole log from
-  # the first entry; the mediator itself can only hold one entry (see
-  # DID_WEB_SELF_HOSTED above).
+  # the first entry. A separate container, so the public log is served while
+  # the mediator restarts, and stays at the published state while the
+  # mediator's own copy is ahead (README "DID log").
   did-log:
     image: caddy:2.11.7-alpine@sha256:eb4d35b7452d1ab6171fbdbe8d9275b2301dad6dad92115d91e19fb9b24d510f
     container_name: mediator-did-log
@@ -185,22 +168,6 @@ services:
       - edge
     logging: *logging
     labels:
-      - "traefik.enable=true"
-      - "traefik.docker.network=mediator-edge"
-      # More specific than the mediator's Host() rule; the explicit priority
-      # makes the order independent of rule length.
-      - "traefik.http.routers.mediator-did-log.rule=Host(`${MEDIATOR_HOST:-mediator.web-of-trust.de}`) && Path(`/.well-known/did.jsonl`)"
-      - "traefik.http.routers.mediator-did-log.priority=100"
-      - "traefik.http.routers.mediator-did-log.entrypoints=websecure"
-      - "traefik.http.routers.mediator-did-log.tls.certresolver=letsencrypt"
-      # Its own rate limit: a middleware defined on the mediator container
-      # vanishes from Traefik while that container restarts, and a router
-      # whose middleware is missing is not served (README "DID log").
-      - "traefik.http.routers.mediator-did-log.middlewares=mediator-did-log-ratelimit"
-      - "traefik.http.middlewares.mediator-did-log-ratelimit.ratelimit.average=${RATE_LIMIT_AVERAGE:-20}"
-      - "traefik.http.middlewares.mediator-did-log-ratelimit.ratelimit.burst=${RATE_LIMIT_BURST:-60}"
-      - "traefik.http.middlewares.mediator-did-log-ratelimit.ratelimit.period=1s"
-      - "traefik.http.services.mediator-did-log.loadbalancer.server.port=8080"
       - "com.centurylinklabs.watchtower.enable=false"
 
 volumes:
@@ -208,7 +175,8 @@ volumes:
 
 networks:
   edge:
-    name: mediator-edge
+    name: net
+    external: true
   internal:
     name: mediator-internal
     internal: true
