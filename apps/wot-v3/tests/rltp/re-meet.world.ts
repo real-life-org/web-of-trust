@@ -93,7 +93,8 @@ export async function meetAgain(R: LoopbackDevice, S: LoopbackDevice, settle: ()
     const back = await R.port.trust.showBackCode(proposed.value.connection).done
     if (!back.ok || back.value.kind !== 'shown') throw new Error('back-code ' + JSON.stringify(back))
     const read = await S.port.trust.readBackCode(back.value.qr)
-    if (!read.ok || read.value.kind !== 'taken') throw new Error('read back-code ' + JSON.stringify(read))
+    // `again`: the proposal came over the carrier while the back-code was on its way, and S holds it already
+    if (!read.ok || (read.value.kind !== 'taken' && read.value.kind !== 'again')) throw new Error('read back-code ' + JSON.stringify(read))
     await settle()
   }
   const open = proposal()

@@ -86,7 +86,7 @@ it('R1-9: an unreadable clock high mark aborts the opening; nothing smaller is w
  const db=idbAppDb({idb,name:'wot-v3-app-clock',sealer:await createSealer(k.dek),seal:{sealed:false}})
  await db.write([{store:'kv',key:'clock',value:{high:T0+100*86400000}}]);db.close()
  const orig=IDBDatabase.prototype.transaction;let failed=false
- const tx=vi.spyOn(IDBDatabase.prototype,'transaction').mockImplementation(function(this:IDBDatabase,...args:any[]){if(!failed&&this.name==='wot-v3-app-clock'&&args[0]==='kv'&&args[1]==='readonly'){failed=true;throw Error('transient clock read error')}return orig.apply(this,args as any)})
+ const tx=vi.spyOn(IDBDatabase.prototype,'transaction').mockImplementation(function(this:IDBDatabase,...args:any[]){if(!failed&&this.name==='wot-v3-app-clock'&&(args[0]==='kv'||(Array.isArray(args[0])&&args[0].includes('kv')))&&args[1]==='readonly'){failed=true;throw Error('transient clock read error')}return orig.apply(this,args as any)})
  let reopened:any
  try{await expect(openSession({...deps,generation:2})).rejects.toThrow();expect(failed).toBe(true)
  reopened=await openSession({...deps,generation:3});await reopened.idle();/* past the manual limit by the high mark: expired, never confirmable */ expect(reopened.models().intents).toEqual([])}finally{tx.mockRestore();if(reopened){await reopened.quiesce();reopened.seal();reopened.close()}}
@@ -106,7 +106,7 @@ it('R1-10: after the backoff, an act the library never committed is settled with
 })
 it('R1-2: a sealed and closed app-db cannot recreate a wiped database either',async()=>{
  const {createSealer}=await import('../../src/adapters/rltp/sealed');const {idbAppDb}=await import('../../src/adapters/rltp/app-db');const idb=new IDBFactory(),seal={sealed:false},barrier=pause();let slow=false;const real=await createSealer(keys().dek)
- const app=idbAppDb({idb,name:'wot-v3-app-late',seal,sealer:{open:real.open,seal:async(a,v)=>{if(slow)await barrier.promise;return real.seal(a,v)}}})
+ const app=idbAppDb({idb,name:'wot-v3-app-late',seal,sealer:{...real,sealText:async(a,t)=>{if(slow)await barrier.promise;return real.sealText(a,t)}}})
  await app.write([{store:'kv',key:'test',value:{x:1}}]);slow=true;const pending=app.write([{store:'kv',key:'test',value:{x:2}}]);seal.sealed=true;app.close()
  await new Promise<void>((r,j)=>{const q=idb.deleteDatabase(app.name);q.onsuccess=()=>r();q.onerror=()=>j(q.error)})
  const rejection=expect(pending).rejects.toThrow('sealed');barrier.resolve();await rejection;expect(await idb.databases()).toEqual([])

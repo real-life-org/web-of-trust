@@ -183,7 +183,7 @@ it('R1-2: a late commit after seal and close never recreates a deleted database'
   let release!: () => void
   const barrier = new Promise<void>((r) => (release = r))
   let slow = false
-  const store = idbHolderStore({ idb, name: 'wot-v3-holder-late', seal, uuid: () => crypto.randomUUID(), sealer: { open: real.open, seal: async (a, v) => (slow && (await barrier), real.seal(a, v)) } })
+  const store = idbHolderStore({ idb, name: 'wot-v3-holder-late', seal, uuid: () => crypto.randomUUID(), sealer: { ...real, sealText: async (a, t) => (slow && (await barrier), real.sealText(a, t)) } })
   const first = await store.commit(null, { v: 1 } as never)
   if (!first.ok) throw Error('commit')
   slow = true

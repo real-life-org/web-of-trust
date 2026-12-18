@@ -21,6 +21,10 @@ export interface Sealer {
   seal(aad: string, value: unknown): Promise<SealedBlob>
   /** throws when the blob does not open under this key and AAD */
   open<T>(aad: string, blob: SealedBlob): Promise<T>
+  /** the JSON text as it is sealed: a store that keeps the plain text of what it wrote seals that text */
+  sealText(aad: string, text: string): Promise<SealedBlob>
+  /** the sealed JSON text, unparsed; throws as `open` */
+  openText(aad: string, blob: SealedBlob): Promise<string>
 }
 
 export async function createSealer(dek: Uint8Array, opts: { subtle?: SubtleCrypto; random?: (n: number) => Uint8Array } = {}): Promise<Sealer> {
@@ -28,15 +32,19 @@ export async function createSealer(dek: Uint8Array, opts: { subtle?: SubtleCrypt
   const subtle = opts.subtle ?? globalThis.crypto.subtle
   const random = opts.random ?? ((n: number) => globalThis.crypto.getRandomValues(new Uint8Array(n)))
   const key = await subtle.importKey('raw', copy(dek), 'AES-GCM', false, ['encrypt', 'decrypt'])
+  const sealText = async (aad: string, text: string): Promise<SealedBlob> => {
+    const iv = copy(random(12))
+    const ct = await subtle.encrypt({ name: 'AES-GCM', iv, additionalData: enc.encode(aad) }, key, enc.encode(text))
+    return { iv, ct: new Uint8Array(ct) }
+  }
+  const openText = async (aad: string, blob: SealedBlob): Promise<string> =>
+    dec.decode(await subtle.decrypt({ name: 'AES-GCM', iv: copy(blob.iv), additionalData: enc.encode(aad) }, key, copy(blob.ct)))
   return {
-    async seal(aad, value) {
-      const iv = copy(random(12))
-      const ct = await subtle.encrypt({ name: 'AES-GCM', iv, additionalData: enc.encode(aad) }, key, enc.encode(JSON.stringify(value)))
-      return { iv, ct: new Uint8Array(ct) }
-    },
+    seal: (aad, value) => sealText(aad, JSON.stringify(value)),
     async open<T>(aad: string, blob: SealedBlob): Promise<T> {
-      const plain = await subtle.decrypt({ name: 'AES-GCM', iv: copy(blob.iv), additionalData: enc.encode(aad) }, key, copy(blob.ct))
-      return JSON.parse(dec.decode(plain)) as T
+      return JSON.parse(await openText(aad, blob)) as T
     },
+    sealText,
+    openText,
   }
 }

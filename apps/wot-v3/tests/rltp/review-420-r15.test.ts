@@ -4,6 +4,8 @@
 import type { TransportHandlers } from '../../src/adapters/rltp/transport'
 import { expect, it, vi } from 'vitest'
 import { DAY, isAck, pair } from './pair'
+import { holderRead } from './hold-holder-read'
+vi.mock('../../src/adapters/rltp/idb', async (orig) => (await import('./hold-holder-read')).holdingIdb(await orig()))
 import { decodeCardLink } from '../../src/adapters/rltp/card-link'
 
 interface HolderProbe {
@@ -91,21 +93,17 @@ it('R15-1b: receive queued before lock must be retained when holder.close reject
   const queued = new Promise<void>(r => { received = r })
   let blocked = false
   let closing: Promise<void> | undefined
-  const decrypt = crypto.subtle.decrypt.bind(crypto.subtle)
-  let spy: ReturnType<typeof vi.spyOn> | undefined
   try {
     const card = await p.A().intent<{ qr: string }>('showCard', '', 'r15-show', {}).done
     if (!card.ok) throw Error('show')
     await p.settle()
-    spy = vi.spyOn(crypto.subtle, 'decrypt').mockImplementation(async (...args) => {
-      const aad = (args[0] as AesGcmParams).additionalData
-      if (!blocked && aad && new TextDecoder().decode(aad) === 'wot-v3-holder-A') {
+    holderRead.hold = async (db) => {
+      if (!blocked && db === 'wot-v3-holder-A') {
         blocked = true
         entered()
         await barrier
       }
-      return decrypt(...args)
-    })
+    }
     // The real holder operation, not a mock queue, is paused inside its store read.
     const profile = p.A().setProfile({ name: 'A changed' }, 'r15-profile').catch(() => undefined)
     await reading
@@ -128,7 +126,7 @@ it('R15-1b: receive queued before lock must be retained when holder.close reject
   } finally {
     release()
     hooks.receiveQueued = null
-    spy?.mockRestore()
+    holderRead.hold = null
     await closing
     await p.close()
   }

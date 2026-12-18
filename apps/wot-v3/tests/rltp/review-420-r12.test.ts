@@ -2,6 +2,8 @@
 // Regressions of Astra's twelfth review of #420 (rltp/design/store-launch-v3/app-review-420-12-2026-10-20.md).
 import { expect, it, vi } from 'vitest'
 import { pair, isAck, DAY } from './pair'
+import { holderRead } from './hold-holder-read'
+vi.mock('../../src/adapters/rltp/idb', async (orig) => (await import('./hold-holder-read')).holdingIdb(await orig()))
 import { memoryCarrier, shareTransport, type TransportHandlers } from '../../src/adapters/rltp/transport'
 import { writableStore } from '../../src/port'
 import { rltpHolderHost } from '../../src/adapters/rltp/host'
@@ -207,23 +209,19 @@ it.each(['expiry', 'lock'] as const)('R12-1 %s during handOver store read must p
   const barrier = new Promise<void>(r => { release = r })
   let entered!: () => void
   const paused = new Promise<void>(r => { entered = r })
-  const decrypt = crypto.subtle.decrypt.bind(crypto.subtle)
   let reads = 0
-  let spy: ReturnType<typeof vi.spyOn> | undefined
   try {
     p.carrier.setOnline('A', false)
     expect((await p.scan()).ok).toBe(true)
     await p.settle()
     const digest = submitted[0]!
-    spy = vi.spyOn(crypto.subtle, 'decrypt').mockImplementation(async (...args) => {
-      const aad = (args[0] as AesGcmParams).additionalData
+    holderRead.hold = async (db) => {
       // pendingTransport reads first, handOver reads next; all prior work is settled.
-      if (aad && new TextDecoder().decode(aad) === 'wot-v3-holder-A' && ++reads === 2) {
+      if (db === 'wot-v3-holder-A' && ++reads === 2) {
         entered()
         await barrier
       }
-      return decrypt(...args)
-    })
+    }
     p.carrier.setOnline('A', true)
     await paused
     // Tick is queued behind the running handOver. This is also a suspended browser waking after expiry.
@@ -234,7 +232,7 @@ it.each(['expiry', 'lock'] as const)('R12-1 %s during handOver store read must p
     await shutdown
     await p.settle()
     expect(submitted.filter(d => d === digest), 'no hand-over after the deadline passed during the asynchronous read').toHaveLength(1)
-  } finally { release(); spy?.mockRestore(); await p.close() }
+  } finally { release(); holderRead.hold = null; await p.close() }
 })
 
 it.each(['resume', 'tick'] as const)('R12 control: failed opening %s recovers by timer alone', async fault => {

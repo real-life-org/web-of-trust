@@ -3,6 +3,8 @@
 // gpt-6.1-sol): probes against the transport adapter contract (src/adapters/rltp/TRANSPORT.md).
 import { expect, it, vi } from 'vitest'
 import { pair, DAY } from './pair'
+import { holderRead } from './hold-holder-read'
+vi.mock('../../src/adapters/rltp/idb', async (orig) => (await import('./hold-holder-read')).holdingIdb(await orig()))
 import { shareTransport, type TransportHandlers } from '../../src/adapters/rltp/transport'
 import { writableStore } from '../../src/port'
 import { IDBFactory } from 'fake-indexeddb'
@@ -159,15 +161,12 @@ it('R17 host overlap: closing the draining old opening must not withdraw the res
   let entered!: () => void, release!: () => void
   const reading = new Promise<void>(r => { entered = r })
   const barrier = new Promise<void>(r => { release = r })
-  const decrypt = crypto.subtle.decrypt.bind(crypto.subtle)
   let paused = false
-  const spy = vi.spyOn(crypto.subtle, 'decrypt').mockImplementation(async (...args) => {
-    const aad = (args[0] as AesGcmParams).additionalData
-    if (!paused && aad && new TextDecoder().decode(aad) === holderDbName('old')) {
+  holderRead.hold = async (db) => {
+    if (!paused && db === holderDbName('old')) {
       paused = true; entered(); await barrier
     }
-    return decrypt(...args)
-  })
+  }
   let closing: Promise<void> | undefined
   try {
     const profile = old.setProfile({ name: 'draining' }, 'r17-profile').catch(() => undefined)
@@ -182,7 +181,7 @@ it('R17 host overlap: closing the draining old opening must not withdraw the res
     await profile; await closing
     expect(pending.has(digest), 'old stop withdrew a deposit made by the restored opening during drain').toBe(true)
   } finally {
-    release(); spy.mockRestore(); await closing
+    release(); holderRead.hold = null; await closing
     await A.close(a.holder); await A.close(next.holder); await B.close(b.holder)
     source.close(); target.close()
   }

@@ -93,7 +93,7 @@ import { CARRIER_TICK_MS, mediatorTransport, type MediatorCarrier } from '../../
 import { memoryCarrier } from '../../src/adapters/rltp/transport'
 import { appDbName, holderDbName } from '../../src/adapters/rltp/session'
 import { idbHolderStore } from '../../src/adapters/rltp/store-idb'
-import { idbAppDb } from '../../src/adapters/rltp/app-db'
+import { appDbObserver } from '../rltp/app-db-observer'
 import { createSealer } from '../../src/adapters/rltp/sealed'
 import { decodeCardLink } from '../../src/adapters/rltp/card-link'
 import { KV } from '../../src/adapters/rltp/app-data'
@@ -465,7 +465,7 @@ async function runSeed(seed: number, standing: Standing) {
   }
   const sealer = await createSealer(keysA.dek)
   const store = idbHolderStore({ idb, name: holderDbName('A'), sealer, seal: { sealed: false }, uuid: () => crypto.randomUUID() })
-  const appA = idbAppDb({ idb, name: appDbName('A'), sealer, seal: { sealed: false } })
+  const appA = appDbObserver({ idb, name: appDbName('A'), sealer, seal: { sealed: false } })
 
   /** the work the harness holds on purpose in A's opening in use: a held deposit and a card frame held
    *  for one collection each keep exactly one unit of A's carrier work open until the harness lets go */

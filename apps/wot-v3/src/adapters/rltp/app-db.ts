@@ -4,6 +4,10 @@
 // system lines, later messages). Every value is sealed under the DEK with AAD `<db>/<store>/<key>`.
 // Writes go in one transaction per call; `readAll` reads every store in one read transaction, so a
 // projection bundle sees the app part on one state (§3.1 "Projektion", N1). Sealable per generation.
+// The opened values are kept in memory (one writer per device, §3.1): the database is opened and read
+// once, every later read is served from memory, every write updates it once its transaction holds. A
+// read waits for the writes whose transaction is open, as a read transaction after them would. The
+// values handed out are frozen: a reader that changes one fails loudly instead of changing the store.
 
 import { done, openDb, req, StoreSealedError, type Seal } from './idb'
 import type { SealedBlob, Sealer } from './sealed'
@@ -32,6 +36,15 @@ export interface AppDb {
   close(): void
 }
 
+/** a JSON value frozen in depth (a parsed value: plain objects and arrays) */
+function frozen<T>(v: T): T {
+  if (v !== null && typeof v === 'object' && !Object.isFrozen(v)) {
+    Object.freeze(v)
+    for (const x of Object.values(v as object)) frozen(x)
+  }
+  return v
+}
+
 export function idbAppDb(opts: { idb: IDBFactory; name: string; sealer: Sealer; seal: Seal }): AppDb {
   let db: Promise<IDBDatabase> | null = null
   /** closed for good: never reopens (and so never recreates) its database (review 420 R1-2) */
@@ -44,34 +57,54 @@ export function idbAppDb(opts: { idb: IDBFactory; name: string; sealer: Sealer; 
     return (db ??= openDb(opts.idb, opts.name, APP_STORES))
   }
   const aad = (store: string, key: string) => `${opts.name}/${store}/${key}`
+  /** every store's opened values, read once; a failed read is tried again by the next reader */
+  let mem: Promise<Record<AppStoreName, Map<string, unknown>>> | null = null
+  /** writes whose transaction is open: a read waits for them */
+  const writing = new Set<Promise<unknown>>()
+  const load = async (): Promise<Record<AppStoreName, Map<string, unknown>>> => {
+    const d = await open()
+    const tx = d.transaction([...APP_STORES], 'readonly')
+    const raw = await Promise.all(
+      APP_STORES.map(async (s) => {
+        const os = tx.objectStore(s)
+        const [keys, values] = await Promise.all([req(os.getAllKeys()), req(os.getAll())])
+        return [s, keys as string[], values as SealedBlob[]] as const
+      }),
+    )
+    const out = {} as Record<AppStoreName, Map<string, unknown>>
+    for (const [s, keys, values] of raw) {
+      const opened = await Promise.all(keys.map(async (k, i) => [k, frozen(await opts.sealer.open<unknown>(aad(s, k), values[i] as SealedBlob))] as const))
+      out[s] = new Map(opened)
+    }
+    return out
+  }
+  const current = async () => {
+    guard(false)
+    if (writing.size > 0) await Promise.allSettled([...writing])
+    mem ??= load().catch((e: unknown) => {
+      mem = null
+      throw e
+    })
+    return mem
+  }
   return {
     name: opts.name,
     async readAll() {
-      const d = await open()
-      const tx = d.transaction([...APP_STORES], 'readonly')
-      const raw = await Promise.all(
-        APP_STORES.map(async (s) => {
-          const os = tx.objectStore(s)
-          const [keys, values] = await Promise.all([req(os.getAllKeys()), req(os.getAll())])
-          return [s, keys as string[], values as SealedBlob[]] as const
-        }),
-      )
-      const out = {} as Record<AppStoreName, Map<string, unknown>>
-      for (const [s, keys, values] of raw) {
-        const m = new Map<string, unknown>()
-        for (let i = 0; i < keys.length; i++) m.set(keys[i] as string, await opts.sealer.open(aad(s, keys[i] as string), values[i] as SealedBlob))
-        out[s] = m
-      }
-      return out
+      const m = await current()
+      return { kv: new Map(m.kv), intents: new Map(m.intents), log: new Map(m.log) }
     },
     async get<T>(store: AppStoreName, key: string) {
-      const d = await open()
-      const blob = (await req(d.transaction(store, 'readonly').objectStore(store).get(key))) as SealedBlob | undefined
-      return blob === undefined ? undefined : opts.sealer.open<T>(aad(store, key), blob)
+      return (await current())[store].get(key) as T | undefined
     },
     async write(writes) {
       guard(true)
-      const sealed = await Promise.all(writes.map(async (w) => ({ w, blob: w.value === null ? null : await opts.sealer.seal(aad(w.store, w.key), w.value) })))
+      const sealed = await Promise.all(
+        writes.map(async (w) => {
+          if (w.value === null) return { w, blob: null, value: null }
+          const text = JSON.stringify(w.value)
+          return { w, blob: await opts.sealer.sealText(aad(w.store, w.key), text), value: frozen(JSON.parse(text) as unknown) }
+        }),
+      )
       guard(true)
       const d = await open()
       guard(true)
@@ -83,10 +116,26 @@ export function idbAppDb(opts: { idb: IDBFactory; name: string; sealer: Sealer; 
         if (blob === null) os.delete(w.key)
         else os.put(blob, w.key)
       }
-      await done(tx)
+      // memory follows the transaction once it holds; values not loaded yet are read from the database
+        const held = done(tx).then(async () => {
+        if (!mem) return
+        const m = await mem.catch(() => null)
+        if (!m) return
+        for (const { w, value } of sealed) {
+          if (value === null) m[w.store].delete(w.key)
+          else m[w.store].set(w.key, value)
+        }
+      })
+      writing.add(held)
+      try {
+        await held
+      } finally {
+        writing.delete(held)
+      }
     },
     close() {
       closed = true
+      mem = null
       void db?.then((d) => d.close()).catch(() => undefined)
       db = null
     },

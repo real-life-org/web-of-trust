@@ -2,6 +2,9 @@
 // opaque JSON value, sealed under the DEK (AAD = database name), compare-and-swap on a version token
 // that is a fresh UUID per commit (never reused, no ABA). One writer per holder is the adapter's job
 // (identity runtime + Web Lock). Sealable per generation: after seal() no commit starts.
+// The plain text of the version last read or written is kept in memory: a read whose stored version is
+// still that one parses it without opening the blob again (a version is never reused, so the same
+// version is the same content); each read parses its own copy, so every snapshot stays independent.
 
 import type { CommitResult, HolderState, Store, StoreSnapshot } from '@real-life/trust-protocol'
 import { done, openDb, req, StoreSealedError, type Seal } from './idb'
@@ -31,19 +34,23 @@ export function idbHolderStore(opts: { idb: IDBFactory; name: string; sealer: Se
     guard(false)
     return (db ??= openDb(opts.idb, opts.name, [OS]))
   }
+  /** the plain text of one stored version */
+  let plain: { readonly version: string; readonly text: string } | null = null
   return {
     async read(): Promise<StoreSnapshot> {
       const d = await open()
       const tx = d.transaction(OS, 'readonly')
       const row = (await req(tx.objectStore(OS).get(KEY))) as Row | undefined
       if (!row) return { state: null, version: null }
-      return { state: await opts.sealer.open<unknown>(opts.name, row.blob), version: row.version }
+      if (plain?.version !== row.version) plain = { version: row.version, text: await opts.sealer.openText(opts.name, row.blob) }
+      return { state: JSON.parse(plain.text) as unknown, version: row.version }
     },
     async commit(version: string | null, next: HolderState): Promise<CommitResult> {
       guard(true)
       // encryption is async and cannot run inside an IndexedDB transaction: seal first, then check
       // the seal again before the database is touched
-      const blob = await opts.sealer.seal(opts.name, next)
+      const text = JSON.stringify(next)
+      const blob = await opts.sealer.sealText(opts.name, text)
       guard(true)
       const d = await open()
       guard(true)
@@ -58,10 +65,12 @@ export function idbHolderStore(opts: { idb: IDBFactory; name: string; sealer: Se
       const fresh = opts.uuid()
       os.put({ version: fresh, blob } satisfies Row, KEY)
       await done(tx)
+      plain = { version: fresh, text }
       return { ok: true, version: fresh }
     },
     close() {
       closed = true
+      plain = null
       void db?.then((d) => d.close()).catch(() => undefined)
       db = null
     },

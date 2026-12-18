@@ -1871,7 +1871,18 @@ async function build(deps: SessionDeps, r: { store: HolderStore; app: AppDb; sea
     // the whole lookup holds the record: nothing else (recovery, a confirmation) touches it meanwhile
     const p = (async (): Promise<Result<unknown>> => {
       const rp = await gate.run((h) => h.replay(rec.actId, when()))
-      if (!rp.ok) return { ok: false, error: { kind: 'unavailable', reason: 'later' } }
+      if (!rp.ok) {
+        // the library never committed it: the record waits for the human (N3). The lookup holds the record,
+        // so recovery leaves it alone meanwhile and the lookup marks it itself
+        if (rec.state !== 'needs-confirmation') {
+          await queue(async () => {
+            const cur = await app.get<IntentRecord>('intents', rec.actId)
+            if (cur && cur.state === rec.state && cur.attempts === rec.attempts) await putIntent({ ...cur, state: 'needs-confirmation' })
+          })
+          void sync().catch(() => undefined)
+        }
+        return { ok: false, error: { kind: 'unavailable', reason: 'later' } }
+      }
       const done = await finishOk(rec, { ...rec, state: 'running' }, spec, rp.result.events)
       // a result not yet written is looked up again at the next activation (R12-3)
       if (!done.ok) lookedUp.delete(rec.actId)
