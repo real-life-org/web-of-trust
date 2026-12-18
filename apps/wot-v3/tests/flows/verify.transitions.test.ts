@@ -1193,10 +1193,20 @@ describe('verify transitions, the connection ceremony without a carrier', () => 
     // reconnecting: the smaller code stays within the grace, and stays when the wire comes back
     a.set({ invitations: { e1: 'connecting' } })
     await settle(() => a.f.rows().includes('ready.compact.grace'))
+    clockA.advance(1_000)
     a.set({ invitations: { e1: 'connected' } })
-    await tick()
-    clockA.advance(COMPACT_GRACE_MS)
-    await settle(() => a.f.rows().includes('ready.compact.grace.back'))
+    await settle(() => a.f.rows().includes('ready.compact.grace.recovered'))
+    expect((a.f.state() as { graceRun?: number }).graceRun).toBeUndefined()
+    expect(qr(a.f)).toBe('SMALL')
+    // a second interruption gets a grace of its own: the first one's timer is void
+    clockA.advance(COMPACT_GRACE_MS - 2_000)
+    a.set({ invitations: { e1: 'connecting' } })
+    await settle(() => (a.f.state() as { graceRun?: number }).graceRun !== undefined)
+    clockA.advance(1_000)
+    for (let i = 0; i < 10; i++) await tick()
+    expect(qr(a.f)).toBe('SMALL')
+    a.set({ invitations: { e1: 'connected' } })
+    await settle(() => (a.f.state() as { graceRun?: number }).graceRun === undefined)
     expect(qr(a.f)).toBe('SMALL')
     // reconnecting beyond the grace: the full code, for good
     a.set({ invitations: { e1: 'connecting' } })
