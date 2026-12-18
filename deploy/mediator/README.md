@@ -150,20 +150,20 @@ Check: `dig +short mediator.web-of-trust.de` prints `85.215.34.19`.
 Caddy on `anton` (`/home/anton/docker-container/caddy`) serves every site of
 the host from one Caddyfile. It is built with the rate-limit module
 (`github.com/mholt/caddy-ratelimit`), and the Caddyfile starts with the global
-option `order rate_limit before basic_auth`. Append `Caddyfile.site` and
-reload:
+option `order rate_limit before basic_auth`. From the laptop, in this
+directory, append `Caddyfile.site` on the server and reload:
 
 ```bash
-C=/home/anton/docker-container/caddy
-cat Caddyfile.site >> $C/Caddyfile        # appends in place; never sed -i this file
-docker exec caddy caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
-docker exec caddy caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile
+export SERVER=anton@85.215.34.19   # ssh with the Nitrokey key, see step 6
+ssh "$SERVER" 'cat >> /home/anton/docker-container/caddy/Caddyfile' < Caddyfile.site   # in place; never sed -i
+ssh "$SERVER" 'docker exec caddy caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile \
+  && docker exec caddy caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile'
 ```
 
 The Caddyfile is a file bind mount. An editor or `sed -i` that writes a new
 file leaves the container on the old one, and `reload` still reports success.
 Append or write in place, and check that the container sees the change
-(`docker exec caddy grep -c mediator.web-of-trust.de /etc/caddy/Caddyfile`).
+(`ssh "$SERVER" 'docker exec caddy grep -c mediator.web-of-trust.de /etc/caddy/Caddyfile'`).
 
 Caddy reaches both containers by name on the network `net`, which the host
 already has; the stack only joins it.
@@ -474,13 +474,17 @@ the mediator runs with it:
   replaced by a rename (as `publish-log.sh` does, or `git pull`) is seen at
   once by `did-log`, and by the mediator at its next restart.
 
-Routing, and what happens when a container is down:
+Routing, and what happens when a container is down. In no case does the path
+reach the mediator, so it never answers with its own copy, which is ahead of
+the public log during a change. Without `did-log`, resolution of `C` fails
+until it is back: check with step 8.
 
 | Situation | `/.well-known/did.jsonl` |
 |---|---|
 | normal | `did-log` (`handle /.well-known/did.jsonl` in `Caddyfile.site`, under the same rate limit) |
 | mediator restarting or stopped | still `did-log`: the two handles are independent |
-| `did-log` stopped or unhealthy (healthcheck: the log file is readable) | 502 from Caddy. The path never reaches the mediator, so it never answers with its own copy, which is ahead of the public log during a change. Resolution of `C` fails until `did-log` is back: check with step 8. |
+| `did-log` stopped | 502 from Caddy |
+| `did-log` running, `did/did.jsonl` missing or unreadable | 404 from `did-log`, whose healthcheck (the same file) then marks it unhealthy |
 
 ## Backup
 
