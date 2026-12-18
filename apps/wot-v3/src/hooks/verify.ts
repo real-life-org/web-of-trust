@@ -118,8 +118,12 @@ export function verifyExecutor(
    *  lifetime that ended. Aborting ends only the screen's waiting, never an act already at the core */
   return async (e: VerifyEffect, signal: AbortSignal = new AbortController().signal): Promise<EffectResult> => {
     switch (e.id) {
-      case 'ver.show':
-        return fromResult(await port.trust.showCard({ card: showCardFor(carrierReach(port)) }).done)
+      case 'ver.show': {
+        const card = showCardFor(carrierReach(port))
+        const r = await port.trust.showCard({ card }).done
+        // the flow keeps whether the code it shows went without the card (it shows the full one again on a lost carrier)
+        return fromResult(r.ok ? { ok: true, value: { ...r.value, compact: !card } } : r)
+      }
       case 'ver.expire':
         return untilTime(platform.clock, e.at, signal)
       case 'ver.wait':
@@ -205,6 +209,7 @@ export function carrierReach(port: AppPort): Reach {
   if (c.carrier === 'not-configured') return 'none'
   if (c.network === 'offline') return 'offline'
   if (c.carrier === 'unreachable') return 'unreachable'
+  if (c.carrier === 'connecting' || c.carrier === 'idle') return 'pending'
   return 'ok'
 }
 

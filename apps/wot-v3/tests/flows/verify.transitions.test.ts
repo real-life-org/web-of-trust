@@ -1157,6 +1157,46 @@ describe('verify transitions, the connection ceremony without a carrier', () => 
     expect(fb.rows()).toContain('connecting.bundle.complete')
   }, 60_000)
 
+  it('the smaller code is shown again with the card once the carrier is no longer confirmed; a full code stays', async () => {
+    const { devices } = await world(2)
+    const [A] = devices as [LoopbackDevice]
+    const tick = () => new Promise((r) => setTimeout(r, 0))
+    const connectivity = writableStore<Connectivity>({ ...A.port.stores.connectivity.get(), network: 'online', carrier: 'connected' })
+    const asked: unknown[] = []
+    const port: AppPort = {
+      ...A.port,
+      stores: { ...A.port.stores, connectivity },
+      trust: { ...A.port.trust, showCard: (input?: { card?: boolean }) => (asked.push(input), { actId: 'x' as never, done: Promise.resolve({ ok: true, value: { qr: input?.card === false ? 'SMALL' : 'FULL', expiresAt: Date.now() + 600_000, card: null } }) as never }) },
+    }
+    const fa = flow(A, port)
+    await fa.until('ready')
+    expect(fa.state()).toMatchObject({ card: { qr: 'SMALL', compact: true } })
+    // the connection goes: the full code, at once
+    connectivity.set({ ...connectivity.get(), carrier: 'unreachable' })
+    for (let i = 0; i < 100 && (fa.state() as { card?: { qr?: string } }).card?.qr !== 'FULL'; i++) await tick()
+    expect(fa.state()).toMatchObject({ name: 'ready', card: { qr: 'FULL', compact: false } })
+    expect(fa.rows()).toContain('ready.reach.lost')
+    expect(asked).toEqual([{ card: false }, { card: true }])
+    // a full code stays when the connection comes back and goes again
+    connectivity.set({ ...connectivity.get(), carrier: 'connected' })
+    await tick()
+    connectivity.set({ ...connectivity.get(), network: 'offline' })
+    for (let i = 0; i < 20; i++) await tick()
+    expect(asked.length).toBe(2)
+    expect(fa.state()).toMatchObject({ name: 'ready', card: { qr: 'FULL' } })
+    // a smaller code stays while a connection is only being opened (a wire per enactment): no new code
+    const c2 = writableStore<Connectivity>({ ...connectivity.get(), network: 'online', carrier: 'connected' })
+    const before = asked.length
+    const fb = flow(A, { ...port, stores: { ...port.stores, connectivity: c2 } })
+    await fb.until('ready')
+    expect(fb.state()).toMatchObject({ card: { qr: 'SMALL', compact: true } })
+    c2.set({ ...c2.get(), carrier: 'connecting' })
+    for (let i = 0; i < 20; i++) await tick()
+    expect(asked.length).toBe(before + 1)
+    expect(fb.state()).toMatchObject({ name: 'ready', card: { qr: 'SMALL' } })
+    expect(fb.rows()).not.toContain('ready.reach.lost')
+  })
+
   it('over a port double: every step of the scanner decided against the newest state of its ceremony', async () => {
     const { devices } = await world(2)
     const [A] = devices as [LoopbackDevice]
@@ -1915,7 +1955,7 @@ describe('verify transitions, the connection ceremony without a carrier', () => 
     }
     await settle()
     // the responder's carrier is in reach: the code at once comes from the missing relay, not from the carrier
-    expect(carrierReach(B.port)).toBe('ok')
+    expect(['ok', 'pending']).toContain(carrierReach(B.port))
     const fa = flow(A)
     const fb = flow(B)
     await fa.until('ready')

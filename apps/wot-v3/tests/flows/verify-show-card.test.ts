@@ -7,9 +7,9 @@ import { writableStore } from '../../src/port'
 import type { AppPort, Connectivity } from '../../src/port'
 
 describe('the card in the shown code', () => {
-  it('only a carrier in reach drops it; offline, unreachable, none and not known keep it', () => {
+  it('only a connected carrier drops it; pending, offline, unreachable, none and not known keep it', () => {
     expect(showCardFor('ok')).toBe(false)
-    for (const r of ['offline', 'unreachable', 'none', undefined] as const) expect(showCardFor(r)).toBe(true)
+    for (const r of ['pending', 'offline', 'unreachable', 'none', undefined] as const) expect(showCardFor(r)).toBe(true)
   })
 
   it('the executor shows with the decision of the connectivity at that moment', async () => {
@@ -21,10 +21,23 @@ describe('the card in the shown code', () => {
       trust: { showCard: (input: unknown) => (asked.push(input), { actId: 'x', done: Promise.resolve({ ok: true, value: { qr: 'Q', expiresAt: 1, card: null } }) }) },
     } as unknown as AppPort
     const run = verifyExecutor(port, { scanner: {} as never, clock: { now: () => 0 } as never }, { current: null })
-    for (const [c, card] of [[{ network: 'online', carrier: 'connected' }, false], [{ network: 'offline', carrier: 'connected' }, true], [{ network: 'online', carrier: 'unreachable' }, true], [{ network: 'online', carrier: 'not-configured' }, true]] as const) {
+    const cases = [
+      [{ network: 'online', carrier: 'connected' }, false],
+      [{ network: 'unknown', carrier: 'connected' }, false],
+      // not confirmed: a connection opening, or none opened yet; the code keeps the card
+      [{ network: 'online', carrier: 'connecting' }, true],
+      [{ network: 'unknown', carrier: 'connecting' }, true],
+      [{ network: 'online', carrier: 'idle' }, true],
+      [{ network: 'offline', carrier: 'connected' }, true],
+      [{ network: 'online', carrier: 'unreachable' }, true],
+      [{ network: 'online', carrier: 'not-configured' }, true],
+    ] as const
+    for (const [c, card] of cases) {
       connectivity.set({ ...base, ...c })
-      await run({ id: 'ver.show', run: 1 } as never)
-      expect(asked.at(-1)).toEqual({ card })
+      const r = await run({ id: 'ver.show', run: 1 } as never)
+      expect(asked.at(-1), JSON.stringify(c)).toEqual({ card })
+      // the result says whether the code went without the card
+      expect(r).toMatchObject({ ok: true, value: { compact: !card } })
     }
   })
 })
