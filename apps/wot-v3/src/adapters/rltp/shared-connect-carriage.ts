@@ -149,8 +149,20 @@ const owes = (v: SharedConnectView): boolean => v.outbox.length > 0 && (v.status
  *    whenever the last attempt lies far enough back (SC_RETRY_MIN_MS at least, then as long as the
  *    obligation was old at that attempt) or never happened, until SC_OWED_MS after the close. The
  *    socket's end is a timeout; the retries end with the rule.
- *  - Closed otherwise: SC_LINGER_MS. */
+ *  - Closed otherwise: SC_LINGER_MS.
+ *  And the inviter's wire at least while its link lives (`wantedUntil`): a second scanner is answered. */
 function wantedUntil(v: SharedConnectView, now: number, lastAttempt: number | undefined, attempt: Run | undefined): number | null {
+  const wanted = wantedFor(v, now, lastAttempt, attempt)
+  // the inviter's code answers while its link lives, also after its enactment closed: a second proposal on the
+  // used code gets the library's decline (lib 0.46) instead of silence, so the wire stays until the link's end
+  if (v.role === 'inviter') {
+    const live = proposalValidUntil(v.link)
+    if (now < live) return wanted === null ? live : Math.max(wanted, live)
+  }
+  return wanted
+}
+
+function wantedFor(v: SharedConnectView, now: number, lastAttempt: number | undefined, attempt: Run | undefined): number | null {
   if (v.status === 'open') {
     const live = proposalValidUntil(v.link)
     const answered = v.theirDid !== null
