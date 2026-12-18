@@ -482,6 +482,23 @@ describe('the wire over the mediator double', () => {
     close(alice, bob, wireA, wireB)
   })
 
+  it('a conclusion of more than 100 documents is acknowledged in messages-received of at most 100 ids each, so the mediator takes every ack', async () => {
+    const med = mediatorDouble()
+    const { A, alice, bob, wireA, wireB, clock, flush } = await pair(med)
+    const n = 230
+    for (let i = 0; i < n; i++) bob.submit(sealBytes(), clock.now())
+    await bob.settle()
+    await flush()
+    const c = alice.collect(clock.now())
+    expect(c.items).toHaveLength(n)
+    alice.conclude(c, clock.now())
+    await alice.settle()
+    await flush()
+    expect(alice.ackState().pending).toHaveLength(0)
+    expect(await med.ackedBy(A.ids.conn.did)).toHaveLength(n)
+    close(alice, bob, wireA, wireB)
+  }, 60_000)
+
   it('an ack on a closed socket, or one whose socket dies while it is sent, fails; the intent stays and the next advance sends it', async () => {
     const med = mediatorDouble()
     const { A, alice, bob, wireA, wireB, clock, flush } = await pair(med)
