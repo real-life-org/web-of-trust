@@ -9,7 +9,7 @@ import type { AppPort, BackRead, BackShow, CardPreview, Connection, ConnectionId
 import { ready, revision, secret, writableStore } from '../../src/port'
 import { virtualClock } from '../../src/platform/fake'
 import type { FakeScanner } from '../../src/platform/fake'
-import { BACK_AFTER_MS, verify, verifyStart, VERIFY_TABLE, WAIT_LONG_MS, type VerifyEvent, type VerifyState } from '../../src/flows/verify'
+import { BACK_AFTER_MS, COMPACT_GRACE_MS, verify, verifyStart, VERIFY_TABLE, WAIT_LONG_MS, type VerifyEvent, type VerifyState } from '../../src/flows/verify'
 import { createFlowRunner, type FlowRunner } from '../../src/hooks/flow-runner'
 import { bundleEvent, carrierReach, verifyExecutor, verifyLifetime } from '../../src/hooks/verify'
 import { connectionOf } from '../../src/adapters/rltp/projection'
@@ -1157,44 +1157,77 @@ describe('verify transitions, the connection ceremony without a carrier', () => 
     expect(fb.rows()).toContain('connecting.bundle.complete')
   }, 60_000)
 
-  it('the smaller code is shown again with the card once the carrier is no longer confirmed; a full code stays', async () => {
+  it('one invitation, two renderings: the full code first, the smaller one while its own wire holds, the full one again for good on a loss, after the grace, or on "connect without internet"', async () => {
     const { devices } = await world(2)
     const [A] = devices as [LoopbackDevice]
+    const clockA = A.platform.clock as unknown as { advance(ms: number): void }
     const tick = () => new Promise((r) => setTimeout(r, 0))
-    const connectivity = writableStore<Connectivity>({ ...A.port.stores.connectivity.get(), network: 'online', carrier: 'connected' })
-    const asked: unknown[] = []
-    const port: AppPort = {
-      ...A.port,
-      stores: { ...A.port.stores, connectivity },
-      trust: { ...A.port.trust, showCard: (input?: { card?: boolean }) => (asked.push(input), { actId: 'x' as never, done: Promise.resolve({ ok: true, value: { qr: input?.card === false ? 'SMALL' : 'FULL', expiresAt: Date.now() + 600_000, card: null } }) as never }) },
+    const settle = async (ok: () => boolean) => {
+      for (let i = 0; i < 100 && !ok(); i++) await tick()
     }
-    const fa = flow(A, port)
-    await fa.until('ready')
-    expect(fa.state()).toMatchObject({ card: { qr: 'SMALL', compact: true } })
-    // the connection goes: the full code, at once
-    connectivity.set({ ...connectivity.get(), carrier: 'unreachable' })
-    for (let i = 0; i < 100 && (fa.state() as { card?: { qr?: string } }).card?.qr !== 'FULL'; i++) await tick()
-    expect(fa.state()).toMatchObject({ name: 'ready', card: { qr: 'FULL', compact: false } })
-    expect(fa.rows()).toContain('ready.reach.lost')
-    expect(asked).toEqual([{ card: false }, { card: true }])
-    // a full code stays when the connection comes back and goes again
-    connectivity.set({ ...connectivity.get(), carrier: 'connected' })
+    let shows = 0
+    const base = { ...A.port.stores.connectivity.get(), network: 'online' as const, carrier: 'connected' as const }
+    const open = async (invitations: Record<string, 'connected' | 'connecting' | 'unreachable'>) => {
+      const connectivity = writableStore<Connectivity>({ ...base, invitations })
+      const port: AppPort = {
+        ...A.port,
+        stores: { ...A.port.stores, connectivity },
+        trust: { ...A.port.trust, showCard: () => (shows++, { actId: 'x' as never, done: Promise.resolve({ ok: true, value: { qr: 'FULL', expiresAt: Date.now() + 600_000, card: 'e1', compact: 'SMALL' } }) as never }) },
+      }
+      const f = flow(A, port)
+      await f.until('ready')
+      return { f, connectivity, set: (c: Partial<Connectivity>) => connectivity.set({ ...connectivity.get(), ...c }) }
+    }
+    const qr = (f: Flow) => (f.state() as { card?: { qr?: string } }).card?.qr
+
+    // the full code at once; the smaller one once the invitation's own wire is connected
+    const a = await open({})
+    expect(qr(a.f)).toBe('FULL')
+    a.set({ invitations: { e1: 'connecting' } })
+    for (let i = 0; i < 10; i++) await tick()
+    expect(qr(a.f)).toBe('FULL')
+    a.set({ invitations: { e1: 'connected' } })
+    await settle(() => qr(a.f) === 'SMALL')
+    expect(a.f.rows()).toContain('ready.compact')
+    // reconnecting: the smaller code stays within the grace, and stays when the wire comes back
+    a.set({ invitations: { e1: 'connecting' } })
+    await settle(() => a.f.rows().includes('ready.compact.grace'))
+    a.set({ invitations: { e1: 'connected' } })
     await tick()
-    connectivity.set({ ...connectivity.get(), network: 'offline' })
-    for (let i = 0; i < 20; i++) await tick()
-    expect(asked.length).toBe(2)
-    expect(fa.state()).toMatchObject({ name: 'ready', card: { qr: 'FULL' } })
-    // a smaller code stays while a connection is only being opened (a wire per enactment): no new code
-    const c2 = writableStore<Connectivity>({ ...connectivity.get(), network: 'online', carrier: 'connected' })
-    const before = asked.length
-    const fb = flow(A, { ...port, stores: { ...port.stores, connectivity: c2 } })
-    await fb.until('ready')
-    expect(fb.state()).toMatchObject({ card: { qr: 'SMALL', compact: true } })
-    c2.set({ ...c2.get(), carrier: 'connecting' })
-    for (let i = 0; i < 20; i++) await tick()
-    expect(asked.length).toBe(before + 1)
-    expect(fb.state()).toMatchObject({ name: 'ready', card: { qr: 'SMALL' } })
-    expect(fb.rows()).not.toContain('ready.reach.lost')
+    clockA.advance(COMPACT_GRACE_MS)
+    await settle(() => a.f.rows().includes('ready.compact.grace.back'))
+    expect(qr(a.f)).toBe('SMALL')
+    // reconnecting beyond the grace: the full code, for good
+    a.set({ invitations: { e1: 'connecting' } })
+    await settle(() => (a.f.state() as { graceRun?: number }).graceRun !== undefined)
+    clockA.advance(COMPACT_GRACE_MS)
+    await settle(() => qr(a.f) === 'FULL')
+    expect(a.f.rows()).toContain('ready.compact.grace.over')
+    a.set({ invitations: { e1: 'connected' } })
+    for (let i = 0; i < 10; i++) await tick()
+    expect(qr(a.f)).toBe('FULL')
+
+    // the carrier lost while the smaller code shows: the full code at once, for good
+    const b = await open({ e1: 'connected' })
+    await settle(() => qr(b.f) === 'SMALL')
+    b.set({ network: 'offline' })
+    await settle(() => qr(b.f) === 'FULL')
+    expect(b.f.rows()).toContain('ready.compact.lost')
+    b.set({ network: 'online' })
+    for (let i = 0; i < 10; i++) await tick()
+    expect(qr(b.f)).toBe('FULL')
+
+    // "connect without internet": the full code of the same invitation, no new code, for good
+    const c = await open({ e1: 'connected' })
+    await settle(() => qr(c.f) === 'SMALL')
+    const before = shows
+    c.f.send({ type: 'fullCode' })
+    expect(qr(c.f)).toBe('FULL')
+    expect(c.f.rows()).toContain('ready.fullCode')
+    c.set({ invitations: { e1: 'connected' }, lastReceiveAt: 1 })
+    for (let i = 0; i < 10; i++) await tick()
+    expect(qr(c.f)).toBe('FULL')
+    expect(shows).toBe(before)
   })
 
   it('over a port double: every step of the scanner decided against the newest state of its ceremony', async () => {

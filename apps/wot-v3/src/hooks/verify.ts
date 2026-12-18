@@ -6,7 +6,7 @@ import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import type { AppError, AppPort, ContactId, EncounterOutcome, Result, Verification } from '../port'
 import type { Platform } from '../platform/ports'
 import type { EffectResult } from '../flows/machine'
-import { showCardFor, verify, verifyStart, type CaptureFollow, type Reach, type VerifyEffect, type VerifyEvent, type VerifyState } from '../flows/verify'
+import { verify, verifyStart, type CaptureFollow, type Reach, type VerifyEffect, type VerifyEvent, type VerifyState } from '../flows/verify'
 import { createFlowRunner, type FlowRunner } from './flow-runner'
 import { untilFront, untilTime } from './until'
 import { usePlatform, usePort } from './context'
@@ -118,12 +118,8 @@ export function verifyExecutor(
    *  lifetime that ended. Aborting ends only the screen's waiting, never an act already at the core */
   return async (e: VerifyEffect, signal: AbortSignal = new AbortController().signal): Promise<EffectResult> => {
     switch (e.id) {
-      case 'ver.show': {
-        const card = showCardFor(carrierReach(port))
-        const r = await port.trust.showCard({ card }).done
-        // the flow keeps whether the code it shows went without the card (it shows the full one again on a lost carrier)
-        return fromResult(r.ok ? { ok: true, value: { ...r.value, compact: !card } } : r)
-      }
+      case 'ver.show':
+        return fromResult(await port.trust.showCard().done)
       case 'ver.expire':
         return untilTime(platform.clock, e.at, signal)
       case 'ver.wait':
@@ -240,7 +236,7 @@ export function bundleEvent(port: AppPort): VerifyEvent | null {
       { status: c.status, contactId: c.contactId, name: c.name, camera: c.camera, accepted: c.accepted, backShown: c.backShown, relayed: c.relayed, expiresAt: c.expiresAt, decision: c.decision, recognized: c.recognized },
     ]),
   )
-  return { type: 'bundle', verifications, aliases, decisions: open, proposals, connections, reach: carrierReach(port) }
+  return { type: 'bundle', verifications, aliases, decisions: open, proposals, connections, reach: carrierReach(port), wires: port.stores.connectivity.get().invitations ?? {} }
 }
 
 export interface VerifyFlow {

@@ -13,10 +13,18 @@ export interface ShownCard {
   readonly expiresAt: number
   /** the card's instance (E9); null where it is shown without a carrier offer */
   readonly card: CardRef | null
-  /** shown without this side's card (the smaller code, `showCardFor`): its scanner has no back-code, so the
-   *  code is shown again with the card once the carrier is lost */
-  readonly compact?: boolean
+  /** the same invitation without this side's card (a smaller code; null or absent where there may be none). The
+   *  screen shows it (`qr`) while the invitation's own wire holds; its scanner then answers through the carrier */
+  readonly compact?: string | null
+  /** the full code, with the card: the scanner's way back without a network (`qr` once it is shown) */
+  readonly full?: string
+  /** the full code for the rest of this code's life: the person chose "connect without internet", or the wire
+   *  failed once while the smaller code showed (no switching back and forth) */
+  readonly pinned?: boolean
 }
+
+/** An invitation's own wire to the carrier, as the connectivity names it (port Connectivity.invitations) */
+export type InvitationWire = 'connected' | 'connecting' | 'unreachable'
 
 /** An open encounter-confirm as the bundle event names it: the card it answers (E9) and the name. */
 export interface IncomingRef {
@@ -57,11 +65,8 @@ export type ScanErrorCode = Extract<RefusalCode, 'card-invalid' | 'card-self' | 
  *  every value but `none`. */
 export type Reach = 'ok' | 'pending' | 'offline' | 'unreachable' | 'none'
 const inReach = (r: Reach | undefined): boolean => r === undefined || r === 'ok' || r === 'pending'
-/** Whether the shown code carries this side's card. Only where the carrier is connected (`ok`, confirmed) can it
- *  be left out (a smaller code that low-cost cameras read): the card then travels in the issue step. Anything
- *  else, `pending` and not known included, keeps it: the card in the code is the way back for a scanner without
- *  a carrier. A smaller code is shown again with the card once the carrier is lost (`ready.reach.lost`). */
-export const showCardFor = (r: Reach | undefined): boolean => r !== 'ok'
+/** How long the smaller code stays while its invitation's wire is reconnecting; then the full code, for good */
+export const COMPACT_GRACE_MS = 8_000
 
 /** Where a card came in (#489, kept up to the issuance for #487): the app's own camera, a link the
  *  app was opened with (another camera, a messenger), or typed. */
@@ -91,6 +96,8 @@ interface Base {
   readonly connections?: Readonly<Record<string, ConnectionState>>
   /** how a request of this device travels, as the last bundle's connectivity says (`Reach`) */
   readonly reach?: Reach
+  /** each open invitation's own wire, by connection id, as the last bundle's connectivity says */
+  readonly wires?: Readonly<Record<string, InvitationWire>>
 }
 
 /** Where the scanner's wait stands: `unknown` (its ceremony is not in a bundle yet: no answer either way),
@@ -104,7 +111,7 @@ export type ScannerPhase = 'unknown' | 'wait' | 'link' | 'foreign' | 'accepted'
 
 export type VerifyState =
   | (Base & { readonly name: 'showing'; readonly error: boolean })
-  | (Base & { readonly name: 'ready'; readonly hint: ReadyHint | null })
+  | (Base & { readonly name: 'ready'; readonly hint: ReadyHint | null; readonly graceRun?: number })
   | (Base & { readonly name: 'cameraChecking' })
   | (Base & { readonly name: 'cameraExplain' })
   | (Base & { readonly name: 'scanning' })
@@ -167,6 +174,8 @@ export type VerifyEvent =
   | { readonly type: 'yes' }
   | { readonly type: 'notThem' }
   | { readonly type: 'keepWaiting' }
+  /** "connect without internet": the full code of the same invitation, for the rest of its life */
+  | { readonly type: 'fullCode' }
   | { readonly type: 'showCode' }
   | { readonly type: 'accept' }
   /** the shower says no to a proposal: the other side is told */
@@ -189,6 +198,7 @@ export type VerifyEvent =
       readonly proposals?: readonly ProposalRef[]
       readonly connections?: Readonly<Record<string, ConnectionState>>
       readonly reach?: Reach
+      readonly wires?: Readonly<Record<string, InvitationWire>>
     }
 
 export type VerifyEffect =
@@ -241,7 +251,12 @@ export const VERIFY_TABLE: readonly Row[] = [
   row('showing.result.failed', 'result ver.show', 'showing{error}', 'free', '–'),
   row('showing.retry', 'retry', 'showing', 'free', '–', { effects: ['ver.show'] }),
   row('ready.expire', 'result ver.expire', 'showing', 'free', '–', { guard: 'card expired while the screen is open', effects: ['ver.show'] }),
-  row('ready.reach.lost', 'bundle', 'showing', 'free', 'the smaller code is dropped, a new one shown', { guard: 'the code was shown without the card and the carrier is lost (offline, unreachable, none); a connection being opened is not', effects: ['ver.show'] }),
+  row('ready.compact', 'bundle', 'ready{card: compact}', 'free', 'the same invitation, a smaller code', { guard: 'a smaller rendering exists, not pinned, the invitation\'s own wire connected, the carrier not lost' }),
+  row('ready.compact.lost', 'bundle', 'ready{card: full, pinned}', 'free', 'the same invitation, the full code for good', { guard: 'the smaller code shows and the carrier is lost or the invitation\'s wire is unreachable or gone' }),
+  row('ready.compact.grace', 'bundle', 'ready{graceRun}', 'free', '–', { guard: 'the smaller code shows and the invitation\'s wire is reconnecting', effects: ['ver.expire', 'ver.wait COMPACT_GRACE_MS'] }),
+  row('ready.compact.grace.over', 'result ver.wait', 'ready{card: full, pinned}', 'free', '–', { guard: 'the wire did not come back within the grace' }),
+  row('ready.compact.grace.back', 'result ver.wait', 'ready', 'free', '–', { guard: 'the wire came back within the grace' }),
+  row('ready.fullCode', 'fullCode', 'ready{card: full, pinned}', 'free', 'the same invitation, the full code for good', { guard: '"connect without internet"' }),
   row('ready.bundle.answered', 'bundle', 'confirmIncoming{card: null}', 'free', 'the decision stays open in the list and the conversation', { guard: 'an open encounter-confirm answers the shown card (E9): one card, one person' }),
   row('ready.scan', 'scan', 'cameraChecking', 'free', '–', { effects: ['cam.check'] }),
   row('ready.manual', 'manual', 'manualEntry', 'free', '–'),
@@ -386,7 +401,7 @@ type Next = DistOmit<S, keyof Base> & Partial<Base>
 
 /** what every state carries into the next, except `run` (review 509, #511): one list, checked by the
  *  compiler, so a field added to Base is carried by every transition or the build fails */
-const CARRIED = ['card', 'mutual', 'aliases', 'connections', 'reach'] as const satisfies readonly Exclude<keyof Base, 'run'>[]
+const CARRIED = ['card', 'mutual', 'aliases', 'connections', 'reach', 'wires'] as const satisfies readonly Exclude<keyof Base, 'run'>[]
 type Uncarried = Exclude<Exclude<keyof Base, 'run'>, (typeof CARRIED)[number]>
 const _everyBaseFieldCarried: [Uncarried] extends [never] ? true : never = true
 void _everyBaseFieldCarried
@@ -403,6 +418,25 @@ const show = (s: S, row: string): Out => emit(s, { name: 'showing', error: false
 const exit = (s: S, to: 'back' | 'chat', contactId: ContactId | null, row: string, deferred: DecisionId | null = null, recognized = false): Out =>
   goto(s, { name: 'exit', to, contactId, recognized, deferred }, row)
 const toLogin = (s: S, raw: string, row: string): Out => goto(s, { name: 'exit', to: 'login', raw, contactId: null, recognized: false, deferred: null }, row)
+/** the shown invitation's own wire (by its instance, the enactment id) */
+const wireOf = (s: S): InvitationWire | undefined => (s.card?.card ? s.wires?.[s.card.card] : undefined)
+
+/** Which rendering of the shown invitation the ready screen shows, decided on every bundle. One invitation, two
+ *  renderings, so every code a person saw stays valid. The smaller one only while the invitation's own wire is
+ *  connected and the carrier not lost; a wire that fails while it shows brings the full code back for good, and a
+ *  wire that is reconnecting keeps it for COMPACT_GRACE_MS. Null: nothing changes. */
+function rendering(s: Extract<S, { name: 'ready' }>): Out | null {
+  const c = s.card
+  if (!c || !c.full || typeof c.compact !== 'string' || c.pinned) return null
+  const wire = wireOf(s)
+  const lost = s.reach === 'offline' || s.reach === 'unreachable' || s.reach === 'none'
+  const small = c.qr === c.compact
+  if (!small) return wire === 'connected' && !lost ? goto(s, { name: 'ready', hint: s.hint, card: { ...c, qr: c.compact } }, 'ready.compact') : null
+  if (lost || wire === undefined || wire === 'unreachable') return goto(s, { name: 'ready', hint: s.hint, card: { ...c, qr: c.full, pinned: true } }, 'ready.compact.lost')
+  if (wire === 'connecting' && s.graceRun === undefined) return emit(s, { name: 'ready', hint: s.hint, graceRun: s.run + 1 }, 'ready.compact.grace', (r) => [{ id: 'ver.expire', run: r, at: c.expiresAt }, { id: 'ver.wait', run: r, ms: COMPACT_GRACE_MS }])
+  return null
+}
+
 /** back to ready: the card is shown again if it is still valid (the expiry timer restarts) */
 const toReady = (s: S, row: string, hint: ReadyHint | null = null): Out =>
   s.card ? emit(s, { name: 'ready', hint }, row, (r) => [{ id: 'ver.expire', run: r, at: s.card?.expiresAt ?? 0 }]) : show(s, row)
@@ -445,8 +479,9 @@ export function verifyTransition(s0: S, e: E): Out {
   const aliases = e.aliases ?? {}
   const connections = e.connections ?? {}
   const reach = e.reach ?? s0.reach
-  const same = now.join() === s0.mutual.join() && JSON.stringify(aliases) === JSON.stringify(s0.aliases ?? {}) && JSON.stringify(connections) === JSON.stringify(s0.connections ?? {}) && reach === s0.reach
-  const s = same ? s0 : ({ ...s0, mutual: now, aliases, connections, ...(reach === undefined ? {} : { reach }) } as S)
+  const wires = e.wires ?? s0.wires
+  const same = now.join() === s0.mutual.join() && JSON.stringify(aliases) === JSON.stringify(s0.aliases ?? {}) && JSON.stringify(connections) === JSON.stringify(s0.connections ?? {}) && reach === s0.reach && JSON.stringify(wires ?? {}) === JSON.stringify(s0.wires ?? {})
+  const s = same ? s0 : ({ ...s0, mutual: now, aliases, connections, ...(reach === undefined ? {} : { reach }), ...(wires === undefined ? {} : { wires }) } as S)
   const out = step(s, e)
   return out.row === null && out.state === s && s !== s0 ? { state: s, effects: [], row: null } : out
 }
@@ -456,8 +491,13 @@ function step(s: S, e: E): Out {
     case 'showing':
       if (isResult(e, s.run, 'ver.show')) {
         if (!e.result.ok) return goto(s, { name: 'showing', error: true }, 'showing.result.failed')
-        const card = e.result.value as ShownCard
-        return emit(s, { name: 'ready', hint: null, card }, 'showing.result.ok', (r) => [{ id: 'ver.expire', run: r, at: card.expiresAt }])
+        const shown = e.result.value as ShownCard
+        // the full code first, at once: the smaller one comes when the invitation's own wire holds (`ready.compact`)
+        const card: ShownCard = { ...shown, full: shown.qr }
+        const out = emit(s, { name: 'ready', hint: null, card }, 'showing.result.ok', (r) => [{ id: 'ver.expire', run: r, at: card.expiresAt }])
+        // the wire may hold already (a code shown again): the rendering is decided at once, with the same timer
+        const now = rendering(out.state as Extract<S, { name: 'ready' }>)
+        return now && now.effects.length === 0 ? { ...out, state: now.state } : out
       }
       if (e.type === 'retry' && s.error) return show(s, 'showing.retry')
       if (e.type === 'back') return exit(s, 'back', null, 'ready.back')
@@ -472,11 +512,18 @@ function step(s: S, e: E): Out {
         if (d) return goto(s, { name: 'confirmIncoming', card: null, contactId: d.contactId, decision: d.id, name2: d.name, busy: false, failed: false }, 'ready.bundle.answered')
         const proposed = proposedHere(s, e, 'ready.bundle.proposed')
         if (proposed) return proposed
-        // the smaller code once the carrier is lost (no network, not reachable, gone): shown again, with the card,
-        // the way back. A connection being opened (`pending`) is no loss: a wire per enactment opens while the code
-        // shows, and a new code would void the one being scanned
-        if (s.card?.compact && (s.reach === 'offline' || s.reach === 'unreachable' || s.reach === 'none')) return show(s, 'ready.reach.lost')
-        return stay(s)
+        return rendering(s) ?? stay(s)
+      }
+      if (isResult(e, s.run, 'ver.wait') && s.graceRun === s.run) {
+        // the wire did not come back within the grace: the full code, for good; else the smaller one stays
+        const c = s.card
+        if (c && c.full && c.qr !== c.full && wireOf(s) !== 'connected') return goto(s, { name: 'ready', hint: s.hint, card: { ...c, qr: c.full, pinned: true } }, 'ready.compact.grace.over')
+        return goto(s, { name: 'ready', hint: s.hint }, 'ready.compact.grace.back')
+      }
+      if (e.type === 'fullCode') {
+        const c = s.card
+        if (!c || !c.full) return stay(s)
+        return goto(s, { name: 'ready', hint: s.hint, card: { ...c, qr: c.full, pinned: true } }, 'ready.fullCode')
       }
       if (e.type === 'scan') return emit(s, { name: 'cameraChecking' }, 'ready.scan', (r) => [{ id: 'cam.check', run: r }])
       if (e.type === 'manual') return goto(s, { name: 'manualEntry', text: '' }, 'ready.manual')

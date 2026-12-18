@@ -18,6 +18,8 @@ const S: Record<string, VerifyState> = {
   showing: { ...base, card: null, name: 'showing', error: false },
   'showing-error': { ...base, card: null, name: 'showing', error: true },
   ready: { ...base, name: 'ready', hint: null },
+  // the smaller rendering of the same invitation while its wire holds, with "connect without internet"
+  'ready-compact': { ...base, name: 'ready', hint: null, card: { ...card, qr: sample('HARNESSSAMPLECOMPACTCODE', 420), full: card.qr, compact: sample('HARNESSSAMPLECOMPACTCODE', 420) } },
   'ready-already-captured': { ...base, name: 'ready', hint: 'already-captured' },
   'ready-nothing-open': { ...base, name: 'ready', hint: 'nothing-open' },
   cameraChecking: { ...base, name: 'cameraChecking' },

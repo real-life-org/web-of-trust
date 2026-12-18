@@ -122,10 +122,10 @@ export interface ReportStatus {
 
 export interface TrustCommands {
   // Encounter
-  /** `card`: the card's instance where it is shown with a carrier offer (VTI §1c), else null. Input `card: false`:
-   *  the code leaves this side's card out, a smaller code (the flow decides, `showCardFor`); the scanner then has
-   *  no back-code and the connection completes through the carrier */
-  showCard(input?: { readonly card?: boolean }): IntentHandle<{ qr: string; expiresAt: number; card: CardRef | null }>
+  /** `card`: the card's instance where it is shown with a carrier offer (VTI §1c), else null. `compact`: the same
+   *  invitation without this side's card (a smaller code), where there may be one; the verify flow shows it while
+   *  the invitation's own wire holds, and the full code (the scanner's way back without a network) otherwise */
+  showCard(): IntentHandle<{ qr: string; expiresAt: number; card: CardRef | null; compact?: string | null }>
   /** pure, no commit */
   previewCard(raw: string): Promise<Result<CardPreview>>
   /** `origin`: where the code came in; only a code this device's camera read counts as read in one

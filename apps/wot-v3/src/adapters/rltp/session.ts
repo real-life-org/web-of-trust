@@ -116,6 +116,8 @@ export interface Session {
   readonly queued: ReadStore<number>
   /** how the carrier carries the relationships (a custody carrier; none for one that takes documents) */
   readonly carriage: ReadStore<Carriage>
+  /** each open shared-connect enactment's own wire state (shared-connect-carriage.ts `wires`) */
+  readonly invitations: ReadStore<Readonly<Record<string, 'connected' | 'connecting' | 'unreachable'>>>
   quiesce(): Promise<void>
   seal(): void
   /** ends the opening: resolves once the holder's running operation finished and the stores are closed */
@@ -2052,6 +2054,7 @@ async function build(deps: SessionDeps, r: { store: HolderStore; app: AppDb; sea
     },
     queued,
     carriage: deps.transport.kind === 'custody' ? deps.transport.carriage : writableStore<Carriage>({ contacts: {}, open: 0, lastReceiveAt: null }),
+    invitations: sharedConnect?.wires ?? writableStore<Readonly<Record<string, 'connected' | 'connecting' | 'unreachable'>>>({}),
     async quiesce() {
       await end()
       // a failed close is tried again by close()

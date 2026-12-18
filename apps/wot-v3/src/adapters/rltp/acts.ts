@@ -240,9 +240,9 @@ export const ACTS: Partial<Record<CommandName, ActSpec>> = {
       // the link on the app's own host: a camera scan opens the app (an app link), a page explains the code
       // to someone without it; the flow stays the registered URI
       // a smaller code: the messaging identity without the `.A` segment (nothing of this ceremony is signed for
-      // assertionMethod under it; Keyring and Consensual read .V.E, checked 17 Dec 2026), and without the card where
-      // the flow says the carrier is in reach (`i.card === false`; lib: the card then travels in the issue step)
-      return h.sharedConnectShow({ relays: (ctx.relays ?? []).map((r) => ({ ...r })), minutes: CODE_MINUTES, channel: 'displayed', origin: LINK_ORIGIN, assertion: false, ...(i.card === false ? { card: false } : {}), ...(await ownName(h)), ...(carrier ? { carrier } : {}) }, o)
+      // assertionMethod under it; Keyring and Consensual read .V.E, checked 17 Dec 2026). The code carries the card;
+      // the adapter adds the same invitation without it (`compact`) for the flow to show while its wire holds
+      return h.sharedConnectShow({ relays: (ctx.relays ?? []).map((r) => ({ ...r })), minutes: CODE_MINUTES, channel: 'displayed', origin: LINK_ORIGIN, assertion: false, ...(await ownName(h)), ...(carrier ? { carrier } : {}) }, o)
     },
     outcome: (events, i) => {
       const link = ev(events, 'sharedconnect.shown')[0]
