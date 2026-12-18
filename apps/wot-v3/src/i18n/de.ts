@@ -304,6 +304,7 @@ export const de: Translations = {
     connectYes: 'Ja, verbinden',
     connectNo: 'Nein, ablehnen',
     connectNameNote: 'Der Name ist selbst angegeben.',
+    connectNoNameNote: 'Die andere App schickt keinen Namen.',
     connectWaitTitle: 'Warte auf {name} …',
     connectWaitBody: '{name} bestätigt gerade auf dem eigenen Gerät.',
     connectWaitLong: 'Noch keine Antwort. Der Code gilt zehn Minuten; danach bitte neu scannen.',
