@@ -17,6 +17,7 @@ type View = { id: string; link: { exp: number }; theirPair: string | null; role:
 type H = {
   sharedConnectShow(input: object, opts: object): Promise<Res>
   sharedConnectPropose(input: object, opts: object): Promise<Res>
+  sharedConnectBack(input: object, opts: object): Promise<Res>
   sharedConnectReceive(doc: unknown, sender: string, when: number): Promise<Res>
   sharedConnect(): Promise<View[]>
   decide(promptId: string, choice: 'accept' | 'decline', opts: object): Promise<Res>
@@ -193,6 +194,40 @@ describe('shared-connect carriage', () => {
     // the first enactment is untouched, and nobody else got a contact
     expect((await A.h.sharedConnect()).map((v) => v.status)).toEqual(['complete'])
     expect((await C.h.contacts()).length).toBe(0)
+    for (const s of [A, B, C]) s.carriage.stop()
+  })
+
+  it('a second scanner that showed its back-code offline while the first request is still open: declined as a used code, its local contact kept', async () => {
+    const x = await setup()
+    const { med, clock, A, B } = x
+    // the first request is open: B proposed, A's person has not decided
+    await untilPending(x)
+    expect(of(A, 'sharedconnect.pending').length).toBe(1)
+    // C scans the same code with its camera but cannot send; it shows its proposal back as a code, which opens
+    // its contact from A's card in the link
+    const C = await side(med, clock)
+    C.failSends = true
+    const link = String(of(A, 'sharedconnect.shown')[0]?.link)
+    expect((await C.h.sharedConnectPropose({ link, relays: RELAYS(med), channel: 'scan', name: 'Cem' }, opts(clock))).ok).toBe(true)
+    await flush(med, A, B, C)
+    const [vC0] = await C.h.sharedConnect()
+    expect((await C.h.sharedConnectBack({ id: vC0?.id }, opts(clock))).ok).toBe(true)
+    expect((await C.h.contacts()).length).toBe(1)
+    // C is online again: its proposal reaches A, which answers it as a used code; A's open request is untouched
+    C.failSends = false
+    clock.advance(1000)
+    await C.restart()
+    for (let i = 0; i < 8 && (await C.h.sharedConnect())[0]?.status === 'open'; i++) {
+      clock.advance(1000)
+      await flush(med, A, B, C)
+    }
+    const [vC] = await C.h.sharedConnect()
+    expect(vC?.status).toBe('declined')
+    expect(vC?.decline?.spent).toBe(true)
+    expect(vC?.contactId).not.toBeNull()
+    expect((await C.h.contacts()).length).toBe(1)
+    const [vA] = await A.h.sharedConnect()
+    expect([vA?.status, vA?.promptId !== null]).toEqual(['open', true])
     for (const s of [A, B, C]) s.carriage.stop()
   })
 

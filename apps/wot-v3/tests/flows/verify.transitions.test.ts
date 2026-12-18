@@ -1276,6 +1276,11 @@ describe('verify transitions, the connection ceremony without a carrier', () => 
     await used.fa.until('connecting')
     used.set({ status: 'declined', spent: true }, 3)
     expect(await used.fa.until('declined')).toMatchObject({ spent: true, kept: false })
+    // ... and where its back-code opened a contact here, the contact stays (kept) beside spent
+    const usedKept = await run({})
+    await usedKept.fa.until('connecting')
+    usedKept.set({ status: 'declined', spent: true, contactId: 'c-cem' as ContactId }, 3)
+    expect(await usedKept.fa.until('declined')).toMatchObject({ spent: true, kept: true })
 
     // B1: the acceptance arrives over the carrier while the scanner waits (still open, the rest under way):
     // no back-code after the wait, the rest is awaited; then complete
