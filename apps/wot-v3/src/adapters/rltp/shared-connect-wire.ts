@@ -45,7 +45,7 @@
 import { ed25519, x25519 } from '@noble/curves/ed25519.js'
 import { authenticateToMediator, identityOfKid, MediatorSession } from '@openvtc/vti-didcomm-js'
 import { decodeEnvelope, pack as tspPack, packAccept, packInvite, packRouted, unpack as tspUnpack } from '@openvtc/vti-tsp-js'
-import { hkdf, sharedConnect as sc } from '@real-life/trust-protocol'
+import { hkdf, sharedConnect as sc, sharedConnectCarriage as cc } from '@real-life/trust-protocol'
 import type { KeyProvider } from '@real-life/trust-protocol'
 import type { DeviceTimers } from './transport'
 import type { WireConfig, WireRefusal } from './wire'
@@ -134,8 +134,11 @@ export interface SharedConnectWireConfig {
   /** the link's expiry (seconds since the epoch): a first contact from a sender never seen is taken
    *  only while the link is live (with the ceremony's clock tolerance) */
   readonly exp: number
-  /** the counterpart the responder already knows (the link's `_from`); the inviter learns its
-   *  counterpart from the first frame */
+  /** which side this wire carries: the responder takes frames from its counterpart alone, the inviter from
+   *  its counterpart any time and from a first contact while the link lives (lib CarriageGate) */
+  readonly role: 'inviter' | 'responder'
+  /** the counterpart as the holder's view names it (`theirDid`): the link's `_from` for the responder, the
+   *  sender whose proposal the holder took for the inviter (also after a restart); absent until known */
   readonly peerDid?: string
   /** every frame goes routed through the mediator (an outer message to the mediator with the
    *  counterpart as the route), not as a direct frame: the form for a relay that is not this build's
@@ -145,7 +148,7 @@ export interface SharedConnectWireConfig {
   readonly clock: DeviceTimers
   /** a document for the holder, with the TSP sender the wire verified; a rejection means the holder did
    *  not take it: the frame is not acknowledged and the mediator delivers it again */
-  readonly onDocument: (doc: unknown, senderDid: string) => void | Promise<void>
+  readonly onDocument: (doc: unknown, senderDid: string) => unknown
   readonly onState?: (s: 'connected' | 'connecting' | 'unreachable') => void
   /** the mediator refused a frame this wire sent (its problem report, by code): what was on the socket
    *  is not carried; the caller sends again or gives the enactment up */
@@ -197,11 +200,8 @@ export async function openSharedConnectWire(cfg: SharedConnectWireConfig): Promi
   }
   const refuse = (detail: string, sender?: string) => cfg.report?.({ code: detail.startsWith('direct/') ? 'wire-deposit-refused' : 'wire-frame-refused', detail, ...(sender !== undefined ? { sender } : {}) })
 
-  /** senders seen, by their long form where one came (a did:peer:4 short form resolves against it) */
-  const knownVids = new Set<string>()
-  /** senders in a relationship (an XRFI answered, or the link's counterpart) */
-  const relationship = new Set<string>()
-  if (cfg.peerDid) relationship.add(cfg.peerDid)
+  // who sent a frame and whether it is taken: the library decides (CarriageGate); this wire only carries
+  const gate = new cc.CarriageGate({ role: cfg.role, exp: cfg.exp, ...(cfg.peerDid ? { counterpart: cfg.peerDid } : {}), now: () => clock.now() })
   // the registry's TSP binding envelope by default: a counterpart that reads only envelopes (Keyring)
   // sees a bare document as no Trust Task at all, silently; a sender that wrote bare gets bare back
   type Form = 'bare' | 'envelope'
@@ -213,13 +213,6 @@ export async function openSharedConnectWire(cfg: SharedConnectWireConfig): Promi
   let reconnectTimer: (() => void) | null = null
   let backoff = 0
   let busy = 0
-  const live = () => clock.now() / 1000 < cfg.exp + sc.CLOCK_TOLERANCE_S
-
-  const peerOf = async (vid: string) => {
-    const peer = await sc.parsePeer(vid, knownVids)
-    if (peer && vid !== sc.peer4Short(vid)) knownVids.add(vid)
-    return peer
-  }
 
   // frames one after another
   let queue: Promise<void> = Promise.resolve()
@@ -236,19 +229,18 @@ export async function openSharedConnectWire(cfg: SharedConnectWireConfig): Promi
     if (closed) return
     let senderVid = ''
     try { senderVid = decodeEnvelope(qb2).envelope.sender ?? '' } catch { /* no envelope */ }
-    const peer = await peerOf(senderVid)
-    if (!peer) { refuse('not-a-peer-did'); return }
-    if (cfg.peerDid && !sc.sameVid(peer.did, cfg.peerDid)) { refuse('not-the-counterpart'); return }
+    const seen = await gate.sender(senderVid)
+    if (!seen.ok) { refuse(seen.reason); return }
+    const peer = seen.peer
     let got
     try { got = await tspUnpack(qb2, { receiverDecryptionKey: keys.xSecret, senderSigningKey: peer.ed }) } catch { refuse('does-not-open', peer.did); return }
     if (!sc.sameVid(got.receiver, cfg.did)) { refuse('not-for-me', peer.did); return }
     if (got.messageType === 'control') {
       const kind = String(got.control?.controlType ?? 'unknown')
-      // a first contact from a sender never seen only while the link is live (the holder's checkPropose bounds the rest)
-      if (!live() && !relationship.has(peer.did)) { refuse('control-after-expiry', peer.did); return }
+      const taken = gate.opened(peer, kind.toLowerCase().includes('invite') ? 'invite' : 'control')
+      if (!taken.ok) { refuse('control-' + taken.reason, peer.did); return }
       cfg.trace?.(kind.toLowerCase().includes('accept') ? 'xrfa received' : kind.toLowerCase().includes('invite') ? 'xrfi received' : 'control other')
-      if (kind.toLowerCase().includes('invite')) {
-        relationship.add(peer.did)
+      if (taken.answer) {
         try {
           const acc = await packAccept(got.threadDigest, cfg.did, peer.did, { senderSigningKey: keys.edSecret, receiverEncryptionKey: peer.x })
           session?.sendBinary(acc.bytes)
@@ -257,7 +249,8 @@ export async function openSharedConnectWire(cfg: SharedConnectWireConfig): Promi
       return
     }
     if (got.messageType !== 'direct') { refuse('not-direct:' + String(got.messageType), peer.did); return }
-    if (!live() && !relationship.has(peer.did)) { refuse('direct-after-expiry', peer.did); return }
+    const taken = gate.opened(peer, 'direct')
+    if (!taken.ok) { refuse('direct-' + taken.reason, peer.did); return }
     let body: unknown
     try { body = JSON.parse(td.decode(got.payload)) } catch { refuse('not-json', peer.did); return }
     let doc = body
@@ -266,9 +259,9 @@ export async function openSharedConnectWire(cfg: SharedConnectWireConfig): Promi
       doc = (body as { document: unknown }).document
       form = 'envelope'
     }
-    relationship.add(peer.did)
     cfg.trace?.(`received ${receivedWord(doc)}`)
-    await cfg.onDocument(doc, peer.did)
+    // the holder's result goes to the gate as it is: a proposal the holder took makes the counterpart
+    gate.took(peer, await cfg.onDocument(doc, peer.did))
     // the form this sender gets its answers in: the one of a document the holder took from it
     forms.set(peer.did, form)
   }
@@ -312,7 +305,8 @@ export async function openSharedConnectWire(cfg: SharedConnectWireConfig): Promi
     // `session` is set after it, so a send meanwhile sees the wire down and the carriage sends later
     if (cfg.peerDid) {
       try {
-        const peer = await peerOf(cfg.peerDid)
+        const counterpart = await gate.sender(cfg.peerDid)
+        const peer = counterpart.ok ? counterpart.peer : null
         if (peer) {
           // the reply path (TSP §7.2.4): through the relay this wire is logged in at, to this identity,
           // as Keyring writes it; without it the inviter's accept has no route back
@@ -339,7 +333,9 @@ export async function openSharedConnectWire(cfg: SharedConnectWireConfig): Promi
     did: cfg.did,
     async send(to, docs) {
       if (closed) throw new Error('shared-connect wire closed')
-      const peer = await peerOf(to)
+      // the recipient's keys as the gate reads it (a short form against the long forms this enactment holds)
+      const read = await gate.sender(to)
+      const peer = read.ok ? read.peer : null
       if (!peer) throw new Error('shared-connect: the recipient is no peer DID this wire knows')
       const s = session
       if (!s?.isOpen) throw new Error('shared-connect wire is down')

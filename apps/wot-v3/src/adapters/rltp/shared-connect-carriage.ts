@@ -210,7 +210,8 @@ export function createSharedConnectCarriage(deps: SharedConnectCarriageDeps): Sh
   /** Resolves once the holder took the document or refused it for good; rejects when it could not take
    *  it now (storage, a closed gate, a step that kept losing against a commit): the wire then leaves the
    *  frame unacknowledged and the mediator delivers it again at the next connect. */
-  const receive = async (doc: unknown, sender: string): Promise<void> => {
+  /** the holder's result for the document, for the wire's gate (a proposal it took names the counterpart) */
+  const receive = async (doc: unknown, sender: string): Promise<ActResult> => {
     if (stopped) throw new Error('shared-connect: the carriage stopped')
     let r: ActResult
     try {
@@ -221,9 +222,10 @@ export function createSharedConnectCarriage(deps: SharedConnectCarriageDeps): Sh
       deps.diagnose?.('shared-connect-refused', 'not-received')
       throw e
     }
-    if (r.ok) return
+    if (r.ok) return r
     deps.diagnose?.('shared-connect-refused', r.code)
     if (r.code === 'concurrent') throw new Error('shared-connect: the document was not taken')
+    return r
   }
 
   /** the messaging keys under the nonce the view names for this side (`nonce`); null when they do not fit
@@ -249,6 +251,7 @@ export function createSharedConnectCarriage(deps: SharedConnectCarriageDeps): Sh
         if (r.tries % 4 === 0) deps.diagnose?.('shared-connect-wire', `${v.role} ${relay ? 'their relay' : 'our relay'} opening`)
         const wire = await deps.open({
           did: v.did,
+          role: v.role,
           keys,
           exp: v.link.exp,
           // at the inviter's relay every frame goes routed through it (the relay admits no direct frame

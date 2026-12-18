@@ -66,8 +66,10 @@ describe('shared-connect wire', () => {
     const atI: { doc: unknown; from: string }[] = []
     const atR: { doc: unknown; from: string }[] = []
     const refusals: WireRefusal[] = []
-    const inviter = await openSharedConnectWire({ mediatorDid: med.did, did: I.did, keys: I.wire, exp, clock, net: med.net, onDocument: (doc, from) => void atI.push({ doc, from }), report: (r) => refusals.push(r) })
-    const responder = await openSharedConnectWire({ mediatorDid: med.did, did: R.did, keys: R.wire, exp, peerDid: I.did, clock, net: med.net, onDocument: (doc, from) => void atR.push({ doc, from }), report: (r) => refusals.push(r) })
+    // the holder's answer as the carriage hands it back: a proposal it took is `sharedconnect.pending`
+    const holderAt = (doc: unknown) => ({ ok: true, events: (doc as { type?: unknown }).type === sc.TASK_PROPOSE ? [{ type: 'sharedconnect.pending' }] : [] })
+    const inviter = await openSharedConnectWire({ mediatorDid: med.did, did: I.did, role: 'inviter', keys: I.wire, exp, clock, net: med.net, onDocument: (doc, from) => (atI.push({ doc, from }), holderAt(doc)), report: (r) => refusals.push(r) })
+    const responder = await openSharedConnectWire({ mediatorDid: med.did, did: R.did, role: 'responder', keys: R.wire, exp, peerDid: I.did, clock, net: med.net, onDocument: (doc, from) => void atR.push({ doc, from }), report: (r) => refusals.push(r) })
     await flush(med, inviter, responder)
     return { med, clock, exp, I, R, inviter, responder, atI, atR, refusals }
   }
@@ -115,7 +117,7 @@ describe('shared-connect wire', () => {
     const I = await side(med)
     const R = await side(med)
     const steps: string[] = []
-    const inviter = await openSharedConnectWire({ mediatorDid: med.did, did: I.did, keys: I.wire, exp, clock, net: med.net, onDocument: () => undefined, trace: (s) => steps.push(s) })
+    const inviter = await openSharedConnectWire({ mediatorDid: med.did, did: I.did, role: 'inviter', keys: I.wire, exp, clock, net: med.net, onDocument: () => undefined, trace: (s) => steps.push(s) })
     const deliver = async (doc: object) => {
       const m = await tspPack(te.encode(JSON.stringify({ type: BINDING_ENVELOPE, document: doc })), R.did, I.did, { senderSigningKey: R.wire.edSecret, receiverEncryptionKey: (await sc.parsePeer(I.did))!.x })
       med.deliver(I.did, m.bytes)
@@ -170,11 +172,12 @@ describe('shared-connect wire', () => {
     // the link expires: a stranger's document is refused, the counterpart's still arrives
     clock.advance((exp + sc.CLOCK_TOLERANCE_S + 5) * 1000 - clock.now())
     const S = await side(med)
-    const stranger = await openSharedConnectWire({ mediatorDid: med.did, did: S.did, keys: S.wire, exp: exp + 3600, clock, net: med.net, onDocument: () => {} })
+    const stranger = await openSharedConnectWire({ mediatorDid: med.did, did: S.did, role: 'inviter', keys: S.wire, exp: exp + 3600, clock, net: med.net, onDocument: () => {} })
     await flush(med, stranger)
     await stranger.send(I.did, [{ type: sc.TASK_PROPOSE, id: 'p-late' }])
     await responder.send(I.did, [{ type: sc.TASK_ISSUE, id: 'i-late' }])
     await flush(med, inviter, responder, stranger)
+    // the responder is the counterpart (the holder took its proposal): heard after the expiry; the stranger is not
     expect(atI.map((x) => (x.doc as { id: string }).id)).toEqual(['p-2', 'i-late'])
     expect(refusals.map((r) => r.detail)).toContain('direct-after-expiry')
     expect(med.direct.length).toBeGreaterThan(direct0)
@@ -193,7 +196,7 @@ describe('shared-connect wire', () => {
   it("the responder's wire refuses frames of anyone but the inviter", async () => {
     const { med, inviter, responder, atR, R, refusals } = await setup()
     const S = await side(med)
-    const stranger = await openSharedConnectWire({ mediatorDid: med.did, did: S.did, keys: S.wire, exp: Math.floor(Date.now() / 1000) + 600, clock: virtualClock(Date.now(), 'UTC'), net: med.net, onDocument: () => {} })
+    const stranger = await openSharedConnectWire({ mediatorDid: med.did, did: S.did, role: 'inviter', keys: S.wire, exp: Math.floor(Date.now() / 1000) + 600, clock: virtualClock(Date.now(), 'UTC'), net: med.net, onDocument: () => {} })
     await flush(med, stranger)
     await stranger.send(R.did, [{ type: sc.TASK_ISSUE, id: 'x' }])
     await flush(med, inviter, responder, stranger)
