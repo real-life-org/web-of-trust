@@ -13,6 +13,9 @@ export interface ShownCard {
   readonly expiresAt: number
   /** the card's instance (E9); null where it is shown without a carrier offer */
   readonly card: CardRef | null
+  /** shown without this side's card (the smaller code, `showCardFor`): its scanner has no back-code, so the
+   *  code is shown again with the card once the carrier is lost */
+  readonly compact?: boolean
 }
 
 /** An open encounter-confirm as the bundle event names it: the card it answers (E9) and the name. */
@@ -48,11 +51,17 @@ export type ScanErrorCode = Extract<RefusalCode, 'card-invalid' | 'card-self' | 
 
 /** How this device's request can travel, as the last bundle's connectivity says. Capability first: `none`, no
  *  carrier is set up, so nothing this device sends ever leaves without a code shown in person. Then reach, which
- *  passes by itself: `offline` (no network) and `unreachable` (the network is there, the carrier is not). `ok`:
- *  a carrier in reach. Waiting on is offered only where the ceremony can go on without the person acting again:
+ *  passes by itself: `offline` (no network) and `unreachable` (the network is there, the carrier is not);
+ *  `pending`: a carrier set up and not confirmed yet (connecting, or no connection opened), taken as in reach for
+ *  sending; `ok`: a carrier connected. Waiting on is offered only where the ceremony can go on without the person acting again:
  *  every value but `none`. */
-export type Reach = 'ok' | 'offline' | 'unreachable' | 'none'
-const inReach = (r: Reach | undefined): boolean => r === undefined || r === 'ok'
+export type Reach = 'ok' | 'pending' | 'offline' | 'unreachable' | 'none'
+const inReach = (r: Reach | undefined): boolean => r === undefined || r === 'ok' || r === 'pending'
+/** Whether the shown code carries this side's card. Only where the carrier is connected (`ok`, confirmed) can it
+ *  be left out (a smaller code that low-cost cameras read): the card then travels in the issue step. Anything
+ *  else, `pending` and not known included, keeps it: the card in the code is the way back for a scanner without
+ *  a carrier. A smaller code is shown again with the card once the carrier is lost (`ready.reach.lost`). */
+export const showCardFor = (r: Reach | undefined): boolean => r !== 'ok'
 
 /** Where a card came in (#489, kept up to the issuance for #487): the app's own camera, a link the
  *  app was opened with (another camera, a messenger), or typed. */
@@ -232,6 +241,7 @@ export const VERIFY_TABLE: readonly Row[] = [
   row('showing.result.failed', 'result ver.show', 'showing{error}', 'free', '–'),
   row('showing.retry', 'retry', 'showing', 'free', '–', { effects: ['ver.show'] }),
   row('ready.expire', 'result ver.expire', 'showing', 'free', '–', { guard: 'card expired while the screen is open', effects: ['ver.show'] }),
+  row('ready.reach.lost', 'bundle', 'showing', 'free', 'the smaller code is dropped, a new one shown', { guard: 'the code was shown without the card and the carrier is lost (offline, unreachable, none); a connection being opened is not', effects: ['ver.show'] }),
   row('ready.bundle.answered', 'bundle', 'confirmIncoming{card: null}', 'free', 'the decision stays open in the list and the conversation', { guard: 'an open encounter-confirm answers the shown card (E9): one card, one person' }),
   row('ready.scan', 'scan', 'cameraChecking', 'free', '–', { effects: ['cam.check'] }),
   row('ready.manual', 'manual', 'manualEntry', 'free', '–'),
@@ -460,7 +470,13 @@ function step(s: S, e: E): Out {
         const ref = s.card?.card ?? null
         const d = ref === null ? undefined : e.decisions.find((x) => x.card === ref)
         if (d) return goto(s, { name: 'confirmIncoming', card: null, contactId: d.contactId, decision: d.id, name2: d.name, busy: false, failed: false }, 'ready.bundle.answered')
-        return proposedHere(s, e, 'ready.bundle.proposed') ?? stay(s)
+        const proposed = proposedHere(s, e, 'ready.bundle.proposed')
+        if (proposed) return proposed
+        // the smaller code once the carrier is lost (no network, not reachable, gone): shown again, with the card,
+        // the way back. A connection being opened (`pending`) is no loss: a wire per enactment opens while the code
+        // shows, and a new code would void the one being scanned
+        if (s.card?.compact && (s.reach === 'offline' || s.reach === 'unreachable' || s.reach === 'none')) return show(s, 'ready.reach.lost')
+        return stay(s)
       }
       if (e.type === 'scan') return emit(s, { name: 'cameraChecking' }, 'ready.scan', (r) => [{ id: 'cam.check', run: r }])
       if (e.type === 'manual') return goto(s, { name: 'manualEntry', text: '' }, 'ready.manual')

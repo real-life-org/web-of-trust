@@ -221,7 +221,7 @@ export function createRltpPort(deps: RltpDeps): RltpPort {
   const later = <T>(): Promise<Result<T>> => Promise.resolve(NOT_SUPPORTED as Result<T>)
 
   const trust: TrustCommands = {
-    showCard: () => withSession((s) => s.intent('showCard', 'encounter', 'showCard', {})),
+    showCard: (input) => withSession((s) => s.intent('showCard', 'encounter', 'showCard', input?.card === false ? { card: false } : {})),
     previewCard: async (raw) => (session ? session.previewCard(raw) : (LOCKED as Result<never>)),
     confirmCard(raw, origin) {
       return withSession((s) => {
