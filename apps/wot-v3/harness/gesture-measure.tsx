@@ -52,8 +52,8 @@ async function run(peers: number, msgs: number, progress: (s: string) => void): 
     return d
   }
   const busy = (d: LoopbackDevice) => {
-    const s = d.port.session() as { transportBusy(): number; holderBusy?: () => number } | null
-    return (s?.transportBusy() ?? 0) + (s?.holderBusy?.() ?? 0)
+    const s = d.port.session() as { transportBusy(): number; timerBusy(): number; holderBusy?: () => number } | null
+    return (s?.transportBusy() ?? 0) + (s?.timerBusy() ?? 0) + (s?.holderBusy?.() ?? 0)
   }
   const settle = async () => {
     let last = ''
