@@ -53,12 +53,18 @@ async function pair() {
   const { clock, jump } = jumpingClock()
   const A = await loopbackDevice({ carrier: { mediator: { did: med.did, net: phoneNet(med.net).net } }, id: 'A', name: 'Al', words: LOOPBACK_PHRASES[0], clock, seed: 81, ceremony: 'shared-connect' })
   const B = await loopbackDevice({ carrier: { mediator: { did: med.did, net: phoneNet(med.net).net } }, id: 'B', name: 'Bea', words: LOOPBACK_PHRASES[1], clock, seed: 83, ceremony: 'shared-connect' })
+  /** until rest: nothing at the carrier or in a holder call, both published revisions unchanged over two rounds */
   const settle = async () => {
-    for (let i = 0; i < 20; i++) {
+    let last = ''
+    for (let i = 0, calm = 0; i < 400 && calm < 2; i++) {
       await med.settled()
       await A.port.session()?.idle()
       await B.port.session()?.idle()
       await new Promise((r) => setTimeout(r, 0))
+      const busy = [A, B].reduce((n, d) => n + (d.port.session()?.transportBusy() ?? 0) + (d.port.session()?.holderBusy() ?? 0), 0)
+      const now = JSON.stringify([A.port.session()?.models()?.revision, B.port.session()?.models()?.revision])
+      calm = busy === 0 && now === last ? calm + 1 : 0
+      last = now
     }
   }
   return { A, B, jump, settle }
@@ -121,6 +127,9 @@ describe('a reading check does not raise the session\'s high mark (review of #56
   const farRead = async (read: (w: Awaited<ReturnType<typeof pair>>) => Promise<unknown>, prepare?: (w: Awaited<ReturnType<typeof pair>>) => Promise<void>) => {
     const w = await pair()
     await prepare?.(w)
+    // what the preparation started runs to its end first: work that writes uses its own time, and only the
+    // read may stand in the jump
+    await w.settle()
     w.jump(365 * DAY)
     await read(w)
     w.jump(-365 * DAY)
