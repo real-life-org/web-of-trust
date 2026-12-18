@@ -130,6 +130,7 @@ export function connectionOf(v: SharedConnectView, relayed: boolean | null, entr
     recognized: contactId !== null && contactId !== v.contactId,
     met: v.met,
     failure: v.failure ? { code: v.failure.code, message: v.failure.message } : null,
+    spent: v.decline?.spent === true,
     closedAt: v.closedAt,
     camera: v.role === 'responder' ? v.channel === 'scan' : v.channel === 'displayed',
     accepted: v.accepted,

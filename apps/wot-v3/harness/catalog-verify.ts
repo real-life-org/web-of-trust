@@ -62,6 +62,7 @@ const S: Record<string, VerifyState> = {
   'scanError-code-too-long': { ...base, name: 'scanError', code: 'code-too-long' },
   declined: { ...base, name: 'declined', name2: 'Noah Lindqvist', kept: false },
   'declined-kept': { ...base, name: 'declined', name2: 'Noah Lindqvist', kept: true },
+  'declined-spent': { ...base, name: 'declined', name2: 'Noah Lindqvist', kept: false, spent: true },
   counterPending: { ...base, name: 'counterPending', contactId: noah, name2: 'Noah Lindqvist' },
   success: { ...base, name: 'success', contactId: noah, name2: 'Noah Lindqvist', isNew: true, recognized: false },
 }

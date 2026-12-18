@@ -364,7 +364,11 @@ export function VerifyView({ state: s, send, scanTarget }: { state: VerifyState;
     }
     case 'declined':
       return page(
-        <Hero icon={<AlertIcon />} tone="muted" title={f(v.declinedTitle, { name: firstName(nameOf(s.name2)) })} body={s.kept ? v.declinedBodyKept : v.declinedBody} />,
+        s.spent ? (
+          <Hero icon={<AlertIcon />} tone="muted" title={v.declinedSpentTitle} body={f(v.declinedSpentBody, { name: firstName(nameOf(s.name2)) })} />
+        ) : (
+          <Hero icon={<AlertIcon />} tone="muted" title={f(v.declinedTitle, { name: firstName(nameOf(s.name2)) })} body={s.kept ? v.declinedBodyKept : v.declinedBody} />
+        ),
         <PrimaryAction label={t.common.close} onClick={() => send({ type: 'done' })} />,
         () => send({ type: 'done' }),
       )
