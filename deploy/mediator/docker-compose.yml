@@ -118,6 +118,10 @@ services:
       # container itself: the default admits private addresses, and through
       # Caddy every client has one.
       METRICS_ALLOW_CIDRS: 127.0.0.1/32
+      # Messages one sender may have waiting for one recipient (default 50).
+      # Not above 100: a client acknowledges all it collected in one
+      # messages-received, and the mediator refuses one naming more than 100.
+      LIMIT_QUEUED_SEND_MESSAGES_PER_PEER: "100"
       LIMIT_DID_RATE_LIMIT_PER_SECOND: ${DID_RATE_LIMIT_PER_SECOND:-0}
     networks:
       - internal
