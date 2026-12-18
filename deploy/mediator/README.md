@@ -2,9 +2,9 @@
 
 Our own instance of the Affinidi Messaging Mediator, the carrier `C` that the
 Web of Trust app uses for VTI transport (TSP 1.0 over the mediator's routed
-form). It runs on `timo` (h2980589.stratoserver.net, NixOS, Traefik with
-Let's Encrypt) as three containers: the mediator, a Redis store and a small
-file server for the DID log.
+form). It runs on `anton` (85.215.34.19, NixOS) behind the host's Caddy,
+which holds the certificate, as three containers: the mediator, a Redis store
+and a small file server for the DID log.
 
 | | |
 |---|---|
@@ -15,7 +15,7 @@ file server for the DID log.
 | Sign-up | open: any DID may authenticate (`explicit_deny`) |
 | Default ACL | `DENY_ALL,MODE_EXPLICIT_DENY,LOCAL,SEND_MESSAGES,RECEIVE_MESSAGES,SEND_FORWARDED` |
 | Retention | undelivered messages 7 days, deleted on acknowledgement |
-| Rate limit | Traefik, per client IP (20 req/s average, burst 60) |
+| Rate limit | Caddy, per client address (60 requests in 3 s) |
 | Updates | manual tag change; Watchtower is switched off for all containers |
 
 Clients must speak TSP 1.0 (`@openvtc/vti-tsp-js` 0.4.0, `@openvtc/vti-didcomm-js`
@@ -28,7 +28,8 @@ Files in this directory:
 
 | File | Purpose |
 |---|---|
-| `docker-compose.yml` | mediator, Redis and `did-log`; Traefik labels; configuration as environment |
+| `docker-compose.yml` | mediator, Redis and `did-log`; configuration as environment |
+| `Caddyfile.site` | the site block for this host in the server's shared Caddyfile: rate limit, routing of the DID log |
 | `.env.example` | every variable the compose file reads, without values |
 | `.sops.yaml` | the age recipients for the secret files (one placeholder until the first key exists) |
 | `did-template.json` | VTA DID template for the mediator's DID document (DIDComm, Authentication, TSP services) |
@@ -54,8 +55,8 @@ open, routing-capable mediator:
 | `CORS_ALLOW_ORIGIN` | `*` | Browser and Capacitor clients send an `Origin`; without it they are refused. Endpoints use bearer tokens, not cookies. |
 | `LIMIT_MESSAGE_EXPIRY_SECONDS` | `604800` | 7 days; must stay above the 72 h give-up horizon of the VTI profile. |
 | `LIMIT_DELIVERED_EXPIRY_SECONDS` | `0` | A collected but unacknowledged message is kept for the full 7 days. |
-| `LIMIT_RATE_LIMIT_PER_IP` | `0` | Behind Traefik the mediator sees one address for everyone; the per-IP limit lives in Traefik. |
-| `METRICS_ALLOW_CIDRS` | `127.0.0.1/32` | `/mediator/v1/metrics` (message, session and queue counts) answers only inside the container. The default admits private addresses, and through Traefik every client has one. |
+| `LIMIT_RATE_LIMIT_PER_IP` | `0` | Behind Caddy the mediator sees one address for everyone; the per-IP limit lives in Caddy. |
+| `METRICS_ALLOW_CIDRS` | `127.0.0.1/32` | `/mediator/v1/metrics` (message, session and queue counts) answers only inside the container. The default admits private addresses, and through Caddy every client has one. |
 
 Upstream references: `crates/affinidi-messaging-mediator/conf/mediator.toml`
 (the `Env:` lines), `docs/acls.md`, `docs/multi-mediator.md` §4–§6,
@@ -130,7 +131,7 @@ Who does what: steps 1–5 on a laptop with Docker, `sops`, `age`, `jq`, `node`
 and `npm` (for the log check in `publish-log.sh`) and the OpenVTC tools `vta`
 and `pnm`; step 6 from the laptop to the server (`ssh`/`scp` as `anton`);
 steps 7–9 on the server as user `anton`, a non-root user in the `docker`
-group declared in `hosts/timo/default.nix` (infrastructure). Do not run the
+group declared in `hosts/anton/default.nix` (infrastructure). Do not run the
 stack as `root`: files and containers belong to the person who operates them.
 
 ### 1. DNS
@@ -138,28 +139,34 @@ stack as `root`: files and containers belong to the person who operates them.
 At INWX, zone `web-of-trust.de`:
 
 ```text
-mediator   A   85.214.196.122
+mediator   A   85.215.34.19
 ```
 
-No AAAA record: `timo` has no IPv6 address published for the other
-web-of-trust.de services, and a wrong AAAA breaks the certificate challenge.
-Check: `dig +short mediator.web-of-trust.de` prints `85.214.196.122`.
+No AAAA record: a wrong AAAA breaks the certificate challenge.
+Check: `dig +short mediator.web-of-trust.de` prints `85.215.34.19`.
 
-### 2. Traefik network on the host
+### 2. Caddy site
 
-Traefik only sees containers on networks it is attached to. Add the stack's
-network to `hosts/timo/default.nix` in `real-life-org/infrastructure`:
+Caddy on `anton` (`/home/anton/docker-container/caddy`) serves every site of
+the host from one Caddyfile. It is built with the rate-limit module
+(`github.com/mholt/caddy-ratelimit`), and the Caddyfile starts with the global
+option `order rate_limit before basic_auth`. Append `Caddyfile.site` and
+reload:
 
-```nix
-realLife.traefik.extraNetworks = [ "humhub_default" "kreis" "mediator-edge" ];
+```bash
+C=/home/anton/docker-container/caddy
+cat Caddyfile.site >> $C/Caddyfile        # appends in place; never sed -i this file
+docker exec caddy caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
+docker exec caddy caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile
 ```
 
-After the merge the nightly rebuild (04:40) or
-`nixos-rebuild switch --flake github:real-life-org/infrastructure#timo` (root)
-activates it; the `traefik-netze` timer then attaches Traefik within five
-minutes of the network appearing. Until then, `root` can attach it by hand
-after step 7: `docker network connect mediator-edge traefik` (lost on a
-Traefik restart).
+The Caddyfile is a file bind mount. An editor or `sed -i` that writes a new
+file leaves the container on the old one, and `reload` still reports success.
+Append or write in place, and check that the container sees the change
+(`docker exec caddy grep -c mediator.web-of-trust.de /etc/caddy/Caddyfile`).
+
+Caddy reaches both containers by name on the network `net`, which the host
+already has; the stack only joins it.
 
 ### 3. Age keys
 
@@ -368,7 +375,9 @@ copy (see "Backup"). Commit `did/did.jsonl` here.
 ### 6. Copy files to the server
 
 ```bash
-export SERVER=anton@h2980589.stratoserver.net   # also read by scripts/to-server.sh
+export SERVER=anton@85.215.34.19   # also read by scripts/to-server.sh
+# ssh needs the Nitrokey key, e.g. in ~/.ssh/config for this host:
+#   IdentityFile ~/.ssh/id_ed25519_sk  and  IdentitiesOnly yes
 ssh "$SERVER" 'mkdir -p ~/apps/mediator/did ~/apps/mediator/secrets && chmod 700 ~/apps/mediator/secrets'
 scp docker-compose.yml did-log.Caddyfile "$SERVER":apps/mediator/
 scripts/to-server.sh --first    # secrets.json, .env, did-latest.jsonl, did.jsonl
@@ -398,10 +407,10 @@ docker logs mediator 2>&1 | grep -E '"level":"(WARN|ERROR)"'
 ```
 
 Expected warnings: plaintext `file://` secret backend, no TLS on the
-container port (Traefik terminates TLS), Redis without TLS (internal network),
+container port (Caddy terminates TLS), Redis without TLS (internal network),
 `trust_task_verification = "warn"`. Anything else needs a look.
 
-If step 2 is not active yet: `docker network connect mediator-edge traefik`.
+Until step 2 is done the host answers without a certificate for the name.
 
 ### 8. Check from outside
 
@@ -469,9 +478,9 @@ Routing, and what happens when a container is down:
 
 | Situation | `/.well-known/did.jsonl` |
 |---|---|
-| normal | `did-log` (router `mediator-did-log`, `Host(…) && Path(…)`, own rate-limit middleware) |
-| mediator restarting or stopped | still `did-log`: its router uses no middleware of the mediator container, whose labels vanish from Traefik while it is not healthy |
-| `did-log` stopped or unhealthy (healthcheck: the log file is readable) | 404. The mediator's router excludes this path (`!Path(…)`), so it never answers with its own copy, which is ahead of the public log during a change. Resolution of `C` fails until `did-log` is back: check with step 8. |
+| normal | `did-log` (`handle /.well-known/did.jsonl` in `Caddyfile.site`, under the same rate limit) |
+| mediator restarting or stopped | still `did-log`: the two handles are independent |
+| `did-log` stopped or unhealthy (healthcheck: the log file is readable) | 502 from Caddy. The path never reaches the mediator, so it never answers with its own copy, which is ahead of the public log during a change. Resolution of `C` fails until `did-log` is back: check with step 8. |
 
 ## Backup
 
@@ -609,13 +618,11 @@ What clients see while the keys change hands:
 Run this stack on the laptop before deploying a change to the compose file,
 the ACL, the Caddyfile or the DID handling:
 
-- the same compose file plus an override that adds Traefik with timo's flags
-  (`--providers.docker`, `exposedbydefault=false`, entrypoint `websecure` on
-  `:443`, the `letsencrypt` resolver pointed at an unreachable CA so Traefik
-  serves its default certificate) on `127.0.0.1:7443`, and sets
-  `LOCAL_ENDPOINTS=https://mediator.wot.test:7443`; Traefik v3.3 cannot talk
-  to Docker 29, a current v3 can (for timo:
-  [real-life-org/infrastructure#14](https://github.com/real-life-org/infrastructure/issues/14));
+- the same compose file plus an override that adds Caddy as on `anton`:
+  built with the rate-limit module, `Caddyfile.site` with the host name
+  `mediator.wot.test:7443` and `tls internal`, on `127.0.0.1:7443` and on a
+  local network named `net`, and sets
+  `LOCAL_ENDPOINTS=https://mediator.wot.test:7443`;
 - `.env` with `MEDIATOR_HOST=mediator.wot.test`, and a DID made with
   `--did-url https://mediator.wot.test:7443/.well-known/did.jsonl` (4a with
   the matching `--public-url`);
@@ -635,9 +642,9 @@ is enough.
 ## Updates
 
 The images are pinned by tag and digest, and all three containers carry
-`com.centurylinklabs.watchtower.enable=false`. Watchtower on `timo` runs
-without `--label-enable`, so without that label it would update this stack
-like every other container.
+`com.centurylinklabs.watchtower.enable=false`. Watchtower on `anton` updates
+only containers that ask for it, so the label is a second guard: it keeps the
+stack out on a host whose Watchtower takes everything.
 
 To update:
 
@@ -684,8 +691,9 @@ security fixes within their minor version.
   `noeviction`: when full, new deposits are refused rather than old messages
   dropped. Watch `readyz` and `docker stats mediator-redis`.
 - **Rate limits:** the per-IP limit is shared by everyone behind one address.
-  At a venue with one NAT (conference Wi-Fi) many devices share 20 req/s.
-  Raise `RATE_LIMIT_AVERAGE`/`RATE_LIMIT_BURST` in `.env` if clients see 429.
+  At a venue with one NAT (conference Wi-Fi) many devices share 60 requests
+  in 3 s. Raise `events` in the server's Caddyfile (and `Caddyfile.site`) if
+  clients see 429.
   A determined client with many addresses is not stopped by it; the
   per-DID limit (`DID_RATE_LIMIT_PER_SECOND`) and the queue limits remain.
 - **Open instance:** anyone can create accounts and deposit messages. Abuse
@@ -696,7 +704,7 @@ security fixes within their minor version.
   `TSPTransport` URL in the next hop's DID document. Upstream's forwarding
   egress guard refuses loopback, RFC 1918, link-local, metadata addresses and
   plaintext http/ws there (`forwarding/processor.rs`), so `C` cannot be
-  pointed into timo's own network; it can still be made to post to any
+  pointed into the server's own network; it can still be made to post to any
   public https endpoint.
 - **Anonymous deposits:** with relay enabled, anyone can post to `/inbound`
   without logging in. A hop addressed to `C` is authenticated when opened,

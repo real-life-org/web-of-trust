@@ -1,0 +1,27 @@
+# The site block for mediator.web-of-trust.de in the shared Caddyfile on the
+# server anton (/home/anton/docker-container/caddy/Caddyfile). Caddy there is
+# built with github.com/mholt/caddy-ratelimit and carries the global option
+# `order rate_limit before basic_auth`. It reaches both containers by name on
+# the external network `net` (docker-compose.yml). README "First start", step 2.
+mediator.web-of-trust.de {
+    # Per client address: 60 requests in 3 s. A WebSocket counts once, at the
+    # upgrade.
+    rate_limit {
+        zone mediator {
+            key {remote_host}
+            events 60
+            window 3s
+        }
+    }
+    # The full did:webvh log comes from did-log, never from the mediator,
+    # whose own copy is ahead of the public log during a change.
+    handle /.well-known/did.jsonl {
+        reverse_proxy mediator-did-log:8080
+    }
+    handle {
+        reverse_proxy mediator:7037 {
+            health_uri /mediator/v1/healthchecker
+            health_interval 30s
+        }
+    }
+}
