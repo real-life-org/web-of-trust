@@ -7,14 +7,26 @@ export function interpolate(template: string, values: Readonly<Record<string, st
   })
 }
 
+/** One formatter per locale, zone and kind: building one costs far more than formatting with it, and a
+ *  list formats a time for every row on every render. */
+const formats = new Map<string, Intl.DateTimeFormat>()
+function format(key: string, locale: string, options: Intl.DateTimeFormatOptions): Intl.DateTimeFormat {
+  let f = formats.get(key)
+  if (!f) {
+    f = new Intl.DateTimeFormat(locale, options)
+    formats.set(key, f)
+  }
+  return f
+}
+
 /** Local day YYYY-MM-DD of an instant (same shape as DayDivider.day). */
 export function localDay(at: number, timeZone: string): string {
-  return new Intl.DateTimeFormat('en-CA', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(at)
+  return format(`day|${timeZone}`, 'en-CA', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(at)
 }
 
 /** 24-hour clock time, as in the design ("09:20"). */
 export function formatTime(at: number, lang: SupportedLanguage, timeZone: string): string {
-  return new Intl.DateTimeFormat(lang === 'de' ? 'de-DE' : 'en-US', {
+  return format(`time|${lang}|${timeZone}`, lang === 'de' ? 'de-DE' : 'en-US', {
     timeZone,
     hour: '2-digit',
     minute: '2-digit',
@@ -26,7 +38,7 @@ export function formatTime(at: number, lang: SupportedLanguage, timeZone: string
 export function formatDay(day: string, lang: SupportedLanguage): string {
   const [y, m, d] = day.split('-').map(Number)
   const date = new Date(Date.UTC(y ?? 1970, (m ?? 1) - 1, d ?? 1, 12))
-  return new Intl.DateTimeFormat(lang === 'de' ? 'de-DE' : 'en-US', {
+  return format(`date|${lang}`, lang === 'de' ? 'de-DE' : 'en-US', {
     timeZone: 'UTC',
     day: 'numeric',
     month: 'short',

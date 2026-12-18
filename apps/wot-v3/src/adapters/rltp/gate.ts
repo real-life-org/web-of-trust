@@ -15,6 +15,8 @@ export interface Gate<H> {
   isOpen(): boolean
   /** runs fn on the holder if the gate is open; rejects with GateClosedError otherwise */
   run<R>(fn: (h: H) => Promise<R>): Promise<R>
+  /** holder calls running now (tests, harness: rest means 0) */
+  running(): number
   /** S1: no new call is taken */
   close(): void
   /** S2: resolves when no call runs, at the latest after `ms` */
@@ -34,6 +36,7 @@ export function createGate<H>(holder: H, generation: number): Gate<H> {
   return {
     generation,
     isOpen: () => open,
+    running: () => running,
     async run(fn) {
       if (!open) throw new GateClosedError()
       running++

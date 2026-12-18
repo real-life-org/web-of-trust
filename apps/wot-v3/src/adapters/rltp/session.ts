@@ -107,6 +107,9 @@ export interface Session {
   transportBusy(): number
   /** timer and journal work in flight that nobody awaits (tests, harness: rest means 0) */
   timerBusy(): number
+  /** holder calls running now, also one longer than idle's bounded drain (a receive under load; tests,
+   *  harness: rest means 0) */
+  holderBusy(): number
   /** the opening became the one in use: hand over what the holder keeps for transport */
   offer(): void
   /** own documents in the holder's custody, not yet taken by a carrier (the last custody view) */
@@ -1871,7 +1874,18 @@ async function build(deps: SessionDeps, r: { store: HolderStore; app: AppDb; sea
     // the whole lookup holds the record: nothing else (recovery, a confirmation) touches it meanwhile
     const p = (async (): Promise<Result<unknown>> => {
       const rp = await gate.run((h) => h.replay(rec.actId, when()))
-      if (!rp.ok) return { ok: false, error: { kind: 'unavailable', reason: 'later' } }
+      if (!rp.ok) {
+        // the library never committed it: the record waits for the human (N3). The lookup holds the record,
+        // so recovery leaves it alone meanwhile and the lookup marks it itself
+        if (rec.state !== 'needs-confirmation') {
+          await queue(async () => {
+            const cur = await app.get<IntentRecord>('intents', rec.actId)
+            if (cur && cur.state === rec.state && cur.attempts === rec.attempts) await putIntent({ ...cur, state: 'needs-confirmation' })
+          })
+          void sync().catch(() => undefined)
+        }
+        return { ok: false, error: { kind: 'unavailable', reason: 'later' } }
+      }
       const done = await finishOk(rec, { ...rec, state: 'running' }, spec, rp.result.events)
       // a result not yet written is looked up again at the next activation (R12-3)
       if (!done.ok) lookedUp.delete(rec.actId)
@@ -2028,6 +2042,7 @@ async function build(deps: SessionDeps, r: { store: HolderStore; app: AppDb; sea
     },
     transportBusy: () => (deps.transport.kind === 'custody' ? deps.transport.busy() : 0) + (sharedConnect?.busy() ?? 0),
     timerBusy: () => background,
+    holderBusy: () => gate.running(),
     offer() {
       if (deregOnly) return
       parked.clear()

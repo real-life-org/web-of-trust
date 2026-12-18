@@ -6,7 +6,7 @@ import { rltpHolderHost } from '../../src/adapters/rltp/host'
 import { memoryCarrier, type Transport } from '../../src/adapters/rltp/transport'
 import { fakeEntropy, virtualClock } from '../../src/platform/fake'
 import { appDbName, holderDbName } from '../../src/adapters/rltp/session'
-import { idbAppDb } from '../../src/adapters/rltp/app-db'
+import { appDbObserver } from './app-db-observer'
 import { idbHolderStore } from '../../src/adapters/rltp/store-idb'
 import { createSealer } from '../../src/adapters/rltp/sealed'
 import { decodeCardLink } from '../../src/adapters/rltp/card-link'
@@ -41,7 +41,7 @@ export async function pair(wrap: (t: Transport) => Transport = (t) => t, wrapB: 
   let ah: HolderHandle = a.holder
   A.activate?.(ah); B.activate?.(b.holder)
   const seal = await createSealer(keysA.dek)
-  const db = idbAppDb({ idb, name: appDbName('A'), sealer: seal, seal: { sealed: false } })
+  const db = appDbObserver({ idb, name: appDbName('A'), sealer: seal, seal: { sealed: false } })
   const store = idbHolderStore({ idb, name: holderDbName('A'), sealer: seal, seal: { sealed: false }, uuid: () => crypto.randomUUID() })
   /** until rest: nothing in flight at the carrier, no session work, no holder call, no timer work, and
    *  both published revisions unchanged over two rounds; a pair that never rests fails loudly, never by a count */

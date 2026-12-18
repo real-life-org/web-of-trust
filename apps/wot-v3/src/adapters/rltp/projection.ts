@@ -145,8 +145,16 @@ export function connectionOf(v: SharedConnectView, relayed: boolean | null, entr
 const NO = (reason: Exclude<Availability, { ok: true }>['reason']): Availability => ({ ok: false, reason })
 const OK: Availability = { ok: true }
 
+/** one formatter per time zone: building one costs far more than formatting with it, and the
+ *  projection formats the day of every line on every build */
+const dayFormats = new Map<string, Intl.DateTimeFormat>()
 export function localDay(at: number, timeZone: string): string {
-  return new Intl.DateTimeFormat('en-CA', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(at)
+  let f = dayFormats.get(timeZone)
+  if (!f) {
+    f = new Intl.DateTimeFormat('en-CA', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' })
+    dayFormats.set(timeZone, f)
+  }
+  return f.format(at)
 }
 
 /** running intents per target, for in-flight availability */

@@ -43,7 +43,7 @@ async function world(n = 3) {
       await med.settled()
       for (const d of devices) await d.port.session()?.idle()
       await new Promise((r) => setTimeout(r, 0))
-      const busy = devices.reduce((x, d) => x + (d.port.session()?.transportBusy() ?? 0), 0)
+      const busy = devices.reduce((x, d) => x + (d.port.session()?.transportBusy() ?? 0) + (d.port.session()?.holderBusy() ?? 0), 0)
       const now = JSON.stringify(devices.map((d) => d.port.session()?.models()?.revision))
       calm = busy === 0 && now === last ? calm + 1 : 0
       last = now
@@ -421,7 +421,7 @@ describe('incoming proposals over the mediator (real devices, the connection cer
         await A.port.session()?.idle()
         await B.port.session()?.idle()
         await new Promise((r) => setTimeout(r, 0))
-        const busy = (A.port.session()?.transportBusy() ?? 0) + (B.port.session()?.transportBusy() ?? 0)
+        const busy = (A.port.session()?.transportBusy() ?? 0) + (A.port.session()?.holderBusy() ?? 0) + (B.port.session()?.transportBusy() ?? 0) + (B.port.session()?.holderBusy() ?? 0)
         const now = JSON.stringify([A.port.session()?.models()?.revision, B.port.session()?.models()?.revision])
         calm = busy === 0 && now === last ? calm + 1 : 0
         last = now

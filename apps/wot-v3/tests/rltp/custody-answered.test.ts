@@ -53,7 +53,7 @@ describe("the opening's answered (holder truth for a restored carrier instance)"
         await A.port.session()?.idle()
         await B.port.session()?.idle()
         await new Promise((r) => setTimeout(r, 0))
-        calm = (A.port.session()?.transportBusy() ?? 0) + (B.port.session()?.transportBusy() ?? 0) === 0 ? calm + 1 : 0
+        calm = (A.port.session()?.transportBusy() ?? 0) + (A.port.session()?.holderBusy() ?? 0) + (B.port.session()?.transportBusy() ?? 0) + (B.port.session()?.holderBusy() ?? 0) === 0 ? calm + 1 : 0
       }
     }
     const tick = async () => {

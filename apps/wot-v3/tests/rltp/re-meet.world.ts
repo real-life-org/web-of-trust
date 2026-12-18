@@ -39,7 +39,7 @@ export async function world(card: 'A' | 'B' | null = null, third = false) {
       await B.port.session()?.idle()
       await C?.port.session()?.idle()
       await new Promise((r) => setTimeout(r, 0))
-      const busy = (A.port.session()?.transportBusy() ?? 0) + (B.port.session()?.transportBusy() ?? 0) + (C?.port.session()?.transportBusy() ?? 0)
+      const busy = (A.port.session()?.transportBusy() ?? 0) + (A.port.session()?.holderBusy() ?? 0) + (B.port.session()?.transportBusy() ?? 0) + (B.port.session()?.holderBusy() ?? 0) + (C?.port.session()?.transportBusy() ?? 0)
       const now = JSON.stringify([A.port.session()?.models()?.revision, B.port.session()?.models()?.revision, A.port.stores.connectivity.get(), B.port.stores.connectivity.get()])
       calm = busy === 0 && now === last ? calm + 1 : 0
       last = now
@@ -93,7 +93,8 @@ export async function meetAgain(R: LoopbackDevice, S: LoopbackDevice, settle: ()
     const back = await R.port.trust.showBackCode(proposed.value.connection).done
     if (!back.ok || back.value.kind !== 'shown') throw new Error('back-code ' + JSON.stringify(back))
     const read = await S.port.trust.readBackCode(back.value.qr)
-    if (!read.ok || read.value.kind !== 'taken') throw new Error('read back-code ' + JSON.stringify(read))
+    // `again`: the proposal came over the carrier while the back-code was on its way, and S holds it already
+    if (!read.ok || (read.value.kind !== 'taken' && read.value.kind !== 'again')) throw new Error('read back-code ' + JSON.stringify(read))
     await settle()
   }
   const open = proposal()
