@@ -161,6 +161,25 @@ describe('the connection ceremony over the VTI mediator (double)', () => {
     expect(value(w.B.port.stores.connections)).toMatchObject([{ status: 'complete' }])
   })
 
+  it('the smaller code scanned first, the full one of the same invitation later: the back-code takes its card and the scanner\'s contact opens without a carrier', async () => {
+    const w = await world()
+    for (const d of [w.A, w.B]) w.online(d, false)
+    await w.settle()
+    const shown = await w.B.port.trust.showCard().done
+    if (!shown.ok || typeof shown.value.compact !== 'string') throw new Error('show ' + JSON.stringify(shown))
+    const proposed = await w.A.port.trust.confirmCard(shown.value.compact, 'camera').done
+    if (!proposed.ok || proposed.value.kind !== 'proposed') throw new Error('propose')
+    await w.settle()
+    const noCard = await w.A.port.trust.showBackCode(proposed.value.connection).done
+    expect(noCard, JSON.stringify(noCard)).toMatchObject({ ok: false })
+    expect(value(w.A.port.stores.contacts)).toEqual([])
+    // the full code of the same invitation, scanned now: its card is taken, the back-code shown, the contact opens
+    const back = await w.A.port.trust.showBackCode(proposed.value.connection, shown.value.qr).done
+    expect(back, JSON.stringify(back)).toMatchObject({ ok: true, value: { kind: 'shown' } })
+    await w.settle()
+    expect(value(w.A.port.stores.contacts)).toHaveLength(1)
+  })
+
   it('declining tells the other side: both ceremonies end declined, no contact', async () => {
     const w = await world()
     await propose(w)

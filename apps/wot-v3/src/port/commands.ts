@@ -141,7 +141,8 @@ export interface TrustCommands {
    *  preconditions right before the holder and ran nothing: the ceremony is no open one of a responder
    *  (`closed`), the acceptance arrived (`accepted`), its link ended (`expired`), the app is not in front
    *  (`background`) */
-  showBackCode(connection: ConnectionId): IntentHandle<BackShow>
+  /** `link`: the full rendering of the same invitation, scanned after the smaller one; the core takes its card */
+  showBackCode(connection: ConnectionId, link?: string): IntentHandle<BackShow>
   /** the camera of the device that shows a code read the back-code: the proposal is asked like one that
    *  came over the carrier (a `connect-confirm` decision); accepting opens the contact. Not a human act */
   readBackCode(raw: string): Promise<Result<BackRead>>

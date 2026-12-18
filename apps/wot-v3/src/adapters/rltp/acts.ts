@@ -303,7 +303,8 @@ export const ACTS: Partial<Record<CommandName, ActSpec>> = {
       // the reason found here travels unchanged into the act's result (never read again later)
       const why = notShown(v, ctx.now(), ctx.foreground())
       if (why !== null) return { ok: true, outbound: [], events: [], skipped: why }
-      return h.sharedConnectBack({ id: str(i, 'connection'), origin: LINK_ORIGIN }, o)
+      // a full rendering scanned after the smaller one: the core takes its card if it is this invitation's (lib 0.48)
+      return h.sharedConnectBack({ id: str(i, 'connection'), origin: LINK_ORIGIN, ...(typeof i.link === 'string' ? { link: i.link } : {}) }, o)
     },
     outcome: (events) => {
       const shown = ev(events, 'sharedconnect.shown')[0]

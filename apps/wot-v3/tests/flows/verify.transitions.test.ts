@@ -1241,6 +1241,7 @@ describe('verify transitions, the connection ceremony without a carrier', () => 
       const connections = writableStore<Loadable<readonly Connection[]>>(ready([], revision(1, 1, 1)))
       const connectivity = writableStore<Connectivity>({ ...A.port.stores.connectivity.get(), network: opts.offline ? 'offline' : 'online', carrier: opts.carrier ?? 'connected' })
       let backs = 0
+      const backArgs: unknown[][] = []
       const set = (c: Partial<Connection> & Pick<Connection, 'status'>, rev: number) => connections.set(ready([conn(c)], revision(1, rev, 1)))
       const port: AppPort = {
         ...A.port,
@@ -1253,8 +1254,9 @@ describe('verify transitions, the connection ceremony without a carrier', () => 
             if (first) set({ status: 'open', ...first }, 2)
             return { actId: 'x' as never, done: Promise.resolve({ ok: true, value: { kind: 'proposed', connection: 'e1', contactId: null } } as never) }
           },
-          showBackCode: () => {
+          showBackCode: (...args: unknown[]) => {
             backs++
+            backArgs.push(args)
             return { actId: 'y' as never, done: (opts.back ?? (async () => ({ ok: true, value: { kind: 'shown', qr: 'BACK', validUntil: Number.MAX_SAFE_INTEGER } })))() as never }
           },
         },
@@ -1275,7 +1277,7 @@ describe('verify transitions, the connection ceremony without a carrier', () => 
         await fa.until('confirm')
         fa.send({ type: 'yes' })
       }
-      return { fa, set, connectivity, backs: () => backs }
+      return { fa, set, connectivity, backs: () => backs, backArgs }
     }
 
     // a carrier in reach, a relay in the link: wait; no acceptance within BACK_AFTER_MS: the back-code;
@@ -1376,6 +1378,13 @@ describe('verify transitions, the connection ceremony without a carrier', () => 
     await resumeNoRelay.fa.until('backCode')
     const resumeOffline = await run({}, { offline: true, preview: { answered: 'e1' as ConnectionId } })
     await resumeOffline.fa.until('backCode')
+    // the same invitation scanned again (its full rendering after the smaller one): the scanned code goes with the
+    // back-code, so the core can take the card the first scan did not carry
+    expect(resumeOffline.backArgs.at(-1)).toEqual(['e1', link])
+    // a first scan sends none
+    const firstOffline = await run({}, { offline: true })
+    await firstOffline.fa.until('backCode')
+    expect(firstOffline.backArgs.at(-1)).toEqual(['e1', undefined])
     const resumeWait = await run({}, { preview: { answered: 'e1' as ConnectionId } })
     expect(await resumeWait.fa.until('connecting')).toMatchObject({ name2: 'Bea' })
     const resumeAccepted = await run({ accepted: true }, { preview: { answered: 'e1' as ConnectionId } })

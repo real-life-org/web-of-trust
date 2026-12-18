@@ -244,7 +244,7 @@ export function createRltpPort(deps: RltpDeps): RltpPort {
         return s.intent('confirmCard', 'encounter', `confirmCard|${raw.trim()}`, { card, role }, { role, name, knownContact: null, self: false })
       })
     },
-    showBackCode: (connection) => withSession((s) => s.intent('showBackCode', 'encounter', `showBackCode|${connection}`, { connection })),
+    showBackCode: (connection, link) => withSession((s) => s.intent('showBackCode', 'encounter', `showBackCode|${connection}${typeof link === 'string' ? '|card' : ''}`, { connection, ...(typeof link === 'string' ? { link } : {}) })),
     readBackCode: async (raw) => (session ? session.readBackCode(raw) : (LOCKED as Result<never>)),
     async sentCardFor(contactId) {
       const qr = session ? await session.sentCard(contactId) : null

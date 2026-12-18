@@ -176,7 +176,7 @@ export function verifyExecutor(
           const back = await untilFront(life, signal)
           return back.ok ? { ok: false, code: 'resumed' } : back
         }
-        const r = await port.trust.showBackCode(e.connection).done
+        const r = await port.trust.showBackCode(e.connection, e.link).done
         // the end of the code it answers is checked before the code is shown
         if (r.ok && r.value.kind === 'shown' && platform.clock.now() >= r.value.validUntil) return { ok: false, code: 'back-expired' }
         // the act found the app behind (a race with the check above): back in front, the newest state decides

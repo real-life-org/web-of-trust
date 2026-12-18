@@ -98,6 +98,9 @@ interface Base {
   readonly reach?: Reach
   /** each open invitation's own wire, by connection id, as the last bundle's connectivity says */
   readonly wires?: Readonly<Record<string, InvitationWire>>
+  /** a code this camera scanned again for a ceremony it already answered, by connection id: the full rendering
+   *  carries the inviter's card, which the smaller one scanned first did not; every back-code hands it to the core */
+  readonly cardLinks?: Readonly<Record<string, string>>
 }
 
 /** Where the scanner's wait stands: `unknown` (its ceremony is not in a bundle yet: no answer either way),
@@ -215,7 +218,8 @@ export type VerifyEffect =
   | ({ readonly id: 'ver.counter'; readonly contactId: ContactId; readonly decision: DecisionId | null } & Effect)
   /** an accept past the answered code's end is not issued: the act refuses it (`code-expired`) */
   | ({ readonly id: 'ver.decide'; readonly decision: DecisionId; readonly choice: 'accept' | 'decline' } & Effect)
-  | ({ readonly id: 'ver.back'; readonly connection: ConnectionId } & Effect)
+  /** `link`: the full rendering of the same invitation, scanned after the smaller one: its card is taken first */
+  | ({ readonly id: 'ver.back'; readonly connection: ConnectionId; readonly link?: string } & Effect)
   | ({ readonly id: 'ver.readBack'; readonly raw: string } & Effect)
 
 /** every state name of the machine (screen catalog coverage) */
@@ -401,7 +405,7 @@ type Next = DistOmit<S, keyof Base> & Partial<Base>
 
 /** what every state carries into the next, except `run` (review 509, #511): one list, checked by the
  *  compiler, so a field added to Base is carried by every transition or the build fails */
-const CARRIED = ['card', 'mutual', 'aliases', 'connections', 'reach', 'wires'] as const satisfies readonly Exclude<keyof Base, 'run'>[]
+const CARRIED = ['card', 'mutual', 'aliases', 'connections', 'reach', 'wires', 'cardLinks'] as const satisfies readonly Exclude<keyof Base, 'run'>[]
 type Uncarried = Exclude<Exclude<keyof Base, 'run'>, (typeof CARRIED)[number]>
 const _everyBaseFieldCarried: [Uncarried] extends [never] ? true : never = true
 void _everyBaseFieldCarried
@@ -418,6 +422,12 @@ const show = (s: S, row: string): Out => emit(s, { name: 'showing', error: false
 const exit = (s: S, to: 'back' | 'chat', contactId: ContactId | null, row: string, deferred: DecisionId | null = null, recognized = false): Out =>
   goto(s, { name: 'exit', to, contactId, recognized, deferred }, row)
 const toLogin = (s: S, raw: string, row: string): Out => goto(s, { name: 'exit', to: 'login', raw, contactId: null, recognized: false, deferred: null }, row)
+/** the back-code effect of a ceremony, with the code scanned again for it where there is one */
+const backEffect = (s: S, run: number, connection: ConnectionId): VerifyEffect => {
+  const link = s.cardLinks?.[connection]
+  return { id: 'ver.back', run, connection, ...(link !== undefined ? { link } : {}) }
+}
+
 /** the shown invitation's own wire (by its instance, the enactment id) */
 const wireOf = (s: S): InvitationWire | undefined => (s.card?.card ? s.wires?.[s.card.card] : undefined)
 
@@ -589,7 +599,10 @@ function step(s: S, e: E): Out {
         // stored ceremony as the last bundle has it
         if (preview.answered) {
           if (s.origin !== 'camera') return goto(s, { name: 'scanError', code: 'code-used' }, 'previewing.result.answered.notCamera')
-          return scannerStep(s, preview.answered, 'entry')
+          // the code scanned again may be the full rendering of an invitation whose smaller one was scanned first:
+          // kept for the back-code, which takes its card (the core checks it belongs to the same invitation)
+          const kept: S = { ...s, cardLinks: { ...(s.cardLinks ?? {}), [preview.answered]: s.raw } } as S
+          return scannerStep(kept, preview.answered, 'entry')
         }
         return goto(s, { name: 'confirm', raw: s.raw, preview, origin: s.origin }, 'previewing.result.ok')
       }
@@ -726,7 +739,7 @@ function step(s: S, e: E): Out {
           // the carrier went away while it waits by the camera: the back-code now (unless the person chose to wait)
           // another app's code with no carrier set up here: waiting can never end in the acceptance
           if (s.phase === 'foreign' && s.reach === 'none') return goto(s, { name: 'scanError', code: 'foreign-no-carrier' }, 'connecting.foreign.noCarrier')
-          if (s.phase === 'wait' && !s.kept && !inReach(s.reach)) return emit(s, { name: 'backing', connection: s.connection, name2: s.name2 }, 'connecting.carrier.lost', (r) => [{ id: 'ver.back', run: r, connection: s.connection }])
+          if (s.phase === 'wait' && !s.kept && !inReach(s.reach)) return emit(s, { name: 'backing', connection: s.connection, name2: s.name2 }, 'connecting.carrier.lost', (r) => [backEffect(s, r, s.connection)])
           return stay(s)
         }
         // the wait for the acceptance is over: the encounter goes on by camera, unless the last bundle says otherwise
@@ -886,7 +899,7 @@ function scannerStep(s: S, connection: ConnectionId, cause: 'entry' | 'due' | 'b
   // the deadline starts at the scan: it runs while the state is unknown and holds when it arrives
   if (!c) return emit(s, { name: 'connecting', connection, name2, role: 'scanner', waitLong: false, phase: 'unknown' }, at('scanner.unknown'), (r) => [{ id: 'ver.wait', run: r, ms: BACK_AFTER_MS }])
   if (!c.camera) return emit(s, { name: 'connecting', connection, name2, role: 'scanner', waitLong: false, phase: 'link' }, at('scanner.wait.link'), (r) => [{ id: 'ver.wait', run: r, ms: WAIT_LONG_MS }])
-  if (cause === 'due' || c.backShown || c.relayed === false || !inReach(s.reach)) return emit(s, { name: 'backing', connection, name2 }, at('scanner.back'), (r) => [{ id: 'ver.back', run: r, connection }])
+  if (cause === 'due' || c.backShown || c.relayed === false || !inReach(s.reach)) return emit(s, { name: 'backing', connection, name2 }, at('scanner.back'), (r) => [backEffect(s, r, connection)])
   return emit(s, { name: 'connecting', connection, name2, role: 'scanner', waitLong: false, phase: 'wait' }, at('scanner.wait'), (r) => [{ id: 'ver.wait', run: r, ms: BACK_AFTER_MS }])
 }
 
