@@ -261,10 +261,15 @@ class RltpMediatorSession extends MediatorSession {
     }
     return super._dispatchFrame(result, text)
   }
-  ackTsp(ids: string[]): Promise<void> {
-    return this._ackReceived(ids)
+  /** Acks in messages-received of at most ACK_BATCH ids each: Message Pickup 3.0 sets no bound, and a
+   *  mediator may refuse a long list whole (Affinidi's from 0.52 on: more than 100, reported as
+   *  w.m.protocol.pickup.messages_received.limit), after which every document is handed again. */
+  async ackTsp(ids: string[]): Promise<void> {
+    for (let i = 0; i < ids.length; i += ACK_BATCH) await this._ackReceived(ids.slice(i, i + ACK_BATCH))
   }
 }
+
+const ACK_BATCH = 100
 
 const PROBLEM_REPORT = 'https://didcomm.org/report-problem/2.0/problem-report'
 /** the problem report of a mediator with local direct delivery off (mediator 0.45's default) */

@@ -364,7 +364,8 @@ export function mediatorDouble(mediatorDid = DOUBLE_DID, now: () => number = () 
           const { message } = (await didcommUnpack(f.data, { kid, privateJwk: jwk.privateJwk('X25519', sk, x25519.getPublicKey(sk)) }, { kid: clientKid, publicJwk: jwk.publicJwk('X25519', clientX) })) as unknown as {
             message: { type: string; body: { message_id_list: string[] } }
           }
-          if (message.type.endsWith('/messages-received')) ids.push(...message.body.message_id_list)
+          // as the mediator from 0.52 on: a list of more than 100 ids is refused whole (the mediator reports it; this double does not)
+          if (message.type.endsWith('/messages-received') && message.body.message_id_list.length <= 100) ids.push(...message.body.message_id_list)
           break
         } catch {
           // sealed to another key
