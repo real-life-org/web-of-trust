@@ -699,7 +699,7 @@ async function mediatorWorld(n = 2, ceremony?: 'shared-connect') {
       await med.settled()
       for (const d of devices) await d.port.session()?.idle()
       await new Promise((r) => setTimeout(r, 0))
-      const busy = devices.reduce((x, d) => x + (d.port.session()?.transportBusy() ?? 0), 0)
+      const busy = devices.reduce((x, d) => x + (d.port.session()?.transportBusy() ?? 0) + (d.port.session()?.holderBusy() ?? 0), 0)
       const now = JSON.stringify(devices.map((d) => d.port.session()?.models()?.revision))
       calm = busy === 0 && now === last ? calm + 1 : 0
       last = now

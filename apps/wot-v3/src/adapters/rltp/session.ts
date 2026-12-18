@@ -107,6 +107,9 @@ export interface Session {
   transportBusy(): number
   /** timer and journal work in flight that nobody awaits (tests, harness: rest means 0) */
   timerBusy(): number
+  /** holder calls running now, also one longer than idle's bounded drain (a receive under load; tests,
+   *  harness: rest means 0) */
+  holderBusy(): number
   /** the opening became the one in use: hand over what the holder keeps for transport */
   offer(): void
   /** own documents in the holder's custody, not yet taken by a carrier (the last custody view) */
@@ -2039,6 +2042,7 @@ async function build(deps: SessionDeps, r: { store: HolderStore; app: AppDb; sea
     },
     transportBusy: () => (deps.transport.kind === 'custody' ? deps.transport.busy() : 0) + (sharedConnect?.busy() ?? 0),
     timerBusy: () => background,
+    holderBusy: () => gate.running(),
     offer() {
       if (deregOnly) return
       parked.clear()
