@@ -3,6 +3,7 @@
 // the library over the mediator double: the whole ceremony through the wires, the restart of one
 // side in the middle (the outbox goes out again), a wire that does not open at first, and the end of
 // the wires (the link expired unanswered; the linger after an enactment closed).
+import { proposalValidUntil } from '../../src/adapters/rltp/acts'
 import { describe, expect, it, vi } from 'vitest'
 import { createSharedConnectCarriage, openFailure, SC_LINGER_MS, SC_OWED_MS, SC_RETRY_MIN_MS, type SharedConnectCarriage } from '../../src/adapters/rltp/shared-connect-carriage'
 import { openSharedConnectWire } from '../../src/adapters/rltp/shared-connect-wire'
@@ -12,10 +13,11 @@ import { virtualClock, type VirtualClock } from '../../src/platform/fake'
 // the library itself (the lint rule keeps tests away from a direct import)
 type Ev = { type: string; [k: string]: unknown }
 type Res = { ok: boolean; code?: string; events?: Ev[] }
-type View = { id: string; link: { exp: number }; theirPair: string | null; role: string; status: string; did: string; theirDid: string | null; contactId: string | null; outbox: unknown[]; promptId: string | null; name: string | null }
+type View = { id: string; link: { exp: number }; theirPair: string | null; role: string; status: string; did: string; theirDid: string | null; contactId: string | null; outbox: unknown[]; promptId: string | null; name: string | null; decline: { spent: boolean; message: string | null } | null }
 type H = {
   sharedConnectShow(input: object, opts: object): Promise<Res>
   sharedConnectPropose(input: object, opts: object): Promise<Res>
+  sharedConnectBack(input: object, opts: object): Promise<Res>
   sharedConnectReceive(doc: unknown, sender: string, when: number): Promise<Res>
   sharedConnect(): Promise<View[]>
   decide(promptId: string, choice: 'accept' | 'decline', opts: object): Promise<Res>
@@ -156,13 +158,77 @@ describe('shared-connect carriage', () => {
     expect(med.forwarded.filter((f) => f.outer.sender === vB?.did).length).toBeGreaterThanOrEqual(3)
     expect(med.forwarded.every((f) => f.outer.route.includes(String(vA?.did)))).toBe(true)
     expect(med.direct.filter((d) => d.sender === vA?.did && d.receiver === vB?.did).length).toBeGreaterThanOrEqual(2)
-    // the enactments closed: their wires stay for the linger, then the sockets are gone
+    // the enactments closed: the responder's wire stays for the linger; the inviter's while its link lives (a
+    // second scanner is answered), then both sockets are gone
     expect(med.sockets.has(String(vA?.did)) && med.sockets.has(String(vB?.did))).toBe(true)
     clock.advance(SC_LINGER_MS + 1000)
     await flush(med, A, B)
-    expect(med.sockets.has(String(vA?.did)) || med.sockets.has(String(vB?.did))).toBe(false)
+    expect([med.sockets.has(String(vA?.did)), med.sockets.has(String(vB?.did))]).toEqual([true, false])
+    clock.set(proposalValidUntil(vA!.link) + 1000)
+    await flush(med, A, B)
+    expect(med.sockets.has(String(vA?.did))).toBe(false)
     A.carriage.stop()
     B.carriage.stop()
+  })
+
+  it("a second scanner on a used code is answered while the link lives, also after the inviter's enactment closed and the linger passed", async () => {
+    const x = await setup()
+    const { med, clock, A, B } = x
+    await untilPending(x)
+    expect((await A.h.decide(String(of(A, 'sharedconnect.pending')[0]?.promptId), 'accept', opts(clock))).ok).toBe(true)
+    await flush(med, A, B)
+    const [vA] = await A.h.sharedConnect()
+    expect(vA?.status).toBe('complete')
+    // three minutes later (past the linger, inside the link) a third device scans the same code
+    clock.advance(3 * 60_000)
+    await flush(med, A, B)
+    expect(clock.now()).toBeLessThan(proposalValidUntil(vA!.link))
+    const C = await side(med, clock)
+    const link = String(of(A, 'sharedconnect.shown')[0]?.link)
+    expect((await C.h.sharedConnectPropose({ link, relays: RELAYS(med), channel: 'scan', name: 'Cem' }, opts(clock))).ok).toBe(true)
+    await flush(med, A, B, C)
+    const [vC] = await C.h.sharedConnect()
+    expect(vC?.status).toBe('declined')
+    // no person declined: the inviter's library answered that the code was used, and says so
+    expect(vC?.decline?.spent).toBe(true)
+    // the first enactment is untouched, and nobody else got a contact
+    expect((await A.h.sharedConnect()).map((v) => v.status)).toEqual(['complete'])
+    expect((await C.h.contacts()).length).toBe(0)
+    for (const s of [A, B, C]) s.carriage.stop()
+  })
+
+  it('a second scanner that showed its back-code offline while the first request is still open: declined as a used code, its local contact kept', async () => {
+    const x = await setup()
+    const { med, clock, A, B } = x
+    // the first request is open: B proposed, A's person has not decided
+    await untilPending(x)
+    expect(of(A, 'sharedconnect.pending').length).toBe(1)
+    // C scans the same code with its camera but cannot send; it shows its proposal back as a code, which opens
+    // its contact from A's card in the link
+    const C = await side(med, clock)
+    C.failSends = true
+    const link = String(of(A, 'sharedconnect.shown')[0]?.link)
+    expect((await C.h.sharedConnectPropose({ link, relays: RELAYS(med), channel: 'scan', name: 'Cem' }, opts(clock))).ok).toBe(true)
+    await flush(med, A, B, C)
+    const [vC0] = await C.h.sharedConnect()
+    expect((await C.h.sharedConnectBack({ id: vC0?.id }, opts(clock))).ok).toBe(true)
+    expect((await C.h.contacts()).length).toBe(1)
+    // C is online again: its proposal reaches A, which answers it as a used code; A's open request is untouched
+    C.failSends = false
+    clock.advance(1000)
+    await C.restart()
+    for (let i = 0; i < 8 && (await C.h.sharedConnect())[0]?.status === 'open'; i++) {
+      clock.advance(1000)
+      await flush(med, A, B, C)
+    }
+    const [vC] = await C.h.sharedConnect()
+    expect(vC?.status).toBe('declined')
+    expect(vC?.decline?.spent).toBe(true)
+    expect(vC?.contactId).not.toBeNull()
+    expect((await C.h.contacts()).length).toBe(1)
+    const [vA] = await A.h.sharedConnect()
+    expect([vA?.status, vA?.promptId !== null]).toEqual(['open', true])
+    for (const s of [A, B, C]) s.carriage.stop()
   })
 
   it('a decline reaches the responder: both enactments end declined, no contact', async () => {
@@ -353,9 +419,10 @@ describe('shared-connect carriage', () => {
     }
     const [vA] = await A.h.sharedConnect()
     expect([vA?.status, (await B.h.sharedConnect())[0]?.status]).toEqual(['complete', 'complete'])
-    // the attempt at the complete enactment's receipt is recorded; its socket ends with the timeout
+    // the attempt at the complete enactment's receipt is recorded; the inviter's socket ends with the timeout
+    // or the end of its link, whichever is later (a second scanner is answered while the link lives)
     expect(A.marks[String(vA?.id)]).toEqual(expect.any(Number))
-    clock.advance(SC_LINGER_MS + 5000)
+    clock.set(Math.max(clock.now() + SC_LINGER_MS, proposalValidUntil(vA!.link)) + 5000)
     await flush(med, A, B)
     expect(med.sockets.has(String(vA?.did))).toBe(false)
     A.carriage.stop()

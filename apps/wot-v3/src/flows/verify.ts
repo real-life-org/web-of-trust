@@ -44,7 +44,7 @@ export interface ProposalRef {
 }
 
 /** where a connection ceremony stands, from the last published bundle */
-export type ConnectionState = Pick<Connection, 'status' | 'contactId' | 'name' | 'camera' | 'accepted' | 'backShown' | 'relayed' | 'expiresAt' | 'decision' | 'recognized'>
+export type ConnectionState = Pick<Connection, 'status' | 'contactId' | 'name' | 'camera' | 'accepted' | 'backShown' | 'relayed' | 'expiresAt' | 'decision' | 'recognized' | 'spent'>
 
 /** `connect-failed`: the other side ended the connection ceremony with an error (its code is in the diagnostics) */
 export type ScanErrorCode = Extract<RefusalCode, 'card-invalid' | 'card-self' | 'already-scanned' | 'code-expired' | 'code-used' | 'code-too-long'> | 'failed' | 'connect-failed'
@@ -151,7 +151,8 @@ export type VerifyState =
    *  only the read's own result names the confirmation it opens (never a bundle) */
   | (Base & { readonly name: 'readingBack'; readonly connection?: ConnectionId })
   /** the shower declined the scanner's proposal; `kept`: the back-code opened a contact here, it stays */
-  | (Base & { readonly name: 'declined'; readonly name2: string | null; readonly kept: boolean })
+  /** `spent`: no person declined; the other side's app answered that its code was already used */
+  | (Base & { readonly name: 'declined'; readonly name2: string | null; readonly kept: boolean; readonly spent?: boolean })
   | (Base & { readonly name: 'counterPending'; readonly contactId: ContactId; readonly name2: string | null })
   /** `connection`: the ceremony a success came from while it is still open (a later failure of it is shown) */
   /** `isNew`: a contact this meeting made (confetti); `recognized`: a second meeting in the connection
@@ -886,7 +887,7 @@ function scannerStep(s: S, connection: ConnectionId, cause: 'entry' | 'due' | 'b
   const at = (r: string) => entryRow ?? r
   if (c && c.status !== 'open') {
     if (c.status === 'complete') return c.contactId ? goto(s, connected(s, c, c.contactId, name2, null), at('scanner.end.complete')) : exit(s, 'back', null, at('scanner.end.foreign'))
-    if (c.status === 'declined') return goto(s, { name: 'declined', name2, kept: c.contactId !== null }, at('scanner.end.declined'))
+    if (c.status === 'declined') return goto(s, { name: 'declined', name2, kept: c.contactId !== null, ...(c.spent ? { spent: true } : {}) }, at('scanner.end.declined'))
     return goto(s, { name: 'scanError', code: c.contactId ? 'connect-failed-kept' : 'connect-failed' }, at('scanner.end.failed'))
   }
   if (c?.accepted) {
@@ -919,7 +920,7 @@ function connectionEnd(s: S, connection: ConnectionId, name2: string | null): Ou
   if (!c) return null
   if (c.status === 'open') return c.contactId ? goto(s, connected(s, c, c.contactId, name2, connection), 'connecting.bundle.complete') : null
   if (c.status === 'complete') return c.contactId ? goto(s, connected(s, c, c.contactId, name2, null), 'connecting.bundle.complete') : exit(s, 'back', null, 'connecting.bundle.foreign')
-  if (c.status === 'declined') return goto(s, { name: 'declined', name2, kept: c.contactId !== null }, 'connecting.bundle.declined')
+  if (c.status === 'declined') return goto(s, { name: 'declined', name2, kept: c.contactId !== null, ...(c.spent ? { spent: true } : {}) }, 'connecting.bundle.declined')
   return goto(s, { name: 'scanError', code: c.contactId ? 'connect-failed-kept' : 'connect-failed' }, 'connecting.bundle.failed')
 }
 

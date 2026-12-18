@@ -103,6 +103,7 @@ const conn = (over: Partial<Connection> & Pick<Connection, 'status'>): Connectio
   recognized: false,
   met: true,
   failure: null,
+  spent: false,
   closedAt: null,
   camera: true,
   accepted: false,
@@ -1303,6 +1304,18 @@ describe('verify transitions, the connection ceremony without a carrier', () => 
     expect(shown.fa.rows()).toEqual(expect.arrayContaining(['backCode.keepWaiting', 'scanner.back']))
     shown.set({ status: 'declined', contactId: 'c-bea' as ContactId }, 4)
     expect(await shown.fa.until('declined')).toMatchObject({ kept: true })
+    expect(shown.fa.state()).not.toHaveProperty('spent')
+
+    // the other app answered that its code was already used: declined, but by no person (spent)
+    const used = await run({})
+    await used.fa.until('connecting')
+    used.set({ status: 'declined', spent: true }, 3)
+    expect(await used.fa.until('declined')).toMatchObject({ spent: true, kept: false })
+    // ... and where its back-code opened a contact here, the contact stays (kept) beside spent
+    const usedKept = await run({})
+    await usedKept.fa.until('connecting')
+    usedKept.set({ status: 'declined', spent: true, contactId: 'c-cem' as ContactId }, 3)
+    expect(await usedKept.fa.until('declined')).toMatchObject({ spent: true, kept: true })
 
     // B1: the acceptance arrives over the carrier while the scanner waits (still open, the rest under way):
     // no back-code after the wait, the rest is awaited; then complete

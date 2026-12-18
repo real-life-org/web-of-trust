@@ -261,6 +261,9 @@ export interface Connection {
   /** how the other side ended a failed ceremony: the code and the message of its error, as sent (its
    *  text, unverified); null otherwise */
   readonly failure: { readonly code: string; readonly message: string | null } | null
+  /** the other side's app answered that its code was already used (it connected someone else): a decline that
+   *  no person made. False for a person's decline, and where the other app does not say so */
+  readonly spent: boolean
   /** when the ceremony closed (complete, declined, failed); null while open */
   readonly closedAt: number | null
   // What the core holds of the ceremony, read from its view on every bundle, never from a screen's history
