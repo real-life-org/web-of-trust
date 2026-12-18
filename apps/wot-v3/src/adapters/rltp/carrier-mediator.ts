@@ -952,7 +952,8 @@ export function mediatorTransport(cfg: MediatorCarrierConfig): MediatorCarrier {
           // it nobody took it: the frame stays unacknowledged at the mediator for the next opening
           onDocument: async (doc, sender) => {
             if (!here()) throw new Error('shared-connect: the opening is not in use')
-            await wcfg.onDocument(doc, sender)
+            // the holder's result goes back to the wire, whose gate learns from it who the counterpart is
+            return await wcfg.onDocument(doc, sender)
           },
         })
         if (!here()) {

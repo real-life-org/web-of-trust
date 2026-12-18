@@ -134,6 +134,28 @@ describe('the connection ceremony over the VTI mediator (double)', () => {
     expect(w.B.port.stores.connectivity.get().carriage[cB!.id]).toBe('routed')
   })
 
+  it('the inviter takes its counterpart after the link expired, through the carrier: the proposer\'s late answers still complete the ceremony', async () => {
+    const w = await world()
+    const { proposed } = await propose(w)
+    expect(proposed).toMatchObject({ ok: true, value: { kind: 'proposed' } })
+    // the scanner goes offline; the inviter accepts shortly before the code (ten minutes) expires
+    w.online(w.A, false)
+    await w.settle()
+    w.clock.advance(8 * 60_000)
+    const [d] = value(w.B.port.stores.decisions)
+    const dec = await w.B.port.trust.decide(d!.id, 'accept').done
+    expect(dec, JSON.stringify(dec)).toMatchObject({ ok: true })
+    await w.settle()
+    // past the expiry the scanner is back: its issue and receipt reach the inviter only if the inviter's gate knows
+    // the counterpart from the holder's result, handed back through the carrier (lease.sharedConnect)
+    w.clock.advance(4 * 60_000)
+    w.online(w.A, true)
+    await w.settle()
+    for (let i = 0; i < 6; i++) await w.tick()
+    expect(value(w.A.port.stores.connections)).toMatchObject([{ status: 'complete' }])
+    expect(value(w.B.port.stores.connections)).toMatchObject([{ status: 'complete' }])
+  })
+
   it('declining tells the other side: both ceremonies end declined, no contact', async () => {
     const w = await world()
     await propose(w)
