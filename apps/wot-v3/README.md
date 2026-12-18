@@ -85,6 +85,16 @@ context, so over the LAN address use `adb reverse tcp:5273 tcp:5273` and open
 `http://localhost:5273/harness.html?measure=kdf` (Android, USB); a plain LAN `http://` address shows
 "no WebCrypto here".
 
+### Gesture measurement on a device
+
+`harness.html?measure=gestures` runs the scenario of `tests/rltp/perf.bench.test.ts` in the browser it is
+opened in: phone A meets `peers` people (default 8) over the connection ceremony and the mediator double,
+`msgs` messages (default 10) each way per contact, then shows its code, gives trust and sends a message three
+times each, and shows per gesture the time to its result and the longest block of the main thread. The
+loopback devices (in-memory IndexedDB), real WebCrypto and the real library. On a phone as for the unlock
+measurement: `pnpm dev`, `adb reverse tcp:5273 tcp:5273`, open
+`http://localhost:5273/harness.html?measure=gestures`.
+
 ### Scenario player
 
 `http://localhost:5273/harness.html` (architecture §7.3; `?scenario=<id>` preselects one, default
