@@ -13,7 +13,7 @@ import { virtualClock, type VirtualClock } from '../../src/platform/fake'
 // the library itself (the lint rule keeps tests away from a direct import)
 type Ev = { type: string; [k: string]: unknown }
 type Res = { ok: boolean; code?: string; events?: Ev[] }
-type View = { id: string; link: { exp: number }; theirPair: string | null; role: string; status: string; did: string; theirDid: string | null; contactId: string | null; outbox: unknown[]; promptId: string | null; name: string | null }
+type View = { id: string; link: { exp: number }; theirPair: string | null; role: string; status: string; did: string; theirDid: string | null; contactId: string | null; outbox: unknown[]; promptId: string | null; name: string | null; decline: { spent: boolean; message: string | null } | null }
 type H = {
   sharedConnectShow(input: object, opts: object): Promise<Res>
   sharedConnectPropose(input: object, opts: object): Promise<Res>

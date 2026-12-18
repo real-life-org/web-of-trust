@@ -309,8 +309,8 @@ importers:
         specifier: ^1.1.3
         version: 1.1.3(@capacitor/core@8.5.3)
       '@real-life/trust-protocol':
-        specifier: ^0.46.0
-        version: 0.46.0
+        specifier: ^0.47.0
+        version: 0.47.0
       '@scure/bip39':
         specifier: ^2.0.1
         version: 2.0.1
@@ -1567,8 +1567,8 @@ packages:
     peerDependencies:
       '@capacitor/core': '>=4.0.0'
 
-  '@real-life/trust-protocol@0.46.0':
-    resolution: {integrity: sha512-Mri7+YgdTSlAV7i/9Jq4THc/HggcAeS+s9Uyb9VnXDxajtE5gXvGkIa12CwFi6atZL05gC6iixuqGr943kGifw==}
+  '@real-life/trust-protocol@0.47.0':
+    resolution: {integrity: sha512-J+9LNbEFqbOX7TclsMAQTWLn5Z7xk/T8k416VPFaz1gwGRWOVCGOIbNdn34poz95L8r+vVq26gzU9fby75cP8w==}
     engines: {node: '>=20'}
 
   '@rolldown/pluginutils@1.0.0-beta.53':
@@ -5053,7 +5053,7 @@ snapshots:
     dependencies:
       '@capacitor/core': 8.5.3
 
-  '@real-life/trust-protocol@0.46.0': {}
+  '@real-life/trust-protocol@0.47.0': {}
 
   '@rolldown/pluginutils@1.0.0-beta.53': {}
 
