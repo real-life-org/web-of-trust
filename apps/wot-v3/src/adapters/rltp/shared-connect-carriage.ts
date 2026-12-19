@@ -34,6 +34,7 @@
 
 import { fromB64u, sharedConnect as sc } from '@real-life/trust-protocol'
 import type { ActResult, HolderEvent, KeyProvider, SharedConnectView } from '@real-life/trust-protocol'
+import { writableStore, type ReadStore } from '../../port'
 import { proposalValidUntil } from './acts'
 import { codeOnly, sharedConnectKeys, type SharedConnectKeys, type SharedConnectWire, type SharedConnectWireOpening } from './shared-connect-wire'
 
@@ -76,6 +77,9 @@ export interface SharedConnectCarriage {
   stop(): void
   /** work in flight (tests, harness) */
   busy(): number
+  /** the state of each open enactment's own wire, by enactment id (absent: no wire, or not open yet): whether
+   *  this invitation can be answered through the carrier now. The verify flow shows the smaller code on it */
+  readonly wires: ReadStore<Readonly<Record<string, 'connected' | 'connecting' | 'unreachable'>>>
 }
 
 interface Run {
@@ -201,8 +205,20 @@ export function createSharedConnectCarriage(deps: SharedConnectCarriageDeps): Sh
     return p.finally(() => void inFlight--)
   }
 
+  /** each open enactment's wire state, for the verify flow (`wires`) */
+  const wires = writableStore<Readonly<Record<string, 'connected' | 'connecting' | 'unreachable'>>>({})
+  const wireState = (id: string, state: 'connected' | 'connecting' | 'unreachable' | null) => {
+    const now = wires.get()
+    if ((now[id] ?? null) === state) return
+    const next = { ...now }
+    if (state === null) delete next[id]
+    else next[id] = state
+    wires.set(next)
+  }
+
   const closeRun = (r: Run) => {
     runs.delete(r.id)
+    wireState(r.id, null)
     owed.delete(r.id)
     r.retry?.()
     r.retry = null
@@ -275,6 +291,7 @@ export function createSharedConnectCarriage(deps: SharedConnectCarriageDeps): Sh
             return track(receive(doc, sender))
           },
           onState: (s) => {
+            if (!stopped && runs.get(r.id) === r) wireState(r.id, s)
             if (s !== 'connected' || stopped || runs.get(r.id) !== r) return
             if (r.connected) {
               // what went to the socket that closed may be lost: the outbox again
@@ -453,6 +470,7 @@ export function createSharedConnectCarriage(deps: SharedConnectCarriageDeps): Sh
   }
 
   return {
+    wires,
     events(events) {
       if (stopped) return
       let mine = false

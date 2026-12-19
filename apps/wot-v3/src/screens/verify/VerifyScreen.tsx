@@ -126,6 +126,12 @@ export function VerifyView({ state: s, send, scanTarget }: { state: VerifyState;
           <button type="button" className={link} onClick={() => send({ type: 'manual' })}>
             {v.enterCode}
           </button>
+          {/* the smaller code needs a network on the other side too: the full one, the same invitation, does not */}
+          {card && typeof card.compact === 'string' && card.qr === card.compact ? (
+            <button type="button" className={link} onClick={() => send({ type: 'fullCode' })}>
+              {v.fullCode}
+            </button>
+          ) : null}
         </div>
       </div>,
       <Button size="lg" className="w-full [&_svg]:size-[18px]" onClick={() => send({ type: 'scan' })}>
