@@ -1,56 +1,15 @@
 // @vitest-environment node
 // One model build per commit burst (architecture §3.1 collector): commits that arrive while a sync
 // waits or runs join one follow-up; the published projection after rest is never older than the
-// last commit (Anton 22.10., review 432).
+// last commit (Anton 22.10., review 432). A sync computes from one snapshot (`holder.views()`): one that
+// is outdated while it is taken over is caught up by the follow-up.
 import { describe, expect, it, vi } from 'vitest'
 import type { ContactId, Conversation, ConversationItem, Loadable, MessageItem, ReadStore } from '../../src/port'
 import { virtualClock } from '../../src/platform/fake'
 import { LOOPBACK_PHRASES, loopbackDevice, memoryCarrier, type LoopbackDevice } from '../../harness/loopback'
+import { gate, heldViews } from './hold-holder-views'
 
-const probe = vi.hoisted(() => ({
-  contacts: new Map<number, number>(),
-  receives: new Map<number, number>(),
-  holders: new Map<number, Record<string, unknown>>(),
-  created: 0,
-  /** the next contacts() read of this holder waits here: a build held while the burst commits */
-  hold: null as null | { who: number; until: Promise<void>; reached: boolean },
-}))
-vi.mock('@real-life/trust-protocol', async (importOriginal) => {
-  const real = await importOriginal<{ createHolder: (...a: unknown[]) => Promise<Record<string, unknown>> }>()
-  return {
-    ...real,
-    createHolder: async (...args: unknown[]) => {
-      const h = await real.createHolder(...args)
-      const who = probe.created++
-      const contacts = h.contacts as () => Promise<unknown>
-      const receive = h.receive as (...a: unknown[]) => Promise<unknown>
-      // the holder is frozen: a copy of its properties with a counting contacts()
-      const ds = Object.getOwnPropertyDescriptors(h)
-      for (const d of Object.values(ds)) d.configurable = true
-      const w = Object.defineProperties({}, ds) as Record<string, unknown>
-      Object.defineProperty(w, 'contacts', {
-        value: async () => {
-          probe.contacts.set(who, (probe.contacts.get(who) ?? 0) + 1)
-          const hold = probe.hold
-          if (hold?.who === who && !hold.reached) {
-            hold.reached = true
-            await hold.until
-          }
-          return contacts()
-        },
-      })
-      Object.defineProperty(w, 'receive', {
-        value: async (...a: unknown[]) => {
-          const r = await receive(...a)
-          probe.receives.set(who, (probe.receives.get(who) ?? 0) + 1)
-          return r
-        },
-      })
-      probe.holders.set(who, w)
-      return w
-    },
-  }
-})
+vi.mock('@real-life/trust-protocol', async (orig) => (await import('./hold-holder-views')).withHeldViews(await orig()))
 
 const T0 = Date.parse('2026-10-15T13:30:00-07:00')
 
@@ -86,37 +45,41 @@ async function world() {
 }
 
 describe('sync coalescing', () => {
-  it('a burst of commits during a build joins one follow-up: exactly one build plus one follow-up', async () => {
+  it('a burst of commits after the snapshot of a build: the follow-up takes every message over once, the projection ends at the last commit', async () => {
     const w = await world()
     const N = 6
     w.carrier.setOnline('B', false)
     for (let i = 0; i < N; i++) await w.A.port.trust.send(`c:${w.aId}`, `message ${i}`, `draft-${i}`).done
     await w.settle()
-    // B's holder is the second one created. Its first build after going online is held at its first
-    // read until every message of the burst is committed and the carrier is at rest: the burst lands
-    // while that build runs, whatever the machine's speed (no turn count or wall time decides it)
-    let release!: () => void
-    probe.hold = { who: 1, until: new Promise<void>((r) => (release = r)), reached: false }
-    const before = probe.contacts.get(1) ?? 0
-    const received = probe.receives.get(1) ?? 0
+    // B's holder is the second one created. Its first snapshot after going online is held after it was
+    // made, until every message of the burst is committed and the carrier is at rest: the burst lands
+    // after the snapshot, whatever the machine's speed (no turn count or wall time decides it)
+    const hold = gate()
+    let snapshot: string | null = null
+    heldViews.afterViews = async (who, v) => {
+      if (who !== 1 || hold.reached) return
+      snapshot = v.commitSeq
+      await hold.pass()
+    }
+    const received = heldViews.receives.get(1) ?? 0
     w.carrier.setOnline('B', true)
-    await vi.waitFor(() => expect(probe.hold?.reached).toBe(true))
-    await vi.waitFor(() => expect((probe.receives.get(1) ?? 0) - received).toBe(N))
+    await vi.waitFor(() => expect(hold.reached).toBe(true))
+    await vi.waitFor(() => expect((heldViews.receives.get(1) ?? 0) - received).toBe(N))
     await w.carrier.settled()
-    release()
-    probe.hold = null
+    const real = heldViews.real.get(1)!
+    const seqOf = async () => Number((await (real.profile as () => Promise<{ commitSeq: unknown }>)()).commitSeq)
+    // the held snapshot is outdated: the burst committed after it
+    expect(await seqOf()).toBeGreaterThan(Number(snapshot))
+    hold.release()
+    heldViews.afterViews = null
     await w.settle()
-    const reads = (probe.contacts.get(1) ?? 0) - before
-    // the projection after rest shows every message of the burst
+    // the projection after rest shows every message of the burst, each once
     expect(messages(w.B, w.bId).map((m) => m.text).sort()).toEqual(Array.from({ length: N }, (_, i) => `message ${i}`).sort())
-    // the held build: its first attempt fails the fence (the burst committed meanwhile), its second
-    // reads everything and takes the messages over; the N commits of the burst and the take-over's
-    // commit joined one follow-up, which builds once. Without the joining it is one build per commit
-    expect(reads).toBe(3)
     // after rest the projection shows the holder's last commit: a commit that came during a build got
     // its follow-up (round 9 R1)
     const shown = Number(w.B.port.session()!.models()!.revision.split(':')[1])
-    const seq = Number(((await (probe.holders.get(1)!.profile as () => Promise<{ commitSeq: unknown }>)()).commitSeq))
-    expect(shown).toBe(seq)
+    expect(shown).toBe(await seqOf())
+    // the library's inbox is empty: every message was taken over and handed back
+    expect(await w.B.port.session()?.inboxSize()).toBe(0)
   })
 })

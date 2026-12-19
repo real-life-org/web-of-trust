@@ -12,7 +12,8 @@ export const mlib = {
   failReceive: null as null | 'throws' | 'rate-limited',
   /** A's receive of an envelope sealed to `rkid` waits until `until` resolves (a collection held open) */
   holdReceive: null as null | { readonly rkid: string; readonly until: Promise<void>; entered: boolean },
-  /** A's contacts() shows the relationship of contact `from` chained into the first one of `into` */
+  /** A's contact view (contacts(), and the contacts of views()) shows the relationship of contact `from`
+   *  chained into the first one of `into` */
   chain: null as null | { readonly into: string; readonly from: string },
   /** the one-shot faults that fired */
   fired: [] as string[],
@@ -49,6 +50,7 @@ export interface HolderLike {
   report(r: unknown, when: number): Promise<unknown>
   counter(contactId: string, opts: unknown): Promise<unknown>
   contacts(): Promise<{ id: string; relationships: Rel[] }[]>
+  views(): Promise<{ contacts(): readonly { id: string; relationships: Rel[] }[] }>
 }
 /** a report of a counterpart's answer: a refusal (rejected-by-receiver) or a held document */
 const isAnswer = (r: unknown): r is { digest: string; status: string } => {
@@ -64,6 +66,19 @@ export async function mockLib(importOriginal: <T>() => Promise<T>) {
     createHolder: async (...args: unknown[]) => {
       const h = await real.createHolder(...args)
       const tag = mlib.tag
+      /** the contact view as A's holder shows it while a chain is set */
+      const fold = <C extends { id: string; relationships: Rel[] }>(cs: readonly C[]): readonly C[] => {
+        const chain = tag === 'A' ? mlib.chain : null
+        if (!chain) return cs
+        const later = cs.find((c) => c.id === chain.from)?.relationships.map((r) => r.id) ?? []
+        return cs.map((c) =>
+          c.id === chain.from
+            ? { ...c, relationships: [] }
+            : c.id === chain.into
+              ? { ...c, relationships: c.relationships.map((r, i) => (i === 0 ? { ...r, chainedFrom: [...r.chainedFrom, ...later] } : r)) }
+              : c,
+        )
+      }
       const wrapped: HolderLike = {
         ...h,
         get closed() {
@@ -103,18 +118,10 @@ export async function mockLib(importOriginal: <T>() => Promise<T>) {
           if (tag === 'A' && isAnswer(r)) mlib.afterAnswerReport?.(r)
           return out
         },
-        contacts: async () => {
-          const cs = await h.contacts()
-          const chain = tag === 'A' ? mlib.chain : null
-          if (!chain) return cs
-          const later = cs.find((c) => c.id === chain.from)?.relationships.map((r) => r.id) ?? []
-          return cs.map((c) =>
-            c.id === chain.from
-              ? { ...c, relationships: [] }
-              : c.id === chain.into
-                ? { ...c, relationships: c.relationships.map((r, i) => (i === 0 ? { ...r, chainedFrom: [...r.chainedFrom, ...later] } : r)) }
-                : c,
-          )
+        contacts: async () => [...fold(await h.contacts())],
+        views: async () => {
+          const v = await h.views()
+          return Object.freeze({ ...v, contacts: () => fold(v.contacts()) })
         },
       }
       if (tag) mlib.holders.set(tag, wrapped)

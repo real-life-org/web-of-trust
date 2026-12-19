@@ -303,7 +303,7 @@ export function resultText(
   lines.push(
     '',
     'per run, what the adapter of A did, until done and until rest (done included). Counters count what started, spans what ended; spans overlap and are no split of the total.',
-    'holder.call counts write-gate calls (gate.run), not holder methods: their spans overlap and include waiting; sync.holderReads counts the holder methods the sync read its views with.',
+    'holder.call counts write-gate calls (gate.run), not holder methods: their spans overlap and include waiting; sync.holderReads counts the snapshots the sync read its views from (holder.views()).',
   )
   for (const g of outcome.gestures)
     for (const x of g.runs) {

@@ -1,5 +1,5 @@
 // Ingest (architecture §3.1 "Übernahme", N1, N4): pure derivation of what app-db keeps from one
-// sync step: the events taken over since the last one and the views at the new fence. The session
+// sync step: the events taken over since the last one and the views of the new snapshot. The session
 // writes the result together with the applied mark in one app-db transaction.
 
 import type { ContactView, DeliveryItemView, HolderEvent, InboxMessageView, PromptView } from '@real-life/trust-protocol'
@@ -25,9 +25,9 @@ export interface IngestInput {
   readonly prompts: readonly PromptView[]
   readonly encounters: EncounterCache
   readonly ledger: Ledger
-  /** the inbox at the fence (Message Tasks 4.5) */
+  /** the inbox of the snapshot (Message Tasks 4.5) */
   readonly inbox: readonly InboxMessageView[]
-  /** own sent messages whose status is not final, with their sender status at the fence */
+  /** own sent messages whose status is not final, with their sender status in the snapshot */
   readonly statuses: readonly { readonly line: MessageLine; readonly items: readonly DeliveryItemView[] }[]
 }
 

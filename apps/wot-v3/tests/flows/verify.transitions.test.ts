@@ -1152,7 +1152,9 @@ describe('verify transitions, the connection ceremony without a carrier', () => 
     const contactsA = A.port.stores.contacts.get()
     const [cA] = contactsA.status === 'ready' ? contactsA.value : []
     expect((fa.state() as { contactId: string }).contactId).toBe(cA?.id)
-    expect(fa.rows()).toEqual(expect.arrayContaining(['scanner.back', 'backing.result.ok', 'scanner.end.complete']))
+    expect(fa.rows()).toEqual(expect.arrayContaining(['scanner.back', 'backing.result.ok']))
+    // a bundle can show the ceremony accepted with its contact before it is complete: either ends the scanner's wait
+    expect(fa.rows().some((r) => r === 'scanner.end.complete' || r === 'scanner.accepted.contact')).toBe(true)
     expect(fb.rows()).toEqual(expect.arrayContaining(['previewing.result.back']))
     expect(fb.rows()).toContain('readingBack.result.proposed')
     expect(fb.rows()).toContain('connecting.bundle.complete')

@@ -1,10 +1,10 @@
 // One opening of a holder (architecture §3.1, §2.1 rules 7 and 9): holder store and app-db of a
-// namespace, the write gate of its generation, the serial sync (ingest + fence + publish), timers,
+// namespace, the write gate of its generation, the serial sync (one snapshot, ingest, publish), timers,
 // transport, and the command service with the intent journal (§3.4). The host (host.ts) creates one
 // per HolderHost.open and drives its shutdown phases.
 
 import { cardOk, CHALLENGE_MAX_AGE, createHolder, CryptoUnavailableError, InfraError, sharedConnect as sc } from '@real-life/trust-protocol'
-import type { ActResult, ContactView, DeliveryItemView, DeliveryReport, GroupView, PendingJoinView, Holder, HolderEvent, ProfileView, PromptView, ReceiveResult, RetryPolicy, SharedConnectView } from '@real-life/trust-protocol'
+import type { ActResult, ContactView, DeliveryReport, GroupView, PendingJoinView, Holder, HolderEvent, ProfileView, PromptView, ReceiveResult, RetryPolicy, SharedConnectView } from '@real-life/trust-protocol'
 import { concludable } from '@real-life/trust-protocol/adapters/vti-mediator'
 import type { ActId, AppError, AppEvent, BackRead, CardPreview, ConnectionId, ContactId, DecisionResolution, EncounterOutcome, IntentHandle, LoginAnswer, LoginServiceView, MessageId, Result } from '../../port'
 import { revision, writableStore, type ReadStore } from '../../port'
@@ -334,7 +334,7 @@ async function build(deps: SessionDeps, r: { store: HolderStore; app: AppDb; sea
   let appSeq = 0
   /** the one reading of a contact id (entries.ts), from the last bundle's contacts */
   let entries: Entries = entryIds([])
-  let lastViews: { commitSeq: string; contacts: ContactView[]; prompts: PromptView[]; profile: ProfileView; connections: SharedConnectView[]; relayed: Record<string, boolean | null>; groups: GroupView[]; pendingJoins: PendingJoinView[]; provenance: Record<string, Record<string, string[]>> } | null = null
+  let lastViews: { commitSeq: string; contacts: readonly ContactView[]; prompts: readonly PromptView[]; profile: ProfileView; connections: readonly SharedConnectView[]; relayed: Record<string, boolean | null>; groups: readonly GroupView[]; pendingJoins: readonly PendingJoinView[]; provenance: Record<string, Readonly<Record<string, readonly string[]>>> } | null = null
   /** whether a messaging identity names a relay, by DID: the library's full resolution, a known answer kept */
   const relayedOf = relayCache()
   /** events announced but not yet taken over, and the ids already taken (dedupe of act results) */
@@ -416,82 +416,87 @@ async function build(deps: SessionDeps, r: { store: HolderStore; app: AppDb; sea
   const syncOnce = async (): Promise<void> => {
     perf?.count('sync')
     const endSync = perf?.span('sync')
-    /** the open span of this attempt's view reads; ended at the fence, or by a throw on the way */
+    /** the open span of the view reads; ended when every view is computed, or by a throw on the way */
     let endViews: (() => void) | undefined
-    /** a holder method called for the views (`sync.holderReads`) */
-    const read = <T>(x: T): T => {
-      perf?.count('sync.holderReads')
-      return x
-    }
     try {
-      for (let attempt = 0; attempt < 5; attempt++) {
-        if (stopped) return
-        perf?.count('sync.attempt')
-        // own messages whose sender status can still change (read before the fence: only this queue writes them)
-        const pendingOut = ([...(await app.readAll()).log.values()] as LogLine[]).filter(
-          (l): l is MessageLine => l.kind === 'message' && l.dir === 'out' && l.digest !== null && !statusFinal(l.status),
-        )
-        perf?.count('sync.pendingOut', pendingOut.length)
-        endViews = perf?.span('sync.views')
-        const a = (await gate.run((h) => read(h.profile()))).commitSeq
-        const [rawContacts, prompts, inbox, statusViews, connections, groups, pendingJoins] = await gate.run((h) =>
-          Promise.all([read(h.contacts()), read(h.prompts()), read(h.inbox()), Promise.all(pendingOut.map((l) => read(h.deliveryStatus(l.digest ?? '')))), read(h.sharedConnect()), read(h.groups()), read(h.pendingJoins())]),
-        )
+      if (stopped) return
+      perf?.count('sync.attempt')
+      // own messages whose sender status can still change (read before the views: only this queue writes them)
+      const pendingOut = ([...(await app.readAll()).log.values()] as LogLine[]).filter(
+        (l): l is MessageLine => l.kind === 'message' && l.dir === 'out' && l.digest !== null && !statusFinal(l.status),
+      )
+      perf?.count('sync.pendingOut', pendingOut.length)
+      endViews = perf?.span('sync.views')
+      // Every view from one read of the store (`holder.views()`), all at the commit `a`: views and the events
+      // taken over (`pending` up to `a`) are one state, so no second read checks for a commit in between. A
+      // later commit is not lost: the subscriber keeps its events in `pending` and asks for a sync, which
+      // runs after this one (`nextSync` is cleared before this run reads). The bundle may be outdated once
+      // published; what it starts (carry, sendHeld) is decided again by the library at the act.
+      // The whole computation, provenance included, runs in one gate call: the end of the opening waits for
+      // it, and the snapshot is dropped with it (only the derived views are kept, `lastViews`).
+      const { a, contacts, prompts, inbox, statusViews, profile, connections, relayed, groups, pendingJoins, provenance } = await gate.run(async (h) => {
+        perf?.count('sync.holderReads')
+        const v = await h.views()
+        const connections = v.sharedConnect()
+        const groups = v.groups()
         // whether each ceremony's link names a relay, from the stored link (also after a restart)
-        const relayed = Object.fromEntries(await Promise.all(connections.map(async (v) => [v.id, await relayedOf(v.role === 'responder' ? v.link.from : v.did)] as const)))
+        const relayed = Object.fromEntries(await Promise.all(connections.map(async (c) => [c.id, await relayedOf(c.role === 'responder' ? c.link.from : c.did)] as const)))
         // who invited whom, per group this device holds the log of (Membership RLTP-MT-3400)
-        const provenance: Record<string, Record<string, string[]>> = {}
-        await gate.run(async (h) => {
-          for (const g of groups) {
-            const p = await read(h.groupProvenance(g.id))
-            if (p) provenance[g.id] = p
-          }
-        })
-        // one reading of "verified" for ingest, projection and the flows (connectedContact)
-        const contacts = rawContacts.map(connectedContact)
-        const profile = await gate.run((h) => read(h.profile()))
-        endViews?.()
-        endViews = undefined
-        if (profile.commitSeq !== a) {
-          // a commit landed while reading: the next attempt waits for the burst to come to rest
-          perf?.count('sync.retry')
-          await quiet()
-          continue
+        const provenance: Record<string, Readonly<Record<string, readonly string[]>>> = {}
+        for (const g of groups) {
+          const p = await v.groupProvenance(g.id)
+          if (p) provenance[g.id] = p
         }
-        const take = pending.filter((e) => !bigger(e.commitSeq, a))
-        const encounters = (await app.get<EncounterCache>('kv', KV.encounters)) ?? EMPTY_ENCOUNTERS
-        const ledger = (await app.get<Ledger>('kv', KV.ledger)) ?? EMPTY_LEDGER
-        const statuses = pendingOut.map((line, i) => ({ line, items: (statusViews[i]?.items ?? []) as DeliveryItemView[] }))
-        const out = ingest({ commitSeq: a, now: now(), events: take, contacts, prompts, encounters, ledger, inbox, statuses })
-        const writes: AppWrite[] = [
-          { store: 'kv', key: KV.encounters, value: out.encounters },
-          { store: 'kv', key: KV.ledger, value: out.ledger },
-          { store: 'kv', key: KV.applied, value: { commitSeq: a } },
-          clockWrite(),
-          ...out.lines.map((l) => ({ store: 'log' as const, key: l.id, value: l })),
-        ]
-        // the history is durable first; only then the library may drop the inbox entries (N4)
-        await app.write(writes)
-        // events count as taken over only once their derivation is durable (review 420 R1-1)
-        pending = pending.filter((e) => !take.includes(e))
-        lastViews = { commitSeq: a, contacts, prompts, profile, connections, relayed, groups, pendingJoins, provenance }
-        entries = entryIds(contacts)
-        // which relationships a custody carrier carries, and which instance closes at a chaining
-        if (deps.transport.kind === 'custody' && !deregOnly) deps.transport.carry(contacts)
-        await publishFromDb()
-        if (out.take.length > 0) {
-          if (deps.faults?.killAt === 'before-take') {
-            deps.faults.killAt = null
-            stopped = true
-            return
-          }
-          await gate.run((h) => h.takeMessages([...out.take], { when: when() }))
+        return {
+          a: v.commitSeq,
+          // one reading of "verified" for ingest, projection and the flows (connectedContact)
+          contacts: v.contacts().map(connectedContact),
+          prompts: v.prompts(),
+          inbox: v.inbox(),
+          statusViews: pendingOut.map((l) => v.deliveryStatus(l.digest ?? '')),
+          profile: v.profile(),
+          connections,
+          relayed,
+          groups,
+          pendingJoins: v.pendingJoins(),
+          provenance,
         }
-        sendHeld(contacts)
-        return
+      })
+      endViews?.()
+      endViews = undefined
+      const take = pending.filter((e) => !bigger(e.commitSeq, a))
+      const encounters = (await app.get<EncounterCache>('kv', KV.encounters)) ?? EMPTY_ENCOUNTERS
+      const ledger = (await app.get<Ledger>('kv', KV.ledger)) ?? EMPTY_LEDGER
+      const statuses = pendingOut.map((line, i) => ({ line, items: statusViews[i]?.items ?? [] }))
+      const out = ingest({ commitSeq: a, now: now(), events: take, contacts, prompts, encounters, ledger, inbox, statuses })
+      const writes: AppWrite[] = [
+        { store: 'kv', key: KV.encounters, value: out.encounters },
+        { store: 'kv', key: KV.ledger, value: out.ledger },
+        { store: 'kv', key: KV.applied, value: { commitSeq: a } },
+        clockWrite(),
+        ...out.lines.map((l) => ({ store: 'log' as const, key: l.id, value: l })),
+      ]
+      // the opening ended while the views were computed or read: nothing of it is taken over any more
+      if (stopped) return
+      // the history is durable first; only then the library may drop the inbox entries (N4)
+      await app.write(writes)
+      // events count as taken over only once their derivation is durable (review 420 R1-1)
+      pending = pending.filter((e) => !take.includes(e))
+      if (stopped) return
+      lastViews = { commitSeq: a, contacts, prompts, profile, connections, relayed, groups, pendingJoins, provenance }
+      entries = entryIds(contacts)
+      // which relationships a custody carrier carries, and which instance closes at a chaining
+      if (deps.transport.kind === 'custody' && !deregOnly) deps.transport.carry(contacts)
+      await publishFromDb()
+      if (out.take.length > 0) {
+        if (deps.faults?.killAt === 'before-take') {
+          deps.faults.killAt = null
+          stopped = true
+          return
+        }
+        await gate.run((h) => h.takeMessages([...out.take], { when: when() }))
       }
-      // five attempts without a stable fence: the last consistent bundle stays; a timer retries
-      retrySoon()
+      sendHeld(contacts)
     } finally {
       endViews?.()
       endSync?.()
@@ -513,16 +518,15 @@ async function build(deps: SessionDeps, r: { store: HolderStore; app: AppDb; sea
   let nextSync: Promise<void> | null = null
   /** with a probe: the open `sync.wait` spans of the callers waiting for the next sync to start */
   const waiting: (() => void)[] = []
-  /** Every publication goes through the collector (fence, take-over, app read): app data never
+  /** Every publication goes through the collector (snapshot, take-over, app read): app data never
    *  shows beside views of another state (review 420 R2-1). A failed sync keeps the last consistent
    *  bundle and tries again after a second. */
   const sync = (): Promise<void> => {
     if (perf) waiting.push(perf.span('sync.wait'))
     if (nextSync) return nextSync
     const p = queue(async () => {
-      // the build starts when the holder calls of the burst returned: the fence below then holds at
-      // the first attempt instead of failing on every commit of the burst; commits until then still
-      // join this run
+      // the build starts when the holder calls of the burst returned: its snapshot holds the burst
+      // instead of a commit in the middle of it; commits until then still join this run
       await quiet()
       // from here on the reads run: a later commit needs a run of its own (the follow-up)
       nextSync = null
@@ -2103,6 +2107,8 @@ async function build(deps: SessionDeps, r: { store: HolderStore; app: AppDb; sea
       await gate.drain(30, async (turns) => {
         for (let i = 0; i < turns; i++) await new Promise((r) => setTimeout(r, 0))
       })
+      // a call that ended meanwhile may have committed and asked for a sync: that sync is queued work too
+      await queue(async () => undefined)
     },
     transportBusy: () => (deps.transport.kind === 'custody' ? deps.transport.busy() : 0) + (sharedConnect?.busy() ?? 0),
     timerBusy: () => background,

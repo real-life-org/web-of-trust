@@ -103,7 +103,7 @@ export interface MessageLine {
   readonly draftKey: string | null
   /** own: why the app holds it unsent */
   readonly held: Extract<DeliveryState, { phase: 'held' }>['reason'] | null
-  /** own: the last sender status read inside a fence */
+  /** own: the last sender status read from a snapshot */
   readonly status: DeliveryState | null
 }
 

@@ -1,5 +1,5 @@
 // Projection (architecture §3.1 "Projektion"): pure, one consistent bundle → the port's read models.
-// The library's views and the app-db part come from the same fence (session.ts); this function only
+// The library's views and the app-db part come from the same snapshot (session.ts); this function only
 // maps. Structural sharing happens in the port's stores (writableStore).
 
 import type { ContactView, GroupView, PendingJoinView, ProfileView, PromptView, SharedConnectView } from '@real-life/trust-protocol'
