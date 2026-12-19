@@ -58,6 +58,19 @@ const reportCode = (c: unknown): string => (typeof c === 'string' && /^[a-z0-9._
  *  `e.p.direct_delivery.denied`). A frame on the socket is not a frame the mediator carries. */
 class SharedConnectSession extends MediatorSession {
   onProblem: ((code: string) => void) | null = null
+  /** each frame from the socket until the session is done with it, counted as the wire's work (`busy()`):
+   *  the session hashes and unpacks it off the event loop before `onTspFrame` sees it, and whoever waits
+   *  for the wire to be idle (the carriage's busy, a settle) must wait for that too (as wire.ts) */
+  onFrame: ((delta: 1 | -1) => void) | null = null
+  override async _onFrame(data: unknown): Promise<void> {
+    const count = this.onFrame
+    count?.(1)
+    try {
+      await super._onFrame(data)
+    } finally {
+      count?.(-1)
+    }
+  }
   override async _dispatchFrame(result: { senderDid?: string; message?: { type?: string; body?: { code?: unknown } } }, text: unknown): Promise<void> {
     const m = result.message
     if (result.senderDid === identityOfKid(this.mediator.did) && m?.type === PROBLEM_REPORT) {
@@ -213,6 +226,8 @@ export async function openSharedConnectWire(cfg: SharedConnectWireConfig): Promi
   let reconnectTimer: (() => void) | null = null
   let backoff = 0
   let busy = 0
+  /** frames the sessions of this wire took from the socket and are not done with (SharedConnectSession) */
+  let arriving = 0
 
   // frames one after another
   let queue: Promise<void> = Promise.resolve()
@@ -295,6 +310,7 @@ export async function openSharedConnectWire(cfg: SharedConnectWireConfig): Promi
       // the session calls these at runtime (mediator-transport.js); its typings (0.13.0) do not name them
       ...({ onClose: () => { if (session === s) { session = null; scheduleReconnect() } }, onError: () => { /* the close follows */ } } as object),
     })
+    s.onFrame = (d) => void (arriving += d)
     s.onProblem = (code) => {
       refuse('direct/' + codeOnly(code))
       cfg.onRefused?.(code)
@@ -355,6 +371,6 @@ export async function openSharedConnectWire(cfg: SharedConnectWireConfig): Promi
       session = null
       try { s?.close() } catch { /* already closed */ }
     },
-    busy: () => busy,
+    busy: () => busy + arriving,
   }
 }
