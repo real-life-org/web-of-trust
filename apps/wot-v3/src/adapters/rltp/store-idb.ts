@@ -2,9 +2,11 @@
 // opaque JSON value, sealed under the DEK (AAD = database name), compare-and-swap on a version token
 // that is a fresh UUID per commit (never reused, no ABA). One writer per holder is the adapter's job
 // (identity runtime + Web Lock). Sealable per generation: after seal() no commit starts.
-// The plain text of the version last read or written is kept in memory: a read whose stored version is
-// still that one parses it without opening the blob again (a version is never reused, so the same
-// version is the same content); each read parses its own copy, so every snapshot stays independent.
+// The plain text of the version last read or written is kept in memory: a read takes the row, and while
+// the row's own version is the one held, the blob is not opened again (a version is never reused, so the
+// same version is the same content). The version always comes from the row itself, whoever wrote it. A
+// snapshot's state is parsed when it is read, its own copy each time (independent snapshots); the
+// library reads it only when the version is not the one it decoded last, so most reads parse nothing.
 
 import type { CommitResult, HolderState, Store, StoreSnapshot } from '@real-life/trust-protocol'
 import { done, openDb, req, StoreSealedError, type Seal } from './idb'
@@ -49,8 +51,22 @@ export function idbHolderStore(opts: { idb: IDBFactory; name: string; sealer: Se
       perf?.count('store.read.opened')
       plain = { version: row.version, text: await opts.sealer.openText(opts.name, row.blob) }
     }
-    perf?.count('store.parse')
-    return { state: JSON.parse(plain.text) as unknown, version: row.version }
+    // the state is parsed when it is read, its own copy per snapshot; the library reads it only for a
+    // version it has not decoded, so a read of an unchanged version parses nothing
+    const { version, text } = plain
+    let state: unknown
+    let parsed = false
+    return {
+      version,
+      get state() {
+        if (!parsed) {
+          perf?.count('store.parse')
+          state = JSON.parse(text) as unknown
+          parsed = true
+        }
+        return state
+      },
+    }
   }
   const commit = async (version: string | null, next: HolderState): Promise<CommitResult> => {
     guard(true)
