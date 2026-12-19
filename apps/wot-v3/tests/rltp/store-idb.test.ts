@@ -66,6 +66,56 @@ describe('idb holder store', () => {
     await expect(b.read()).rejects.toThrow()
   })
 
+  it('a read under the version held in memory opens no blob and parses nothing until the state is read', async () => {
+    const real = await createSealer(dek)
+    let opened = 0
+    const sealer = { ...real, openText: (a: string, b: Parameters<typeof real.openText>[1]) => (opened++, real.openText(a, b)) }
+    const idb = new IDBFactory()
+    const s = idbHolderStore({ idb, name: 'wot-v3-holder-v', sealer, uuid: () => crypto.randomUUID(), seal: { sealed: false } })
+    const c = await s.commit(null, { a: 1 } as never)
+    if (!c.ok) throw new Error('commit')
+    const parse = JSON.parse
+    let parses = 0
+    JSON.parse = ((...a: Parameters<typeof parse>) => (parses++, parse(...a))) as typeof JSON.parse
+    try {
+      const snap = await s.read()
+      expect(snap.version).toBe(c.version)
+      expect([opened, parses]).toEqual([0, 0])
+      expect(snap.state).toEqual({ a: 1 })
+      expect(snap.state).toBe(snap.state)
+      expect(parses).toBe(1)
+      expect((await s.read()).state).not.toBe(snap.state)
+    } finally {
+      JSON.parse = parse
+    }
+    // another opening of the same database holds nothing in memory: it opens the blob once
+    const t = idbHolderStore({ idb, name: 'wot-v3-holder-v', sealer, uuid: () => crypto.randomUUID(), seal: { sealed: false } })
+    expect((await t.read()).state).toEqual({ a: 1 })
+    expect(opened).toBe(1)
+  })
+
+  it('a database whose row has no version beside it (written before the key existed) is read from the row', async () => {
+    const idb = new IDBFactory()
+    const s = await make(idb, 'wot-v3-holder-old')
+    const c = await s.commit(null, { b: 2 } as never)
+    if (!c.ok) throw new Error('commit')
+    s.close()
+    await new Promise<void>((resolve) => {
+      const o = idb.open('wot-v3-holder-old', 1)
+      o.onsuccess = () => {
+        const tx = o.result.transaction('holder', 'readwrite')
+        tx.objectStore('holder').delete('version')
+        tx.oncomplete = () => (o.result.close(), resolve())
+      }
+    })
+    const again = await make(idb, 'wot-v3-holder-old')
+    const snap = await again.read()
+    expect([snap.version, snap.state]).toEqual([c.version, { b: 2 }])
+    // the next commit writes the key again; reads after it take the short way
+    const d = await again.commit(c.version, { b: 3 } as never)
+    expect(d.ok && (await again.read()).state).toEqual({ b: 3 })
+  })
+
   it('after the seal no commit starts', async () => {
     const seal = { sealed: false }
     const s = await make(new IDBFactory(), 'wot-v3-holder-s', seal)

@@ -65,7 +65,7 @@ describe.runIf(process.env.WOT_PERF === '1')('gesture latency', () => {
         await med.settled()
         for (const p of phones) await p.port.session()?.idle()
         await new Promise((r) => setTimeout(r, 0))
-        const busy = phones.reduce((n, p) => n + (p.port.session()?.transportBusy() ?? 0) + (p.port.session()?.holderBusy() ?? 0), 0)
+        const busy = phones.reduce((n, p) => n + (p.port.session()?.transportBusy() ?? 0) + (p.port.session()?.holderBusy() ?? 0) + (p.port.session()?.timerBusy() ?? 0), 0)
         const now = JSON.stringify(phones.map((p) => p.port.session()?.models()?.revision))
         calm = busy === 0 && now === last ? calm + 1 : 0
         last = now
