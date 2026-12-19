@@ -5,7 +5,7 @@
 // that always names the same contact is caught) and the cleanup of databases.
 import { describe, expect, it } from 'vitest'
 import { IDBFactory } from 'fake-indexeddb'
-import { breakdownText, conversationStock, deleteDatabases, spread, spreadText, stockProblems, succeeded, timed, untilCalm, watchVisibility } from '../../harness/gesture-timing'
+import { breakdownText, conversationStock, deleteDatabases, spread, spreadText, stockProblems, succeeded, timed, untilCalm, watchVisibility, measureCounts } from '../../harness/gesture-timing'
 
 const busyFor = (ms: number) => {
   const end = performance.now() + ms
@@ -171,5 +171,15 @@ describe('gesture statistics and stock', () => {
     a.fire('hidden')
     expect(wa.hidden()).toBe(2)
     expect(watchVisibility(page('hidden').doc as never).hidden()).toBe(1)
+  })
+
+  it('the counts of the query are whole numbers within their bounds, or the run is refused', () => {
+    const c = (query: string) => measureCounts(new URLSearchParams(query))
+    expect(c('')).toEqual({ peers: 8, msgs: 10, pending: 0 })
+    expect(c('peers=30&msgs=5&pending=5')).toEqual({ peers: 30, msgs: 5, pending: 5 })
+    expect(c('peers=1&msgs=0&pending=1')).toEqual({ peers: 1, msgs: 0, pending: 1 })
+    for (const bad of ['peers=1.5', 'peers=0', 'peers=Infinity', 'peers=abc', 'peers=-3', 'peers=', 'peers=1e3', 'msgs=2.5', 'msgs=Infinity', 'pending=0.5', 'peers=4&pending=5', 'peers=501']) {
+      expect(() => c(bad), bad).toThrow(/a whole number from/)
+    }
   })
 })

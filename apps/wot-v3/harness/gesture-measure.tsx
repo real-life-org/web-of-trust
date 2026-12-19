@@ -25,7 +25,7 @@ import { LOOPBACK_PHRASES, loopbackDevice, meetOverCeremony, type LoopbackDevice
 import { mediatorDouble, phoneNet } from './mediator-double'
 import { CARRIER_TICK_MS, createPerfProbe, type PerfSnapshot } from '../src/adapters/rltp'
 import { measureScope } from './measure-scope'
-import { breakdownText, conversationStock, spreadText, stockProblems, succeeded, timed, untilCalm, watchVisibility, type ConversationStock } from './gesture-timing'
+import { measureCounts, breakdownText, conversationStock, spreadText, stockProblems, succeeded, timed, untilCalm, watchVisibility, type ConversationStock } from './gesture-timing'
 
 /** the times a gesture is measured */
 const RUNS = 5
@@ -324,9 +324,16 @@ export function resultText(
 
 export function GestureMeasure() {
   const q = new URLSearchParams(location.search)
-  const peers = Math.max(1, Number(q.get('peers') ?? 8))
-  const msgs = Math.max(0, Number(q.get('msgs') ?? 10))
-  const pending = Math.min(peers, Math.max(0, Number(q.get('pending') ?? 0)))
+  const counts = useMemo(() => {
+    try {
+      return measureCounts(q)
+    } catch (e) {
+      return e instanceof Error ? e.message : String(e)
+    }
+    // the query does not change while the page is open
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+  const { peers, msgs, pending } = typeof counts === 'string' ? { peers: 0, msgs: 0, pending: 0 } : counts
   const realIdb = (q.get('idb') ?? 'real') !== 'fake'
   const [state, setState] = useState<{ name: 'running'; step: string } | { name: 'done'; text: string } | { name: 'failed'; reason: string }>({ name: 'running', step: 'starting' })
   const [copied, setCopied] = useState<boolean | null>(null)
@@ -334,6 +341,11 @@ export function GestureMeasure() {
   const [view, setView] = useState<HTMLDivElement | null>(null)
   useEffect(() => {
     if (!view) return
+    // counts that are no whole numbers within their bounds: nothing is set up
+    if (typeof counts === 'string') {
+      setState({ name: 'failed', reason: counts })
+      return
+    }
     let cancelled = false
     const o = { peers, msgs, pending, realIdb }
     const env = { ...o, userAgent: navigator.userAgent, cores: navigator.hardwareConcurrency, at: new Date().toISOString(), build: q.get('build') ?? '' }
