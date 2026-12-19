@@ -52,6 +52,19 @@ describe('the own name for a contact (loopback)', () => {
     expect(value(A.port.stores.contact(beaId))).toMatchObject({ name: 'Bea', ownName: null })
   })
 
+  it('blocked: the own name stays first, and cleared while blocked the name booked before the block shows, not the cleared one', async () => {
+    const { A, settle, beaId } = await met()
+    expect((await A.port.trust.renameContact(beaId, 'Mama').done).ok).toBe(true)
+    await settle()
+    expect((await A.port.trust.block({ kind: 'contact', contactId: beaId }).done).ok).toBe(true)
+    await settle()
+    expect(value(A.port.stores.contact(beaId))).toMatchObject({ name: 'Mama', blocked: true })
+    expect((await A.port.trust.renameContact(beaId, null).done).ok).toBe(true)
+    await settle()
+    expect(value(A.port.stores.contact(beaId))).toMatchObject({ name: 'Bea', ownName: null, blocked: true })
+    expect(value(A.port.stores.contacts).find((c) => c.id === beaId)?.name).toBe('Bea')
+  })
+
   it('a name the rule does not keep: the port says so before the act, and the act refuses it as name-invalid', async () => {
     const { A, beaId } = await met()
     for (const bad of ['', '   ', 'x'.repeat(65), '؜', 'a‮b']) expect(A.port.trust.contactName(bad)).toBeNull()

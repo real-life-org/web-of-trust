@@ -2,7 +2,7 @@
 // Composition only: the state comes from useVerify, texts from i18n, pieces from ui/components.
 import type { ReactNode } from 'react'
 import { useRef, useState } from 'react'
-import { useBackInFlow, useConnections, useContact, useContacts, useCopy, useFormat, usePlatform, useProfile, useRename, useVerify, type VerifyEvent, type VerifyState } from '../../hooks'
+import { useBackInFlow, useConnections, useContact, useContacts, useCopy, useFormat, usePlatform, useProfile, useRename, useSystemBack, useVerify, type VerifyEvent, type VerifyState } from '../../hooks'
 import type { ContactId } from '../../port'
 import { TrustSheet } from '../contacts/TrustSheet'
 import { successOffer } from './success-offer'
@@ -70,8 +70,9 @@ export function VerifyView({ state: s, send, scanTarget }: { state: VerifyState;
   const toast = useToast()
   const myName = profile.status === 'ready' ? (profile.value.name ?? t.contacts.unnamed) : ''
   const back = () => send({ type: 'back' })
-  const page = (children: ReactNode, footer?: ReactNode, onBack: (() => void) | undefined = back, kind: 'back' | 'close' = 'close', titleHidden = false) => (
-    <FlowPage title={v.title} onBack={onBack} backKind={kind} footer={footer} titleHidden={titleHidden}>
+  // `onBack: null`: no way back on this page (left out, the default way back of the flow)
+  const page = (children: ReactNode, footer?: ReactNode, onBack: (() => void) | null | undefined = back, kind: 'back' | 'close' = 'close', titleHidden = false) => (
+    <FlowPage title={v.title} onBack={onBack ?? undefined} backKind={kind} footer={footer} titleHidden={titleHidden}>
       {children}
     </FlowPage>
   )
@@ -394,13 +395,10 @@ export function VerifyView({ state: s, send, scanTarget }: { state: VerifyState;
       return (
         <div className="relative flex min-h-0 flex-1 flex-col">
           {s.isNew ? <Confetti /> : null}
-          {page(
-            <MutualMoment me={myName || t.contacts.unnamed} name={name} recognized={s.recognized} />,
-            <SuccessActions contactId={s.contactId} name={name} onChat={() => send({ type: 'done' })} />,
-            () => send({ type: 'done' }),
-            'close',
-            true,
-          )}
+          <SuccessPage contactId={s.contactId} page={page} onDone={() => send({ type: 'done' })}>
+            <MutualMoment me={myName || t.contacts.unnamed} name={name} recognized={s.recognized} />
+            <SuccessActions contactId={s.contactId} name={name} onChat={() => send({ type: 'done' })} />
+          </SuccessPage>
         </div>
       )
     }
@@ -411,6 +409,23 @@ export function VerifyView({ state: s, send, scanTarget }: { state: VerifyState;
 
 /** The success moment's two actions (Anton 30.10., A): trust, green, with the question before it,
  *  then on to the chat; or the chat quietly. Trust already given: only the chat. */
+/** The success page: while a contact of another app still needs its name there is no way past the field, no
+ *  close in the header (the system back is held by the field itself). */
+function SuccessPage({
+  contactId,
+  page,
+  onDone,
+  children,
+}: {
+  contactId: ContactId
+  page: (children: ReactNode, footer?: ReactNode, onBack?: (() => void) | null, kind?: 'back' | 'close', titleHidden?: boolean) => ReactNode
+  onDone: () => void
+  children: [ReactNode, ReactNode]
+}) {
+  const offer = successOffer(useContact(contactId))
+  return <>{page(children[0], children[1], offer === 'name' ? null : onDone, 'close', true)}</>
+}
+
 /** A contact of another app that sent no name: the person names it here before going on; with the name
  *  saved the contact has one, and the success offers its close. */
 function NameFirst({ contactId }: { contactId: ContactId }) {
@@ -418,6 +433,8 @@ function NameFirst({ contactId }: { contactId: ContactId }) {
   const act = useRename(contactId)
   const [value, setValue] = useState('')
   const [failed, setFailed] = useState(false)
+  // the system back (and Escape) does not leave a nameless contact behind: held here while the field shows
+  useSystemBack(() => true, 'hold')
   const kept = act.check(value)
   const save = async () => {
     if (kept === null) return

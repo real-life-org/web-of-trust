@@ -1,7 +1,7 @@
 // The own name for a contact on screen: the contact detail offers "change name" and says what the person calls
 // themselves where the own name differs from their signed profile; the sheet saves only a name the rule keeps;
 // the success of a connection with another app that sent no name asks for one before it closes.
-import { fireEvent, render, screen } from '@testing-library/react'
+import { act, fireEvent, render, screen } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
 import { createNavStore } from '../src/app/nav'
 import { AppContextProvider } from '../src/hooks'
@@ -12,6 +12,9 @@ import { iiw } from '../harness/scenarios'
 import { ContactDetailView } from '../src/screens/contacts/ContactDetailScreen'
 import { RenameSheet } from '../src/screens/contacts/RenameSheet'
 import { successOffer } from '../src/screens/verify/success-offer'
+import { VerifyView } from '../src/screens/verify/VerifyScreen'
+import { backDispatcher, useBackInFlow } from '../src/hooks'
+import type { VerifyState } from '../src/flows/verify'
 import type { ContactDetail, ContactId } from '../src/port'
 
 const OK = { ok: true } as const
@@ -34,6 +37,12 @@ function mount(node: React.ReactNode, lang: 'en' | 'de' = 'en') {
       </AppContextProvider>
     </LanguageProvider>,
   )
+}
+
+/** VerifyView with the flow's system-back handler, as VerifyScreen registers it around the view */
+function AsVerifyScreen({ state, send }: { state: VerifyState; send: (e: { type: string }) => void }) {
+  useBackInFlow(() => send({ type: 'back' }))
+  return <VerifyView state={state} send={send as never} />
 }
 
 describe('the own name on screen', () => {
@@ -68,5 +77,27 @@ describe('the own name on screen', () => {
     expect(successOffer(ready(detail({ channel: false, name: 'Kim', ownName: 'Kim', profileName: null })))).toBe('close')
     // a contact of this app without a name yet: its profile follows over the connection, no question
     expect(successOffer(ready(detail({ channel: true, name: null, ownName: null, profileName: null })))).toBe('trust')
+  })
+
+  it('the success of a connection with another app that sent no name: no close, and the system back stays on the field', async () => {
+    const comp = composeScenario(iiw)
+    const foreign = detail({ id: 'connect:e-7' as ContactId, channel: false, name: null, ownName: null, profileName: null })
+    const ready = { status: 'ready', value: foreign, asOf: '1' } as never
+    const store = { get: () => ready, subscribe: () => () => undefined }
+    const port = { ...comp.port, stores: { ...comp.port.stores, contact: () => store } } as never
+    const sent: string[] = []
+    const state = { name: 'success', run: 1, mutual: [], contactId: 'connect:e-7', name2: null, isNew: true, recognized: false } as unknown as VerifyState
+    render(
+      <LanguageProvider lang="en">
+        <AppContextProvider value={{ port, platform: comp.platform, nav: createNavStore() }}>
+          <ToastProvider><AsVerifyScreen state={state} send={(e) => void sent.push(e.type)} /></ToastProvider>
+        </AppContextProvider>
+      </LanguageProvider>,
+    )
+    expect(await screen.findByLabelText("What is this person's name?")).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /close/i })).toBeNull()
+    act(() => void backDispatcher(comp.platform.lifecycle).dispatch())
+    expect(sent).toEqual([])
+    expect(screen.getByLabelText("What is this person's name?")).toBeInTheDocument()
   })
 })
