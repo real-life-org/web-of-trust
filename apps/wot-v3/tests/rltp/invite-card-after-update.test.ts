@@ -8,7 +8,7 @@ import { EMPTY_ENCOUNTERS, EMPTY_LEDGER, type Ledger } from '../../src/adapters/
 const T = Date.parse('2026-12-06T10:00:00Z')
 const invite = { commitSeq: '9', id: 'p1', kind: 'group-invite', contactId: 'anton', openedAt: T, groupName: 'Test' } as never
 const run = (ledger: Ledger, prompts: unknown[] = [invite]) =>
-  ingest({ commitSeq: '9', now: T + 1000, events: [], contacts: [], prompts: prompts as never, encounters: EMPTY_ENCOUNTERS, ledger, inbox: [], statuses: [] })
+  ingest({ commitSeq: '9', now: T + 1000, events: [], contacts: [], prompts: prompts as never, encounters: EMPTY_ENCOUNTERS, ledger, inbox: [], statuses: [], waiting: [] })
 
 it('an open invitation an app without groups booked gets its card in the conversation with the inviter', () => {
   const old: Ledger = { ...EMPTY_LEDGER, prompts: { p1: { contactId: 'anton', kind: 'group-invite', openedAt: T } } }

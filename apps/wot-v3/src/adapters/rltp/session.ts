@@ -421,10 +421,11 @@ async function build(deps: SessionDeps, r: { store: HolderStore; app: AppDb; sea
     try {
       if (stopped) return
       perf?.count('sync.attempt')
-      // own messages whose sender status can still change (read before the views: only this queue writes them)
-      const pendingOut = ([...(await app.readAll()).log.values()] as LogLine[]).filter(
-        (l): l is MessageLine => l.kind === 'message' && l.dir === 'out' && l.digest !== null && !statusFinal(l.status),
-      )
+      // own messages whose sender status can still change, and those held until the relationship is ready
+      // (read before the views: only this queue writes them)
+      const own = ([...(await app.readAll()).log.values()] as LogLine[]).filter((l): l is MessageLine => l.kind === 'message' && l.dir === 'out')
+      const pendingOut = own.filter((l) => l.digest !== null && !statusFinal(l.status))
+      const waiting = own.filter((l) => l.held === 'not-ready')
       perf?.count('sync.pendingOut', pendingOut.length)
       endViews = perf?.span('sync.views')
       // Every view from one read of the store (`holder.views()`), all at the commit `a`: views and the events
@@ -471,7 +472,7 @@ async function build(deps: SessionDeps, r: { store: HolderStore; app: AppDb; sea
       const encounters = (await app.get<EncounterCache>('kv', KV.encounters)) ?? EMPTY_ENCOUNTERS
       const ledger = (await app.get<Ledger>('kv', KV.ledger)) ?? EMPTY_LEDGER
       const statuses = pendingOut.map((line, i) => ({ line, items: statusViews[i]?.items ?? [] }))
-      const out = ingest({ commitSeq: a, now: now(), events: take, contacts, prompts, encounters, ledger, inbox, statuses })
+      const out = ingest({ commitSeq: a, now: now(), events: take, contacts, prompts, encounters, ledger, inbox, statuses, waiting })
       const writes: AppWrite[] = [
         { store: 'kv', key: KV.encounters, value: out.encounters },
         { store: 'kv', key: KV.ledger, value: out.ledger },
@@ -1814,7 +1815,8 @@ async function build(deps: SessionDeps, r: { store: HolderStore; app: AppDb; sea
   }
 
   /** Messages the app held unsent because the relationship was not ready (Message Tasks 5.1) go
-   *  out once the contact view says canMessage; the same draft key, a new act. */
+   *  out once the contact view says canMessage; the same draft key, a new act. Called after the take-over
+   *  is written: a message a block ended the wait of is held as blocked by then (ingest) and stays. */
   const sendHeld = (contacts: readonly ContactView[]) => {
     if (stopped) return
     const ready = new Set(contacts.filter((c) => c.canMessage && !c.blocked).map((c) => c.id))

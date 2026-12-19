@@ -7,6 +7,7 @@ import { CHALLENGE_MAX_AGE } from '@real-life/trust-protocol'
 import type { ConversationKey, DeliveryState, SystemKind } from '../../port'
 import type { EncounterCache, Ledger, LogLine, MessageLine } from './app-data'
 import { encodeCardLink } from './card-link'
+import { entryIds } from './entries'
 
 /** A contact a connection ceremony (shared-connect) opened has no encounter record: the library reads
  *  its edge from the anchor mappings. For the app the complete ceremony in which both sides read the
@@ -29,6 +30,8 @@ export interface IngestInput {
   readonly inbox: readonly InboxMessageView[]
   /** own sent messages whose status is not final, with their sender status in the snapshot */
   readonly statuses: readonly { readonly line: MessageLine; readonly items: readonly DeliveryItemView[] }[]
+  /** own messages the app holds unsent as not-ready (Message Tasks 5.1) */
+  readonly waiting: readonly MessageLine[]
 }
 
 export interface IngestOutput {
@@ -240,6 +243,16 @@ export function ingest(input: IngestInput): IngestOutput {
     const submitted = items[0]?.submittedAt
     const sentAt = submitted ? Math.floor(submitted / 1000) * 1000 : line.sentAt
     if ((status && JSON.stringify(status) !== JSON.stringify(line.status)) || sentAt !== line.sentAt) lines.push({ ...line, status: status ?? line.status, sentAt, at: sentAt })
+  }
+
+  // A block ends the wait: a message held as not-ready for a person who is blocked now, or was blocked by a
+  // commit taken over here, is held as blocked from then on and never sent on its own, also not after an
+  // unblock. The commit counts too, so a block and an unblock between two syncs end the wait as well
+  const entry = entryIds(input.contacts)
+  const blocked = new Set(input.contacts.filter((c) => c.blocked).map((c) => c.id))
+  for (const e of events) if (e.type === 'contact.blocked' && e.blocked) blocked.add(entry(e.contactId))
+  for (const l of input.waiting) {
+    if (l.dir === 'out' && l.held === 'not-ready' && blocked.has(entry(l.contactId))) lines.push({ ...l, held: 'blocked', status: { phase: 'held', reason: 'blocked' } })
   }
 
   return { encounters: { own, sent, met, capturedBy: applied.capturedBy, counter }, ledger: { contacts: ledgerContacts, prompts: ledgerPrompts }, lines, take }

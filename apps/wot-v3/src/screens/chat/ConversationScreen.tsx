@@ -92,6 +92,7 @@ export function ConversationScreen({ conversationKey }: { conversationKey: Conve
     return <CenteredNote text={conversation.status === 'loading' ? t.shell.loading : t.chat.notFound} />
   }
   const c = conversation.value
+  const blocked = !c.composer.ok && c.composer.reason === 'blocked'
   const detail = contact.status === 'ready' ? contact.value : null
   const name = c.title ?? t.contacts.unnamed
   const names = new Map<string, string>(
@@ -182,7 +183,7 @@ export function ConversationScreen({ conversationKey }: { conversationKey: Conve
         const runStart = !(prev?.kind === 'message' && authorKey(prev) === authorKey(item))
         const lastOfRun = !(next?.kind === 'message' && authorKey(next) === authorKey(item))
         const mine = item.author.kind === 'self'
-        const word = mine ? deliveryWord(item.delivery, i18n, first) : null
+        const word = mine ? deliveryWord(item.delivery, i18n, first, blocked) : null
         const time = fmt.time(item.at)
         const phase = item.delivery?.phase
         const warn = phase === 'failed' || phase === 'held' || phase === 'expired'
@@ -198,7 +199,8 @@ export function ConversationScreen({ conversationKey }: { conversationKey: Conve
             metaWarning={warn}
             quote={q ? { author: q.author.kind === 'self' ? t.contacts.you : (q.author.kind === 'contact' ? q.author.name : null) ?? t.contacts.unnamed, text: q.text } : null}
             action={
-              phase === 'failed'
+              // a message a block kept unsent: sent again only by the person, as a new message, once the contact can be written to
+              phase === 'failed' || (item.delivery?.phase === 'held' && item.delivery.reason === 'blocked' && c.composer.ok)
                 ? { label: t.chat.sendAsNew, onClick: () => draft.resend(item.text) }
                 : phase === 'expired'
                   ? { label: t.chat.sendExpiredAsNew, onClick: () => draft.resend(item.text) }
@@ -213,7 +215,7 @@ export function ConversationScreen({ conversationKey }: { conversationKey: Conve
   const first = firstName(name)
   // the sender status of the latest own message, announced politely when it changes (review 421 R1-7)
   const lastOwn = [...messages].reverse().find((i): i is MessageItem => i.kind === 'message' && i.author.kind === 'self')
-  const announce = lastOwn ? deliveryWord(lastOwn.delivery, i18n, first) : null
+  const announce = lastOwn ? deliveryWord(lastOwn.delivery, i18n, first, blocked) : null
   return (
     <>
       <ChatHeader
