@@ -151,7 +151,7 @@ Limits:
   start of the app.
 
 On a phone as for the unlock measurement: `pnpm dev`, `adb reverse tcp:5273 tcp:5273`, open
-`http://localhost:5273/harness.html?measure=gestures`.
+`http://localhost:5273/harness.html?measure=gestures`. Keep the phone unlocked and the tab in front: the page holds a screen wake lock while it runs, and a run during which the page was hidden (a browser throttles a hidden page) ends as failed instead of showing numbers.
 
 ### Scenario player
 

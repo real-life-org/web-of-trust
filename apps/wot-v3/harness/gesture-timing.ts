@@ -178,3 +178,15 @@ export async function deleteDatabases(idb: IDBFactory, names: readonly string[],
   }
   return out
 }
+
+/** Watches whether the page stays visible: a browser throttles the timers of a hidden page (a locked phone, a
+ *  tab in the background), so a run during which it was hidden measured the throttle, not the app.
+ *  `hidden()` counts the times it was hidden since the start, a page hidden at the start included. */
+export function watchVisibility(doc: Pick<Document, 'visibilityState' | 'addEventListener' | 'removeEventListener'>): { hidden(): number; stop(): void } {
+  let hidden = doc.visibilityState === 'visible' ? 0 : 1
+  const on = () => {
+    if (doc.visibilityState !== 'visible') hidden++
+  }
+  doc.addEventListener('visibilitychange', on)
+  return { hidden: () => hidden, stop: () => doc.removeEventListener('visibilitychange', on) }
+}

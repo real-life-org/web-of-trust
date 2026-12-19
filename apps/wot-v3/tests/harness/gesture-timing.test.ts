@@ -5,7 +5,7 @@
 // that always names the same contact is caught) and the cleanup of databases.
 import { describe, expect, it } from 'vitest'
 import { IDBFactory } from 'fake-indexeddb'
-import { breakdownText, conversationStock, deleteDatabases, spread, spreadText, stockProblems, succeeded, timed, untilCalm } from '../../harness/gesture-timing'
+import { breakdownText, conversationStock, deleteDatabases, spread, spreadText, stockProblems, succeeded, timed, untilCalm, watchVisibility } from '../../harness/gesture-timing'
 
 const busyFor = (ms: number) => {
   const end = performance.now() + ms
@@ -151,5 +151,25 @@ describe('gesture statistics and stock', () => {
     ])
     held.close()
     expect((await idb.databases()).map((d) => d.name)).toContain('another-app')
+  })
+
+  it('a page hidden during the run is counted, also one hidden from the start; a visible one is not', () => {
+    const page = (state: string) => {
+      const t = new EventTarget()
+      const doc = { visibilityState: state, addEventListener: t.addEventListener.bind(t), removeEventListener: t.removeEventListener.bind(t) }
+      return { doc, fire: (next: string) => ((doc.visibilityState = next), t.dispatchEvent(new Event('visibilitychange'))) }
+    }
+    const a = page('visible')
+    const wa = watchVisibility(a.doc as never)
+    expect(wa.hidden()).toBe(0)
+    a.fire('hidden')
+    a.fire('visible')
+    a.fire('hidden')
+    expect(wa.hidden()).toBe(2)
+    wa.stop()
+    a.fire('visible')
+    a.fire('hidden')
+    expect(wa.hidden()).toBe(2)
+    expect(watchVisibility(page('hidden').doc as never).hidden()).toBe(1)
   })
 })

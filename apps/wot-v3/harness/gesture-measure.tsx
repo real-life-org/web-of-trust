@@ -23,7 +23,7 @@ import { QrCode } from '../src/ui/components'
 import { LOOPBACK_PHRASES, loopbackDevice, meetOverCeremony, type LoopbackDevice } from './loopback'
 import { mediatorDouble, phoneNet } from './mediator-double'
 import { appDbName, CARRIER_TICK_MS, createPerfProbe, holderDbName, type PerfSnapshot } from '../src/adapters/rltp'
-import { breakdownText, conversationStock, deleteDatabases, spreadText, stockProblems, succeeded, timed, untilCalm, type ConversationStock } from './gesture-timing'
+import { breakdownText, conversationStock, deleteDatabases, spreadText, stockProblems, succeeded, timed, untilCalm, watchVisibility, type ConversationStock } from './gesture-timing'
 
 /** the times a gesture is measured */
 const RUNS = 5
@@ -331,12 +331,36 @@ export function GestureMeasure() {
     let cancelled = false
     const o = { peers, msgs, pending, realIdb }
     const env = { ...o, userAgent: navigator.userAgent, cores: navigator.hardwareConcurrency, at: new Date().toISOString(), build: q.get('build') ?? '' }
-    void runAndClean(o, view, (step) => !cancelled && setState({ name: 'running', step })).then(
-      (r) => !cancelled && setState({ name: 'done', text: resultText(r, env) }),
-      (e: unknown) => !cancelled && setState({ name: 'failed', reason: e instanceof Error ? e.message : String(e) }),
-    )
+    // a hidden page is throttled: the screen is kept on while the run lasts, and a run during which the
+    // page was hidden anyway is reported as not valid instead of showing its numbers
+    const seen = watchVisibility(document)
+    type Lock = { release(): Promise<void> }
+    const locks = (navigator as Navigator & { wakeLock?: { request(type: 'screen'): Promise<Lock> } }).wakeLock
+    let lock: Lock | null = null
+    const keepAwake = () => {
+      if (document.visibilityState === 'visible') void locks?.request('screen').then((l) => (lock = l), () => undefined)
+    }
+    keepAwake()
+    // the browser drops the lock when the page is hidden; it is taken again when the page is back
+    document.addEventListener('visibilitychange', keepAwake)
+    const end = () => {
+      seen.stop()
+      document.removeEventListener('visibilitychange', keepAwake)
+      void lock?.release().catch(() => undefined)
+    }
+    const throttled = () => (seen.hidden() > 0 ? `the page was hidden ${seen.hidden()} time(s) during the run (screen off, phone locked or tab in the background): the browser throttles a hidden page, so these numbers are not a measurement. Keep the phone unlocked and this tab in front, then reload.` : null)
+    void runAndClean(o, view, (step) => !cancelled && setState({ name: 'running', step }))
+      .then(
+        (r) => {
+          const why = throttled()
+          if (!cancelled) setState(why ? { name: 'failed', reason: why } : { name: 'done', text: resultText(r, env) })
+        },
+        (e: unknown) => !cancelled && setState({ name: 'failed', reason: `${e instanceof Error ? e.message : String(e)}${throttled() ? ` (${throttled()})` : ''}` }),
+      )
+      .finally(end)
     return () => {
       cancelled = true
+      end()
     }
     // runs once per page load, once the container of the code is there
     // eslint-disable-next-line react-hooks/exhaustive-deps
