@@ -281,7 +281,7 @@ describe('one snapshot per sync', () => {
     }
   })
 
-  it('(10) a contact blocked between the snapshot and sendHeld gets nothing of the held message', async () => {
+  it('(10) a contact blocked after the snapshot that shows it writable: the held message is never sent', async () => {
     const w = await world()
     // A scans while B is offline: A's tuple has no document of B yet, so A holds the message
     w.carrier.setOnline('B', false)
@@ -300,23 +300,23 @@ describe('one snapshot per sync', () => {
     }
     w.carrier.setOnline('B', true)
     await vi.waitFor(() => expect(hold.reached).toBe(true), { timeout: 5000 })
-    // the block commits in the library while the snapshot still shows the contact writable
-    void w.A.port.trust.block({ kind: 'contact', contactId: aId }).done
-    const real = heldViews.real.get(w.a)!
-    await vi.waitFor(async () => expect((await (real.contacts as () => Promise<readonly { blocked: boolean }[]>)()).some((c) => c.blocked)).toBe(true))
+    // the block is taken while the snapshot shows the contact writable. Its journal comes after this sync in the
+    // serial queue and holds the message; the held send the outdated snapshot starts reads its line after that
+    const block = w.A.port.trust.block({ kind: 'contact', contactId: aId })
     const sends = heldViews.sends.length
     hold.release()
     heldViews.afterViews = null
+    expect((await block.done).ok).toBe(true)
     await w.settle()
     await w.settle()
-    // the outdated snapshot did start the held message's act; the library refused it at the act
-    expect(heldViews.sends.slice(sends).filter((x) => x.who === w.a)).toEqual([{ who: w.a, ok: false, code: 'blocked' }])
+    // the library was not asked to send at all
+    expect(heldViews.sends.slice(sends).filter((x) => x.who === w.a)).toEqual([])
     const bId = value(w.B.port.stores.contacts)[0]!.id
     // nothing reached B, neither in its history nor in its library's inbox
     expect(messages(w.B, bId).map((m) => m.text)).toEqual([])
     expect(await inboxOf(w.b)).toEqual([])
-    // A keeps the text in the conversation, not delivered
-    expect(messages(w.A, aId).map((m) => [m.text, m.delivery?.phase])).toEqual([['held for you', expect.not.stringMatching(/^(submitted|accepted|delivered)$/)]])
+    // A keeps the text in the conversation, held because of the block (the rule's own tests: block-ends-held-send*)
+    expect(messages(w.A, aId).map((m) => [m.text, m.delivery])).toEqual([['held for you', { phase: 'held', reason: 'blocked' }]])
   })
 
   it('(11) a delivery ack that is committed before the own message line is written: the status after rest is delivered', async () => {
@@ -448,69 +448,4 @@ describe('one snapshot per sync', () => {
     expect(messages(A, bAtA).filter((m) => m.text === 'and back')).toHaveLength(1)
     expect(messages(A, bAtA).find((m) => m.text === 'after the chain')?.delivery?.phase).toBe('delivered')
   }, 120_000)
-
-  // Not a rule, a record: what happens today to a message A holds for a contact that is blocked and then unblocked, by
-  // when the block falls. (a) the block is taken over before the contact can be written to: sendHeld never
-  // picks the message; (b) the block falls between a snapshot that shows the contact writable and sendHeld:
-  // the act starts and the library refuses it. Which outcome is wanted is open; this test records today's.
-  describe('a held message, a block and an unblock (today, by when the block falls)', () => {
-    async function heldAt() {
-      const w = await world()
-      w.carrier.setOnline('B', false)
-      const shown = await w.B.port.trust.showCard().done
-      if (!shown.ok) throw new Error('show')
-      const scanned = await w.A.port.trust.confirmCard(shown.value.qr).done
-      if (!scanned.ok) throw new Error('scan')
-      const aId = (scanned.value as { contactId: ContactId }).contactId
-      const r = await w.A.port.trust.send(`c:${aId}`, 'held for you', 'held-1').done
-      expect(r).toMatchObject({ ok: false, error: { kind: 'refused', code: 'not-ready' } })
-      return { w, aId }
-    }
-    const outcome = (w: Awaited<ReturnType<typeof world>>, aId: ContactId) => {
-      const bId = value(w.B.port.stores.contacts)[0]!.id
-      return { atA: messages(w.A, aId).map((m) => [m.text, m.delivery]), atB: messages(w.B, bId).map((m) => m.text) }
-    }
-
-    it('(a) blocked before the contact can be written to', async () => {
-      const { w, aId } = await heldAt()
-      expect((await w.A.port.trust.block({ kind: 'contact', contactId: aId }).done).ok).toBe(true)
-      await w.settle()
-      w.carrier.setOnline('B', true)
-      await w.settle()
-      await w.settle()
-      const blocked = outcome(w, aId)
-      expect((await w.A.port.trust.unblock({ kind: 'contact', contactId: aId }).done).ok).toBe(true)
-      await w.settle()
-      await w.settle()
-      // today: held as not-ready while blocked; sent by itself after the unblock
-      expect(blocked).toEqual({ atA: [['held for you', { phase: 'held', reason: 'not-ready' }]], atB: [] })
-      expect(outcome(w, aId)).toEqual({ atA: [['held for you', { phase: 'delivered', late: false }]], atB: ['held for you'] })
-    })
-
-    it('(b) blocked between the snapshot and sendHeld', async () => {
-      const { w, aId } = await heldAt()
-      const hold = gate()
-      heldViews.afterViews = async (who, v) => {
-        if (who !== w.a || hold.reached || !v.contacts().some((c) => c.canMessage && !c.blocked)) return
-        await hold.pass()
-      }
-      w.carrier.setOnline('B', true)
-      await vi.waitFor(() => expect(hold.reached).toBe(true), { timeout: 5000 })
-      void w.A.port.trust.block({ kind: 'contact', contactId: aId }).done
-      const real = heldViews.real.get(w.a)!
-      await vi.waitFor(async () => expect((await (real.contacts as () => Promise<readonly { blocked: boolean }[]>)()).some((c) => c.blocked)).toBe(true))
-      hold.release()
-      heldViews.afterViews = null
-      await w.settle()
-      await w.settle()
-      const blocked = outcome(w, aId)
-      expect((await w.A.port.trust.unblock({ kind: 'contact', contactId: aId }).done).ok).toBe(true)
-      await w.settle()
-      await w.settle()
-      // today: the refused act marks the message held as blocked; sendHeld picks only not-ready, so it stays
-      // unsent after the unblock
-      expect(blocked).toEqual({ atA: [['held for you', { phase: 'held', reason: 'blocked' }]], atB: [] })
-      expect(outcome(w, aId)).toEqual({ atA: [['held for you', { phase: 'held', reason: 'blocked' }]], atB: [] })
-    })
-  })
 })

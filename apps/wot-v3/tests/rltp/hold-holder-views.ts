@@ -35,6 +35,10 @@ export const heldViews = {
   sends: [] as { who: number; ok: boolean; code?: string; digest?: string }[],
   /** runs after the snapshot is made, before the sync gets it: the snapshot is fixed, later commits are not in it */
   afterViews: null as null | ((who: number, v: HolderViews) => Promise<void> | void),
+  /** runs before the snapshot is made: the state it reads is the one after the hook */
+  beforeViews: null as null | ((who: number) => Promise<void> | void),
+  /** runs after each receive of a holder, before its result returns */
+  afterReceive: null as null | ((who: number) => Promise<void> | void),
   /** runs at the start of each groupProvenance of a snapshot */
   provenance: null as null | ((who: number, groupId: string) => Promise<void> | void),
 }
@@ -71,6 +75,7 @@ export function withHeldViews<M extends { createHolder: (...a: never[]) => Promi
       const w = Object.defineProperties({}, ds) as Holder
       Object.defineProperty(w, 'views', {
         value: async () => {
+          await heldViews.beforeViews?.(who)
           const v = await views()
           heldViews.views.set(who, (heldViews.views.get(who) ?? 0) + 1)
           await heldViews.afterViews?.(who, v)
@@ -87,6 +92,7 @@ export function withHeldViews<M extends { createHolder: (...a: never[]) => Promi
         value: async (...a: unknown[]) => {
           const r = await receive(...a)
           heldViews.receives.set(who, (heldViews.receives.get(who) ?? 0) + 1)
+          await heldViews.afterReceive?.(who)
           return r
         },
       })
