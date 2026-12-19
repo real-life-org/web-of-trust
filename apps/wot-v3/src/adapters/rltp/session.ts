@@ -1303,8 +1303,12 @@ async function build(deps: SessionDeps, r: { store: HolderStore; app: AppDb; sea
     const all = (await app.get<DisplayedCards>('kv', KV.displayed)) ?? {}
     if (stopped) return
     const open = Object.entries(all).filter(([, v]) => challengeOpen(v, t))
+    // the ended cards leave `displayed` in the serial queue (read afresh there, so a card written meanwhile
+    // stays), where the write lands as before; this call does not wait for it: the announcement and a shown
+    // code's result do not wait behind a sync queued before. The announcement and the next card's done
+    // filter the entries by challengeOpen themselves
     if (open.length !== Object.keys(all).length) {
-      await queue(async () => {
+      void queue(async () => {
         const cur = (await app.get<DisplayedCards>('kv', KV.displayed)) ?? {}
         await app.write([{ store: 'kv', key: KV.displayed, value: Object.fromEntries(Object.entries(cur).filter(([, v]) => challengeOpen(v, when()))) satisfies DisplayedCards }])
       }).catch(() => undefined)

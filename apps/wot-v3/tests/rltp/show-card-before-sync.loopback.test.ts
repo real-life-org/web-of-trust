@@ -8,7 +8,7 @@ import { describe, expect, it, vi } from 'vitest'
 import type { AppPort, CardRef, Loadable, ReadStore } from '../../src/port'
 import type { Decision } from '../../src/port/models'
 import { CARRIER_TICK_MS, type MediatorCarrier, type PerfProbe } from '../../src/adapters/rltp'
-import type { CustodyLease, DisplayedCard } from '../../src/adapters/rltp/transport'
+import { challengeEnd, type CustodyLease, type DisplayedCard } from '../../src/adapters/rltp/transport'
 import { virtualClock } from '../../src/platform/fake'
 import { verify, verifyStart, type VerifyEvent, type VerifyState } from '../../src/flows/verify'
 import { createFlowRunner, type FlowRunner } from '../../src/hooks/flow-runner'
@@ -35,10 +35,16 @@ async function world(ceremony: 'shared-connect' | 'card', opts: { offline?: bool
   // the double issues tokens on its own (real) clock: the device clock starts at the real time
   const clock = virtualClock(Date.now(), 'UTC')
   let written = 0
+  /** runs once when the next `finish.write` ends, right after the act's `done` is written */
+  const after = { written: null as null | (() => void) }
   const probe: PerfProbe = {
     count: () => undefined,
     span: (name) => () => {
-      if (name === 'finish.write') written++
+      if (name !== 'finish.write') return
+      written++
+      const f = after.written
+      after.written = null
+      f?.()
     },
   }
   /** what B's session handed its lease to listen at, in order */
@@ -86,7 +92,7 @@ async function world(ceremony: 'shared-connect' | 'card', opts: { offline?: bool
     }
     return hold
   }
-  return { med, clock, A, B, a, b, displays, settle, holdClosing }
+  return { med, clock, A, B, a, b, displays, settle, holdClosing, after }
 }
 
 /** the verify flow on a device, fed with the device's bundle as the hook feeds it */
@@ -281,6 +287,37 @@ describe('a shown code returns before the sync after its done', () => {
     // the card's instance is its N: the lease listened for it when the result came
     expect(shown.value.card).toEqual(expect.any(String))
     expect(atResult.at(-1)?.map((c) => c.nonce)).toContain(shown.value.card)
+    hold.release()
+    heldViews.afterViews = null
+    await w.settle()
+  }, 60_000)
+
+  it('(12, 15) the card of encounter-scan: a card shown before ends while the next one is shown; the next is announced and returned while the sync after its done is held', async () => {
+    const w = await world('card')
+    const first = await w.B.port.trust.showCard().done
+    if (!first.ok) throw new Error('show')
+    await w.settle()
+    const earlier = w.displays.at(-1)?.find((c) => c.nonce === first.value.card)
+    if (!earlier) throw new Error('the first card was not announced')
+    // the first card is open one millisecond more: the next show keeps it with its done
+    w.clock.advance(challengeEnd(earlier) - 1 - w.clock.now())
+    await w.settle()
+    const hold = w.holdClosing()
+    // right after the next done is written the first card ends: the announcement finds it ended
+    w.after.written = () => w.clock.advance(2)
+    let atResult: (readonly DisplayedCard[])[] | null = null
+    const next = w.B.port.trust.showCard().done.then((r) => {
+      atResult = [...w.displays]
+      return r
+    })
+    await vi.waitFor(() => expect(hold.reached).toBe(true))
+    // the result comes while that sync is held, with the new card announced and the ended one no more
+    await vi.waitFor(() => expect(atResult).not.toBeNull(), { timeout: 5000 })
+    const shown = await next
+    if (!shown.ok) throw new Error('show again')
+    const nonces = atResult!.at(-1)?.map((c) => c.nonce) ?? []
+    expect(nonces).toContain(shown.value.card)
+    expect(nonces).not.toContain(first.value.card)
     hold.release()
     heldViews.afterViews = null
     await w.settle()
