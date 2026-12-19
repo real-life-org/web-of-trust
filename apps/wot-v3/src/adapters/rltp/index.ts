@@ -41,12 +41,14 @@ import type { RltpFaults, Session } from './session'
 import { webLockWriter, type SingleWriter } from './single-writer'
 import type { Transport } from './transport'
 import type { MediatorCarrier } from './carrier-mediator'
+import { inSpan, type PerfProbe } from './perf'
 
 export { memoryCarrier, unconfiguredTransport, type MemoryCarrier, type Transport } from './transport'
 export { mediatorTransport, CARRIER_TICK_MS, type MediatorCarrier, type MediatorCarrierConfig } from './carrier-mediator'
 export { webLockWriter, type SingleWriter } from './single-writer'
 export { CARD_LINK_PREFIX } from './card-link'
-export type { RltpFaults } from './session'
+export { appDbName, holderDbName, type RltpFaults } from './session'
+export { createPerfProbe, type MemoryPerfProbe, type PerfProbe, type PerfSnapshot } from './perf'
 
 export interface RltpDeps {
   readonly identity: IdentityPlatform
@@ -69,6 +71,8 @@ export interface RltpDeps {
   readonly lifecycle?: { onState(cb: (s: 'active' | 'background') => void): () => void; current?(): 'active' | 'background' }
   /** the interop probe of the developer area (interop-probe.ts): only a build that enables it passes one */
   readonly interop?: InteropProbe
+  /** the measuring probe of the harness (perf.ts); no build passes one */
+  readonly perf?: PerfProbe
 }
 
 export interface RltpPort extends AppPort {
@@ -163,6 +167,7 @@ export function createRltpPort(deps: RltpDeps): RltpPort {
     ...(deps.ceremony ? { ceremony: deps.ceremony } : {}),
     diagnostics,
     ...(deps.lifecycle ? { lifecycle: deps.lifecycle } : {}),
+    ...(deps.perf ? { perf: deps.perf } : {}),
     publish,
     emit: (e) => {
       for (const l of [...listeners]) l(e)
@@ -227,7 +232,7 @@ export function createRltpPort(deps: RltpDeps): RltpPort {
       withSession((s) => {
         const h = s.intent<{ qr: string; expiresAt: number; card: CardRef | null }>('showCard', 'encounter', 'showCard', {})
         // the same invitation without the card, as the library renders it (null where there may be none)
-        const done = h.done.then(async (r) => (r.ok ? { ...r, value: { ...r.value, compact: await sc.compactLink(r.value.qr) } } : r))
+        const done = h.done.then(async (r) => (r.ok ? { ...r, value: { ...r.value, compact: await inSpan(deps.perf, 'card.compact', () => sc.compactLink(r.value.qr)) } } : r))
         return { ...h, done }
       }),
     previewCard: async (raw) => (session ? session.previewCard(raw) : (LOCKED as Result<never>)),

@@ -1,10 +1,11 @@
 // Loopback devices (architecture §3.3): the real adapter on the real library, each device with its
 // own fake platform (vault, keystore, prefs), its own in-memory IndexedDB (fake-indexeddb, so every
-// page load starts clean) and one endpoint on a shared in-memory carrier. Identities are set up
+// page load starts clean; the gesture measurement hands one device a prefixed scope of the browser's own,
+// harness/measure-scope.ts) and one endpoint on a shared in-memory carrier. Identities are set up
 // through the real port steps with public test phrases; states come only from real holder acts.
 
 import { IDBFactory } from 'fake-indexeddb'
-import { createRltpPort, mediatorTransport, memoryCarrier, type MediatorCarrier, type MemoryCarrier, type RltpFaults, type RltpPort } from '../src/adapters/rltp'
+import { createRltpPort, mediatorTransport, memoryCarrier, type MediatorCarrier, type MemoryCarrier, type PerfProbe, type RltpFaults, type RltpPort } from '../src/adapters/rltp'
 import type { WireConfig } from '../src/adapters/rltp/wire'
 import type { DeviceTimers } from '../src/adapters/rltp/transport'
 import type { ContactId, IdentityNs, Mnemonic, Secret } from '../src/port'
@@ -26,6 +27,8 @@ export const LOOPBACK_PASSPHRASE = 'harness passphrase'
 
 export interface LoopbackDevice {
   readonly id: string
+  /** the namespace of its identity: the names of the databases its adapter writes derive from it */
+  readonly ns: IdentityNs
   readonly port: RltpPort
   readonly platform: ReturnType<typeof createFakePlatform>
   readonly device: FakeDevice
@@ -90,12 +93,16 @@ export async function loopbackDevice(opts: {
   /** tests: the app's foreground and background, as the session sees it */
   lifecycle?: { onState(cb: (s: 'active' | 'background') => void): () => void; current?(): 'active' | 'background' }
   wrap?: (t: ReturnType<MemoryCarrier['endpoint']> | MediatorCarrier) => ReturnType<MemoryCarrier['endpoint']> | MediatorCarrier
+  /** the IndexedDB the device writes to; a fresh in-memory one (fake-indexeddb) when absent */
+  idb?: IDBFactory
+  /** the measuring probe handed to the adapter (RltpDeps.perf) */
+  perf?: PerfProbe
 }): Promise<LoopbackDevice> {
   const device = fakeDevice()
   const entropy = fakeEntropy(opts.seed)
   const platform = createFakePlatform({ clock: opts.clock, device, seed: opts.seed + 1, ...(opts.language ? { language: opts.language } : {}) })
   // the wipe deletes and verifies the databases the adapter really writes (review 420 R8-3)
-  const idb = new IDBFactory()
+  const idb = opts.idb ?? new IDBFactory()
   const identity = fakeIdentityPlatform(device, { clock: opts.clock, entropy, databases: webDatabases(idb) })
   const faults: RltpFaults = { killAt: null }
   const carrier = opts.carrier
@@ -108,6 +115,7 @@ export async function loopbackDevice(opts: {
     faults,
     ceremony: opts.ceremony ?? 'card',
     ...(opts.lifecycle ? { lifecycle: opts.lifecycle } : {}),
+    ...(opts.perf ? { perf: opts.perf } : {}),
     identity,
     idb,
     transport,
@@ -130,7 +138,7 @@ export async function loopbackDevice(opts: {
   if (!i.ok) throw new Error('loopback: init')
   const a = await rt.setup.activate(ns)
   if (!a.ok) throw new Error('loopback: activate')
-  return { id: opts.id, port, platform, device, faults }
+  return { id: opts.id, ns, port, platform, device, faults }
 }
 
 /** Two phones meet in the connection ceremony (shared-connect; the phones were made with
@@ -142,6 +150,7 @@ export async function meetOverCeremony(A: LoopbackDevice, B: LoopbackDevice, set
   await settle()
   const proposed = await A.port.trust.confirmCard(shown.value.qr, 'camera').done
   if (!proposed.ok || proposed.value.kind !== 'proposed') throw new Error('harness: propose')
+  const connection = proposed.value.connection
   await settle()
   const decisions = B.port.stores.decisions.get()
   const open = decisions.status === 'ready' ? decisions.value.find((d) => d.kind === 'connect-confirm') : undefined
@@ -149,9 +158,11 @@ export async function meetOverCeremony(A: LoopbackDevice, B: LoopbackDevice, set
   const accepted = await B.port.trust.decide(open.id, 'accept').done
   if (!accepted.ok) throw new Error('harness: accept')
   await settle()
+  // this meeting's ceremony, by its id (both sides name it alike), not the device's first complete one: a
+  // phone that met others before holds several
   const contactOf = (d: LoopbackDevice): ContactId => {
     const c = d.port.stores.connections.get()
-    const id = c.status === 'ready' ? c.value.find((x) => x.status === 'complete')?.contactId : null
+    const id = c.status === 'ready' ? c.value.find((x) => x.id === connection && x.status === 'complete')?.contactId : null
     if (!id) throw new Error(`harness: the ceremony did not complete at ${d.id}`)
     return id
   }
