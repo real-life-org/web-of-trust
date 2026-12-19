@@ -14,6 +14,9 @@ export default defineConfig(({ mode }) => {
   return {
   plugins: [react(), tailwindcss(), wasm(), topLevelAwait()],
   base: env.VITE_BASE_PATH || '/',
+  // vite-plugin-top-level-await lowers each chunk to this list (its default ends at safari14). esbuild
+  // from 0.28 cannot lower destructuring for safari14, and the iOS app needs iOS 15 anyway.
+  build: { target: ['es2020', 'edge88', 'firefox78', 'chrome87', 'safari15'] },
   resolve: {
     alias: [
       { find: /^@web_of_trust\/core$/, replacement: path.resolve(coreSrc, 'index.ts') },
