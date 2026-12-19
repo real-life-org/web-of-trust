@@ -164,7 +164,7 @@ it('MT type table: encounter status stays visible; profile, trust and group-star
   await w.settle()
   const raw = (await capture.holders[1]!.contacts())[0]!
   const beforeRaw = { ...raw, verification: 'outgoing' as const }
-  const base = { now: w.clock.now(), events: [], prompts: [], encounters: EMPTY_ENCOUNTERS, inbox: [], statuses: [] }
+  const base = { now: w.clock.now(), events: [], prompts: [], encounters: EMPTY_ENCOUNTERS, inbox: [], statuses: [], waiting: [] }
   const before = ingest({ ...base, contacts: [beforeRaw], commitSeq: '100', ledger: EMPTY_LEDGER })
   const afterRaw = { ...raw, verification: 'mutual' as const, displayName: 'HIDDEN_PROFILE', trust: { ...raw.trust, received: true }, sharedGroups: ['HIDDEN_GROUP_STAR'] }
   const after = ingest({ ...base, contacts: [afterRaw], commitSeq: '101', ledger: before.ledger })

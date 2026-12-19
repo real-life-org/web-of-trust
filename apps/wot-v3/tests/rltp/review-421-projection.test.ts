@@ -42,7 +42,7 @@ import { ingest } from '../../src/adapters/rltp/ingest'
 import { EMPTY_LEDGER } from '../../src/adapters/rltp/app-data'
 it('an accepted inbox message blocked after acceptance is durably kept before taking it', () => {
  const out = ingest({commitSeq:'9', now:T, events:[], contacts:[contact('bea',{blocked:true,canMessage:false})], prompts:[], encounters:EMPTY_ENCOUNTERS, ledger:EMPTY_LEDGER,
- inbox:[{commitSeq:'9',id:'accepted-before-block', contactId:'bea', blocked:true, mid:'mid-a',text:'already accepted',sentAt:T,receivedAt:T,displayAt:T}],statuses:[]})
+ inbox:[{commitSeq:'9',id:'accepted-before-block', contactId:'bea', blocked:true, mid:'mid-a',text:'already accepted',sentAt:T,receivedAt:T,displayAt:T}],statuses:[],waiting:[]})
  expect(out.take).toEqual(['accepted-before-block'])
  expect(out.lines.filter(l=>l.kind==='message')).toHaveLength(1)
 })
