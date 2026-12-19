@@ -12,7 +12,21 @@ export const MEASURE_PREFIX = 'wot-measure-'
 /** a database of another run whose prefix is older than this is a leftover of an aborted run */
 export const STALE_AFTER_MS = 60 * 60 * 1000
 
-const PREFIX = /^wot-measure-([0-9a-z]+)-[0-9a-f]+-/
+/** A database a measurement run made, by its whole name: the prefix as `measureScope` writes it (the time in
+ *  base 36, eight hex digits of salt) and one of the two databases the adapter opens under it for a namespace
+ *  of the identity runtime (`n` and sixteen hex digits). Anything else under `wot-measure-` is not ours. */
+const OWN_NAME = /^wot-measure-([0-9a-z]{8,9})-[0-9a-f]{8}-wot-v3-(?:holder|app)-n[0-9a-f]{16}$/
+/** no measurement run is older than this page (December 2026): an earlier time in a name is no time of ours */
+const FIRST_RUN_MS = Date.UTC(2026, 11, 1)
+
+/** the time a measurement run's database name carries, or null where the name is not one of a run's */
+export function runTimeOf(name: string, now: number): number | null {
+  const m = OWN_NAME.exec(name)
+  if (!m) return null
+  const at = parseInt(m[1]!, 36)
+  // the canonical writing of a plausible time only: a base-36 word that merely parses is no time
+  return at.toString(36) === m[1] && at >= FIRST_RUN_MS && at <= now ? at : null
+}
 
 export interface MeasureScope {
   /** this run's prefix */
@@ -68,9 +82,8 @@ export function measureScope(origin: IDBFactory, opts: { now?: number; random?: 
       const own = new Set([...(all ?? []).filter((n) => n.startsWith(prefix)), ...opened])
       const stale = (all ?? []).filter((n) => {
         if (n.startsWith(prefix)) return false
-        const m = PREFIX.exec(n)
-        const at = m ? parseInt(m[1]!, 36) : NaN
-        return Number.isFinite(at) && now - at > STALE_AFTER_MS
+        const at = runTimeOf(n, now)
+        return at !== null && now - at > STALE_AFTER_MS
       })
       return { own: await deleteDatabases(origin, [...own], ms), stale: await deleteDatabases(origin, stale, ms) }
     },

@@ -96,7 +96,7 @@ and stops with an error if it differs from what the run built: the contact count
 messages received and sent; the undelivered ones are exactly the messages written while offline (by their
 ids), all in phase `accepted` (not `accepted` with `held`); and the sync of A reads a delivery status for
 exactly as many open messages (`sync.pendingOut` of its last attempt). Then A shows its code, gives trust
-and sends a message, five times each (trust and message go to different contacts, the online ones first;
+and sends a message: the code five times, trust and message each `min(peers, 5)` times (they go to different contacts, the online ones first;
 a run marked `(offline)` went to an offline one).
 
 `idb=real` (the default) runs A on the browser's IndexedDB, in databases of its own under a prefix unique

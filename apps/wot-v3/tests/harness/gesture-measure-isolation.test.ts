@@ -101,13 +101,35 @@ it('a database the run opened is deleted also when no device came out of the set
 it('leftovers of an aborted measurement run are deleted once stale, a recent run\'s are not', async () => {
   const origin = new IDBFactory()
   const now = Date.now()
-  const old = `${MEASURE_PREFIX}${(now - STALE_AFTER_MS - 1).toString(36)}-0a0b0c0d-${holderDbName('x')}`
-  const recent = `${MEASURE_PREFIX}${(now - 1000).toString(36)}-01020304-${holderDbName('y')}`
-  const lookalike = `${MEASURE_PREFIX}notes`
-  for (const n of [old, recent, lookalike, ...FOREIGN]) await put(origin, n, n)
+  const NS = 'n0123456789abcdef'
+  const t = (ms: number) => ms.toString(36)
+  const old = `${MEASURE_PREFIX}${t(now - STALE_AFTER_MS - 1)}-0a0b0c0d-${holderDbName(NS)}`
+  const oldApp = `${MEASURE_PREFIX}${t(now - STALE_AFTER_MS - 1)}-0a0b0c0d-${appDbName(NS)}`
+  const recent = `${MEASURE_PREFIX}${t(now - 1000)}-01020304-${holderDbName(NS)}`
+  // names another program could have chosen: none is a run's, whatever its middle part parses to
+  const lookalikes = [
+    `${MEASURE_PREFIX}notes`,
+    `${MEASURE_PREFIX}notes-a-settings`,
+    `${MEASURE_PREFIX}notes-a-backup`,
+    `${MEASURE_PREFIX}notes-deadbeef-settings`,
+    `${MEASURE_PREFIX}2024-12-01`,
+    // an old time and a salt, but not a database the adapter opens
+    `${MEASURE_PREFIX}${t(now - STALE_AFTER_MS - 1)}-0a0b0c0d-settings`,
+    // the adapter's name, but a salt of another length, a namespace of another shape, a time before any run, one ahead
+    `${MEASURE_PREFIX}${t(now - STALE_AFTER_MS - 1)}-0a0b0c-${holderDbName(NS)}`,
+    `${MEASURE_PREFIX}${t(now - STALE_AFTER_MS - 1)}-0a0b0c0d-${holderDbName('x')}`,
+    `${MEASURE_PREFIX}${t(Date.UTC(2020, 0, 1))}-0a0b0c0d-${holderDbName(NS)}`,
+    `${MEASURE_PREFIX}${t(now + 86_400_000)}-0a0b0c0d-${holderDbName(NS)}`,
+    // a leading zero: parses to the same old time, but is not how a run writes it
+    `${MEASURE_PREFIX}0${t(now - STALE_AFTER_MS - 1)}-0a0b0c0d-${holderDbName(NS)}`,
+  ]
+  for (const n of [old, oldApp, recent, ...lookalikes, ...FOREIGN]) await put(origin, n, n)
   const scope = measureScope(origin as unknown as globalThis.IDBFactory, { now })
   const { own, stale } = await scope.clean(2000)
   expect(own).toEqual([])
-  expect(stale).toEqual([{ name: old, result: 'deleted' }])
-  expect(await names(origin)).toEqual([recent, lookalike, ...FOREIGN].sort())
+  expect(stale.map((x) => x.name).sort()).toEqual([old, oldApp].sort())
+  expect(stale.every((x) => x.result === 'deleted')).toBe(true)
+  expect(await names(origin)).toEqual([recent, ...lookalikes, ...FOREIGN].sort())
+  // every kept database still holds what was written to it
+  for (const n of [recent, ...lookalikes, ...FOREIGN]) expect(await read(origin, n), n).toBe(n)
 })
