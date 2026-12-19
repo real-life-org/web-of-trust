@@ -237,6 +237,7 @@ export const en = {
     title: 'Verify in person',
     readyLead: 'Show this code to the person in front of you, or scan theirs.',
     readyHint: 'Each code is for one person.',
+    fullCode: 'Connect without internet',
     codeLabel: 'Your verification code',
     codeTooLarge: 'This code is too large for a QR image. Copy it and send it as text.',
     codeFor: '{name} · valid until {time}',

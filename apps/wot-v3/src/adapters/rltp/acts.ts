@@ -240,9 +240,9 @@ export const ACTS: Partial<Record<CommandName, ActSpec>> = {
       // the link on the app's own host: a camera scan opens the app (an app link), a page explains the code
       // to someone without it; the flow stays the registered URI
       // a smaller code: the messaging identity without the `.A` segment (nothing of this ceremony is signed for
-      // assertionMethod under it; Keyring and Consensual read .V.E, checked 17 Dec 2026), and without the card where
-      // the flow says the carrier is in reach (`i.card === false`; lib: the card then travels in the issue step)
-      return h.sharedConnectShow({ relays: (ctx.relays ?? []).map((r) => ({ ...r })), minutes: CODE_MINUTES, channel: 'displayed', origin: LINK_ORIGIN, assertion: false, ...(i.card === false ? { card: false } : {}), ...(await ownName(h)), ...(carrier ? { carrier } : {}) }, o)
+      // assertionMethod under it; Keyring and Consensual read .V.E, checked 17 Dec 2026). The code carries the card;
+      // the adapter adds the same invitation without it (`compact`) for the flow to show while its wire holds
+      return h.sharedConnectShow({ relays: (ctx.relays ?? []).map((r) => ({ ...r })), minutes: CODE_MINUTES, channel: 'displayed', origin: LINK_ORIGIN, assertion: false, ...(await ownName(h)), ...(carrier ? { carrier } : {}) }, o)
     },
     outcome: (events, i) => {
       const link = ev(events, 'sharedconnect.shown')[0]
@@ -303,7 +303,8 @@ export const ACTS: Partial<Record<CommandName, ActSpec>> = {
       // the reason found here travels unchanged into the act's result (never read again later)
       const why = notShown(v, ctx.now(), ctx.foreground())
       if (why !== null) return { ok: true, outbound: [], events: [], skipped: why }
-      return h.sharedConnectBack({ id: str(i, 'connection'), origin: LINK_ORIGIN }, o)
+      // a full rendering scanned after the smaller one: the core takes its card if it is this invitation's (lib 0.48)
+      return h.sharedConnectBack({ id: str(i, 'connection'), origin: LINK_ORIGIN, ...(typeof i.link === 'string' ? { link: i.link } : {}) }, o)
     },
     outcome: (events) => {
       const shown = ev(events, 'sharedconnect.shown')[0]
