@@ -258,11 +258,12 @@ describe('one snapshot per sync', () => {
       }
       return t
     })
+    let locking: Promise<void> | null = null
     try {
       void m.A.port.trust.foundGroup({ name: 'Wald' }).done
       await vi.waitFor(() => expect(reached.reached).toBe(true))
       m.holdStop = true
-      const locking = m.A.port.runtime.lock('user')
+      locking = m.A.port.runtime.lock('user')
       // the end of the opening has begun while the write runs; the stores are not sealed yet
       await vi.waitFor(() => expect(m.A.port.session()).toBeNull())
       await vi.waitFor(() => expect(m.stopping.reached).toBe(true))
@@ -277,7 +278,11 @@ describe('one snapshot per sync', () => {
       m.stopping.release()
       await locking
     } finally {
+      // also when a check above failed: the transaction completes, the opening's end goes on and ends
+      released = true
+      m.stopping.release()
       tx.mockRestore()
+      if (locking) await locking.catch(() => undefined)
     }
   })
 

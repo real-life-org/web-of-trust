@@ -119,9 +119,11 @@ export async function mockLib(importOriginal: <T>() => Promise<T>) {
           return out
         },
         contacts: async () => [...fold(await h.contacts())],
+        // a view holds one commit: the chain as set when the view was made, a chain set later shows in the next one
         views: async () => {
           const v = await h.views()
-          return Object.freeze({ ...v, contacts: () => fold(v.contacts()) })
+          const contacts = fold(v.contacts())
+          return Object.freeze({ ...v, contacts: () => contacts })
         },
       }
       if (tag) mlib.holders.set(tag, wrapped)

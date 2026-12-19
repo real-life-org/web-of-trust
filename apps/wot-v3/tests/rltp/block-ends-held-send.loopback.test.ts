@@ -27,6 +27,7 @@ const fence = {
   afterReceive: null as null | (() => Promise<void>),
   real: () => (heldViews.real.get(fence.who)!.contacts as () => Promise<readonly Contact[]>)(),
   reset() {
+    heldViews.keepOut = null
     fence.who = heldViews.created
     fence.hold = null
     fence.reached = false
@@ -254,27 +255,35 @@ describe('a block ends the wait under every id the app knows of the person', () 
   }, 120_000)
 
   it('the limit of the rule: before the recognition the second meeting is a relationship of its own (RLTP-TRU-6820), so a message waiting for it goes out although the person is blocked under the known id', async () => {
-    const { w, fresh, messagesOf } = await secondMeeting()
-    // the first document of B that makes F writable is the last one A receives: both phones lose the network in
-    // that receive, before anything of the recognition can arrive
-    let cut = false
-    fence.afterReceive = async () => {
-      if (cut || !(await fence.real()).some((c) => c.id === fresh && c.canMessage)) return
-      cut = true
-      w.online(false)
-    }
-    w.online(true)
-    for (let i = 0; i < 24 && !cut; i++) {
-      w.clock.advance(CARRIER_TICK_MS)
+    const { w, known, fresh, messagesOf } = await secondMeeting()
+    // the recognition's documents (the continuity probe and mapping, Trust 6a) stay with both holders: whatever
+    // else travels, nothing can join F into K. Not a cut of the network at some moment: documents already on
+    // their way (a collection being taken) would still arrive after it
+    const recognition = (e: { readonly type: string }) => /\/continuity-(probe|mapping)\//.test(e.type)
+    heldViews.keepOut = (who, e) => (who === fence.who || who === fence.who + 1) && recognition(e)
+    const handedBefore = [...heldViews.handed.values()].flat().filter((t) => recognition({ type: t }))
+    const sends = heldViews.sends.length
+    try {
+      w.online(true)
+      const writable = async () => (await fence.real()).some((c) => c.id === fresh && c.canMessage)
+      for (let i = 0; i < 24 && !(await writable()); i++) {
+        w.clock.advance(CARRIER_TICK_MS)
+        await w.settle()
+      }
       await w.settle()
+      // at the holder first: F stands on its own (its own id, no alias), can be written to, is not blocked; K is
+      // blocked and holds nothing of F
+      const atHolder = await fence.real()
+      expect(atHolder.find((c) => c.id === fresh)).toMatchObject({ aliases: [], canMessage: true, blocked: false })
+      expect(atHolder.find((c) => c.id === known)).toMatchObject({ aliases: [], blocked: true })
+      expect([...heldViews.handed.values()].flat().filter((t) => recognition({ type: t }))).toEqual(handedBefore)
+      // the app shows the same
+      expect(contactsOf(w.A).find((c) => c.id === fresh)?.aliases).toEqual([])
+      // the waiting message went out: the library took its send, and the line shows it on its way
+      expect(heldViews.sends.slice(sends).filter((x) => x.who === fence.who)).toEqual([{ who: fence.who, ok: true, digest: expect.any(String) }])
+      expect(messagesOf(fresh).map(([text, d]) => [text, (d as { phase: string }).phase])).toEqual([['Held for now', expect.stringMatching(/^(submitted|accepted|delivered)$/)]])
+    } finally {
+      heldViews.keepOut = null
     }
-    expect(cut).toBe(true)
-    await w.settle()
-    await w.settle()
-    // F stands on its own and can be written to; K is blocked
-    expect(contactsOf(w.A).find((c) => c.id === fresh)?.aliases ?? null).toEqual([])
-    expect((await fence.real()).find((c) => c.id === fresh)).toMatchObject({ canMessage: true, blocked: false })
-    // the waiting message's act is taken: it is on its way (queued while offline), not held
-    expect(messagesOf(fresh).map(([text, d]) => [text, (d as { phase: string }).phase])).toEqual([['Held for now', 'queued']])
   }, 120_000)
 })

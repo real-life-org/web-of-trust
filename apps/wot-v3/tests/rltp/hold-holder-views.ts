@@ -39,6 +39,11 @@ export const heldViews = {
   beforeViews: null as null | ((who: number) => Promise<void> | void),
   /** runs after each receive of a holder, before its result returns */
   afterReceive: null as null | ((who: number) => Promise<void> | void),
+  /** a document the holder keeps for transport stays with it while this answers true: its hand-over is not
+   *  started (the holder offers it again later) */
+  keepOut: null as null | ((who: number, entry: { readonly type: string; readonly kind: string }) => boolean),
+  /** the types of the documents each holder handed over, in order */
+  handed: new Map<number, string[]>(),
   /** runs at the start of each groupProvenance of a snapshot */
   provenance: null as null | ((who: number, groupId: string) => Promise<void> | void),
 }
@@ -68,6 +73,7 @@ export function withHeldViews<M extends { createHolder: (...a: never[]) => Promi
       const receive = h.receive as (...a: unknown[]) => Promise<unknown>
       const take = h.takeMessages as (...a: unknown[]) => Promise<unknown>
       const inbox = h.inbox as () => Promise<readonly { id: string }[]>
+      const handOver = h.handOver as (entry: { readonly type: string; readonly kind: string }, ...rest: unknown[]) => Promise<unknown>
       const send = h.sendMessage as (...a: unknown[]) => Promise<{ ok: boolean; code?: string; events?: readonly { type: string; digest?: string }[] }>
       // the holder is frozen: a copy of its properties with the wrapped methods
       const ds = Object.getOwnPropertyDescriptors(h)
@@ -101,6 +107,13 @@ export function withHeldViews<M extends { createHolder: (...a: never[]) => Promi
           const r = await take(...a)
           heldViews.takes.push({ who, ids: [...(a[0] as readonly string[])], left: (await inbox()).map((m) => m.id) })
           return r
+        },
+      })
+      Object.defineProperty(w, 'handOver', {
+        value: async (entry: { readonly type: string; readonly kind: string }, ...rest: unknown[]) => {
+          if (heldViews.keepOut?.(who, entry)) return false
+          heldViews.handed.set(who, [...(heldViews.handed.get(who) ?? []), entry.type])
+          return handOver(entry, ...rest)
         },
       })
       Object.defineProperty(w, 'sendMessage', {
