@@ -85,6 +85,74 @@ context, so over the LAN address use `adb reverse tcp:5273 tcp:5273` and open
 `http://localhost:5273/harness.html?measure=kdf` (Android, USB); a plain LAN `http://` address shows
 "no WebCrypto here".
 
+### Gesture measurement on a device
+
+`harness.html?measure=gestures` runs the scenario of `tests/rltp/perf.bench.test.ts` in the browser it is
+opened in, with the real adapter, the real library and real WebCrypto: phone A meets `peers` people
+(default 8) over the connection ceremony and the mediator double, `msgs` messages (default 10) each way per
+contact. Then the first `pending` people (default 0) go offline and A writes each of them 3 more messages,
+which the mediator takes and nobody delivers. Before anything is measured the page checks the stock of A
+and stops with an error if it differs from what the run built: the contact count; per conversation the
+messages received and sent; the undelivered ones are exactly the messages written while offline (by their
+ids), all in phase `accepted` (not `accepted` with `held`); and the sync of A reads a delivery status for
+exactly as many open messages (`sync.pendingOut` of its last attempt). Then A shows its code, gives trust
+and sends a message: the code five times, trust and message each `min(peers, 5)` times (they go to different contacts, the online ones first;
+a run marked `(offline)` went to an offline one).
+
+`idb=real` (the default) runs A on the browser's IndexedDB, in databases of its own under a prefix unique
+to the run (`wot-measure-<time>-<random>-`); the run never opens, lists or deletes any other database of
+the origin. After the run, also after a failure, A is locked and every database under the prefix is
+deleted, together with leftovers of measurement runs aborted more than an hour ago. The result says what
+the deletion did. `idb=fake` runs A in memory (fake-indexeddb). The other phones are always in memory.
+
+The result:
+
+- the stock check, A's own messages not delivered before measuring (by delivery phase), the open messages
+  the sync reads a status for, and the size of A's state (`store.commit.chars`: the length of the JSON text
+  of the last holder commit, in UTF-16 code units, not bytes)
+- per gesture, online and offline runs apart: median, minimum, maximum and each value of `done` (time to the
+  command's result), the longest block of the main thread, and for the code `visible`: until the real
+  `QrCode` component rendered the code and two animation frames passed (its removal afterwards not
+  included). The first run of each gesture is named on its own. Trust and message have no screen here:
+  they are measured until `done`
+- per run what the adapter of A did (probe `src/adapters/rltp/perf.ts`), once until `done` and once until all
+  phones came to rest (`done` included; `nothing more` when nothing followed).
+  - Counters: `store.read`, `store.read.opened` (the blob decrypted, not served from the kept plain text),
+    `store.parse`, `store.commit`, `store.commit.chars`, `app.readAll` (also reads served from memory;
+    `app.get` is not counted), `app.write`, `holder.call` (write-gate calls, `gate.run`, not holder
+    methods), `sync`, `sync.attempt` (a sync that read the holder), `sync.pendingOut` (open messages per
+    attempt), `sync.holderReads` (the snapshots an attempt read its views from: one `holder.views()`, all
+    views, delivery statuses and group provenance from it), `project`, `publish`.
+  - Spans (count and total time): `store.read`, `store.commit`, `holder.call`, `act`, `sync`, `sync.views`
+    (the snapshot and every view computed from it), `sync.wait` (from a caller asking for a sync until the sync starts:
+    the serial queue and the wait for the holder to be quiet; a caller joining a sync already asked for
+    has its own), `finish.write` (an act committed in the library waits in the serial queue and writes its
+    projections and `done`), `finish.sync` (the result is durable and waits for the sync before it returns;
+    not for the code, which starts that sync and returns without waiting for it), `finish.after` (what runs
+    after that before the result returns; for the code the announcement at the carrier), `card.compact` (the compact link of the code, computed after the act's result),
+    `project`, `publish`, `app.write`.
+  - Counters count what started, spans what ended: at `done` the two can differ.
+
+Limits:
+
+- Spans are no split of the total time. They overlap and run side by side: a sync contains its view reads,
+  its projection and its publish; a holder call contains the store reads it awaits and the time it waits;
+  several holder calls run at once, so their totals can exceed the time of the gesture.
+- All phones and the mediator double run in the same JavaScript context: their work lengthens the measured
+  time but is not in A's counters.
+- The five runs are not repeats under the same conditions: each changes the stock, and trust and message
+  go to different contacts.
+- `visible` is the isolated QR component, not the verify screen (no navigation, no verify flow, no store
+  subscriptions, no switch to the compact code), and two frames are no proof that the code was painted
+  or can be scanned.
+- The longest gap of the ticker hints at a blocked main thread; it does not prove a single long task, nor
+  whether the screen could be used.
+- Not measured: the app's screens for trust and message, a real mediator over a real network, a cold
+  start of the app.
+
+On a phone as for the unlock measurement: `pnpm dev`, `adb reverse tcp:5273 tcp:5273`, open
+`http://localhost:5273/harness.html?measure=gestures`. Keep the phone unlocked and the tab in front: the page holds a screen wake lock while it runs, and a run during which the page was hidden (a browser throttles a hidden page) ends as failed instead of showing numbers.
+
 ### Scenario player
 
 `http://localhost:5273/harness.html` (architecture §7.3; `?scenario=<id>` preselects one, default

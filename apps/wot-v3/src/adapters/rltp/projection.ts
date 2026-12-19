@@ -1,5 +1,5 @@
 // Projection (architecture §3.1 "Projektion"): pure, one consistent bundle → the port's read models.
-// The library's views and the app-db part come from the same fence (session.ts); this function only
+// The library's views and the app-db part come from the same snapshot (session.ts); this function only
 // maps. Structural sharing happens in the port's stores (writableStore).
 
 import type { ContactView, GroupView, PendingJoinView, ProfileView, PromptView, SharedConnectView } from '@real-life/trust-protocol'
@@ -93,7 +93,9 @@ export interface ReadModels {
 }
 
 /** the contact id of a connection ceremony's counterpart that gave no card: the ceremony's, prefixed */
-export const foreignContactId = (connection: string): ContactId => `connect:${connection}` as ContactId
+/** the id prefix of another app's party: a complete connection ceremony that opened no contact */
+export const FOREIGN = 'connect:'
+export const foreignContactId = (connection: string): ContactId => `${FOREIGN}${connection}` as ContactId
 
 /** whether a messaging identity (a link's `_from`, a proposal's issuer) names a relay its documents travel
  *  through: the library's full resolution (did:peer:2 and the long form of did:peer:4); null when it cannot
@@ -403,7 +405,9 @@ function shownProfile(c: ContactView, shown: LedgerContact | undefined): Contact
   delete rest.profile
   delete rest.sharedContacts
   rest.trust = { ...c.trust, received: shown?.received ?? false }
-  return { ...rest, ...(name !== undefined ? { displayName: name } : {}), ...(image !== undefined ? { profile: { revision: '0', image } } : {}) }
+  // the person's own name stays first, also for a blocked contact
+  const shownName = c.petname ?? name
+  return { ...rest, ...(shownName !== undefined ? { displayName: shownName } : {}), ...(image !== undefined ? { profile: { revision: '0', image } } : {}) }
 }
 
 /** The name a contact of a connection ceremony stated in its code or its proposal, while no profile
@@ -614,6 +618,7 @@ export function project(raw0: ProjectionInput): ReadModels {
       block: c.blocked ? NO('already-done') : running.has(`block|${key}`) ? NO('in-flight') : OK,
       unblock: !c.blocked ? NO('already-done') : running.has(`unblock|${key}`) ? NO('in-flight') : OK,
       remove: NO('not-supported'),
+      rename: OK,
     }
     // the meetings of the person: of the entry and of every contact joined into it, one each. A contact a
     // connection ceremony opened met at the ceremony's end (a ceremony has no encounter record); any other at
@@ -651,6 +656,9 @@ export function project(raw0: ProjectionInput): ReadModels {
       sharedGroups: c.blocked || c.sharedGroups === undefined ? null : (c.sharedGroups as readonly string[] as readonly GroupId[]),
       // the contact's star tested against the anchors this holder holds (lib sharedContacts, entry ids)
       sharedContacts: c.sharedContacts === undefined ? null : c.sharedContacts.map((id) => ({ id: id as ContactId, name: names.get(id) ?? null })),
+      ownName: c.petname ?? null,
+      // a blocked contact's profile is the one booked before the block (shownProfile)
+      profileName: c.blocked ? null : (c.profileName ?? null),
       actions,
     })
     const conversation = summaries.get(key) ?? { key, preview: null, unread: 0, firstUnread: null, openDecisions: 0, lastActivityAt: null, muted: false }
@@ -665,7 +673,7 @@ export function project(raw0: ProjectionInput): ReadModels {
     const id = foreignContactId(v.id)
     const summary = {
       id,
-      name: v.name,
+      name: v.petname ?? v.name,
       image: null,
       verification: v.met ? ('mutual' as const) : ('link' as const),
       trust: { given: false, received: false, paused: false, pending: false },
@@ -682,7 +690,9 @@ export function project(raw0: ProjectionInput): ReadModels {
       lastMetAt: v.closedAt,
       sharedGroups: null,
       sharedContacts: null,
-      actions: { counterVerify: NONE, verifyAgain: OK, giveTrust: v.met ? NONE : NO('not-verified'), withdrawTrust: NONE, pause: NONE, invite: NONE, introduce: NONE, report: NONE, block: NONE, unblock: NONE, remove: NONE },
+      ownName: v.petname ?? null,
+      profileName: null,
+      actions: { counterVerify: NONE, verifyAgain: OK, giveTrust: v.met ? NONE : NO('not-verified'), withdrawTrust: NONE, pause: NONE, invite: NONE, introduce: NONE, report: NONE, block: NONE, unblock: NONE, remove: NONE, rename: OK },
     })
     contacts.push({ ...summary, conversation: { key: `c:${id}`, preview: null, unread: 0, firstUnread: null, openDecisions: 0, lastActivityAt: v.closedAt, muted: false } })
   }

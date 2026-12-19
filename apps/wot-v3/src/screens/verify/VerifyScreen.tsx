@@ -2,12 +2,12 @@
 // Composition only: the state comes from useVerify, texts from i18n, pieces from ui/components.
 import type { ReactNode } from 'react'
 import { useRef, useState } from 'react'
-import { useBackInFlow, useConnections, useContact, useContacts, useCopy, useFormat, usePlatform, useProfile, useVerify, type VerifyEvent, type VerifyState } from '../../hooks'
+import { useBackInFlow, useConnections, useContact, useContacts, useCopy, useFormat, usePlatform, useProfile, useRename, useSystemBack, useVerify, type VerifyEvent, type VerifyState } from '../../hooks'
 import type { ContactId } from '../../port'
 import { TrustSheet } from '../contacts/TrustSheet'
 import { successOffer } from './success-offer'
 import { useI18n } from '../../i18n'
-import { Button, DialogDescription, DialogTitle, Sheet, SheetContent, useToast } from '../../ui/primitives'
+import { Button, DialogDescription, Input, DialogTitle, Sheet, SheetContent, useToast } from '../../ui/primitives'
 import {
   AlertIcon,
   CameraIcon,
@@ -70,8 +70,9 @@ export function VerifyView({ state: s, send, scanTarget }: { state: VerifyState;
   const toast = useToast()
   const myName = profile.status === 'ready' ? (profile.value.name ?? t.contacts.unnamed) : ''
   const back = () => send({ type: 'back' })
-  const page = (children: ReactNode, footer?: ReactNode, onBack: (() => void) | undefined = back, kind: 'back' | 'close' = 'close', titleHidden = false) => (
-    <FlowPage title={v.title} onBack={onBack} backKind={kind} footer={footer} titleHidden={titleHidden}>
+  // `onBack: null`: no way back on this page (left out, the default way back of the flow)
+  const page = (children: ReactNode, footer?: ReactNode, onBack: (() => void) | null | undefined = back, kind: 'back' | 'close' = 'close', titleHidden = false) => (
+    <FlowPage title={v.title} onBack={onBack ?? undefined} backKind={kind} footer={footer} titleHidden={titleHidden}>
       {children}
     </FlowPage>
   )
@@ -243,8 +244,8 @@ export function VerifyView({ state: s, send, scanTarget }: { state: VerifyState;
       return page(
         <div className="flex flex-1 flex-col">
           <PersonConfirmBody name={nameOf(s.preview.name)} when="now" />
-          {/* the name is what the code states, a card's as much as a link's */}
-          <p className="m-0 pb-4 text-center text-xs text-muted-foreground">{v.connectNameNote}</p>
+          {/* the name is what the code states, a card's as much as a link's; a code without one says so */}
+          <p className="m-0 pb-4 text-center text-xs text-muted-foreground">{s.preview.name === null ? v.connectNoNameNote : v.connectNameNote}</p>
         </div>,
         <PersonConfirmActions onConfirm={() => send({ type: 'yes' })} onNotNow={() => send({ type: 'notThem' })} />,
       )
@@ -331,7 +332,7 @@ export function VerifyView({ state: s, send, scanTarget }: { state: VerifyState;
       return page(
         <div className="flex flex-1 flex-col">
           <PersonConfirmBody name={nameOf(s.name2)} when="now" scanned failed={s.failed} />
-          <p className="m-0 pb-4 text-center text-xs text-muted-foreground">{v.connectNameNote}</p>
+          <p className="m-0 pb-4 text-center text-xs text-muted-foreground">{s.name2 === null ? v.connectNoNameNote : v.connectNameNote}</p>
         </div>,
         <>
           <PrimaryAction label={v.connectYes} busy={s.busy === 'accept'} disabled={s.busy !== null} onClick={() => send({ type: 'accept' })} />
@@ -394,13 +395,10 @@ export function VerifyView({ state: s, send, scanTarget }: { state: VerifyState;
       return (
         <div className="relative flex min-h-0 flex-1 flex-col">
           {s.isNew ? <Confetti /> : null}
-          {page(
-            <MutualMoment me={myName || t.contacts.unnamed} name={name} recognized={s.recognized} />,
-            <SuccessActions contactId={s.contactId} name={name} onChat={() => send({ type: 'done' })} />,
-            () => send({ type: 'done' }),
-            'close',
-            true,
-          )}
+          <SuccessPage contactId={s.contactId} page={page} onDone={() => send({ type: 'done' })}>
+            <MutualMoment me={myName || t.contacts.unnamed} name={name} recognized={s.recognized} />
+            <SuccessActions contactId={s.contactId} name={name} onChat={() => send({ type: 'done' })} />
+          </SuccessPage>
         </div>
       )
     }
@@ -411,6 +409,58 @@ export function VerifyView({ state: s, send, scanTarget }: { state: VerifyState;
 
 /** The success moment's two actions (Anton 30.10., A): trust, green, with the question before it,
  *  then on to the chat; or the chat quietly. Trust already given: only the chat. */
+/** The success page: while a contact of another app still needs its name there is no way past the field, no
+ *  close in the header (the system back is held by the field itself). */
+function SuccessPage({
+  contactId,
+  page,
+  onDone,
+  children,
+}: {
+  contactId: ContactId
+  page: (children: ReactNode, footer?: ReactNode, onBack?: (() => void) | null, kind?: 'back' | 'close', titleHidden?: boolean) => ReactNode
+  onDone: () => void
+  children: [ReactNode, ReactNode]
+}) {
+  const offer = successOffer(useContact(contactId))
+  return <>{page(children[0], children[1], offer === 'name' ? null : onDone, 'close', true)}</>
+}
+
+/** A contact of another app that sent no name: the person names it here before going on; with the name
+ *  saved the contact has one, and the success offers its close. */
+function NameFirst({ contactId }: { contactId: ContactId }) {
+  const { t } = useI18n()
+  const act = useRename(contactId)
+  const [value, setValue] = useState('')
+  const [failed, setFailed] = useState(false)
+  // the system back (and Escape) does not leave a nameless contact behind: held here while the field shows
+  useSystemBack(() => true, 'hold')
+  const kept = act.check(value)
+  const save = async () => {
+    if (kept === null) return
+    setFailed(false)
+    if (!(await act.save(kept)).ok) setFailed(true)
+  }
+  return (
+    <form
+      className="flex flex-col gap-2"
+      onSubmit={(e) => {
+        e.preventDefault()
+        void save()
+      }}
+    >
+      <label className="text-sm font-medium" htmlFor={`name-${contactId}`}>
+        {t.verify.nameFirstLabel}
+      </label>
+      <p className="m-0 text-xs text-muted-foreground">{t.verify.nameFirstNote}</p>
+      <Input id={`name-${contactId}`} value={value} maxLength={256} autoFocus onChange={(e) => setValue(e.target.value)} />
+      {value.trim() !== '' && kept === null ? <p className="m-0 text-xs text-destructive">{t.rename.invalid}</p> : null}
+      {failed ? <p className="m-0 text-xs text-destructive" role="alert">{t.rename.failed}</p> : null}
+      <PrimaryAction label={t.rename.save} busy={act.busy} disabled={kept === null} onClick={() => void save()} />
+    </form>
+  )
+}
+
 function SuccessActions({ contactId, name, onChat }: { contactId: ContactId; name: string; onChat: () => void }) {
   const { t, f } = useI18n()
   const offer = successOffer(useContact(contactId))
@@ -418,7 +468,9 @@ function SuccessActions({ contactId, name, onChat }: { contactId: ContactId; nam
   const focus = useRef<HTMLElement | null>(null)
   return (
     <>
-      {offer === 'close' ? (
+      {offer === 'name' ? (
+        <NameFirst contactId={contactId} />
+      ) : offer === 'close' ? (
         <PrimaryAction label={t.common.close} onClick={onChat} />
       ) : offer === 'chat' ? (
         <PrimaryAction label={t.verify.openChat} onClick={onChat} />

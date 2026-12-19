@@ -1,10 +1,10 @@
 // One opening of a holder (architecture §3.1, §2.1 rules 7 and 9): holder store and app-db of a
-// namespace, the write gate of its generation, the serial sync (ingest + fence + publish), timers,
+// namespace, the write gate of its generation, the serial sync (one snapshot, ingest, publish), timers,
 // transport, and the command service with the intent journal (§3.4). The host (host.ts) creates one
 // per HolderHost.open and drives its shutdown phases.
 
 import { cardOk, CHALLENGE_MAX_AGE, createHolder, CryptoUnavailableError, InfraError, sharedConnect as sc } from '@real-life/trust-protocol'
-import type { ActResult, ContactView, DeliveryItemView, DeliveryReport, GroupView, PendingJoinView, Holder, HolderEvent, ProfileView, PromptView, ReceiveResult, RetryPolicy, SharedConnectView } from '@real-life/trust-protocol'
+import type { ActResult, ContactView, DeliveryReport, GroupView, PendingJoinView, Holder, HolderEvent, ProfileView, PromptView, ReceiveResult, RetryPolicy, SharedConnectView } from '@real-life/trust-protocol'
 import { concludable } from '@real-life/trust-protocol/adapters/vti-mediator'
 import type { ActId, AppError, AppEvent, BackRead, CardPreview, ConnectionId, ContactId, DecisionResolution, EncounterOutcome, IntentHandle, LoginAnswer, LoginServiceView, MessageId, Result } from '../../port'
 import { revision, writableStore, type ReadStore } from '../../port'
@@ -17,9 +17,10 @@ import { idbAppDb, type AppDb, type AppWrite } from './app-db'
 import { decodeCardLink } from './card-link'
 import { mapActError, TRANSIENT_REFUSALS } from './errors'
 import { createGate, GateClosedError, type Gate } from './gate'
-import { applyEncounterEvents, connectedContact, ingest, statusFinal } from './ingest'
+import { applyEncounterEvents, connectedContact, heldByBlock, ingest, statusFinal } from './ingest'
 import { DONE_RETENTION_MS, isOpen, RETRY_HORIZON_MS, type IntentRecord } from './journal'
 import { project, relayCache, type ReadModels } from './projection'
+import { inSpan, type PerfProbe } from './perf'
 import { createSealer } from './sealed'
 import { createSharedConnectCarriage, type SharedConnectCarriage } from './shared-connect-carriage'
 import { keysFromRootIkm } from './keys'
@@ -57,6 +58,8 @@ export interface SessionDeps {
   /** 'dereg-only': opened by a delete only to deregister (§2.1 rule 9 S3, architecture §4.2): no
    *  transport, no timers, no intent recovery, nothing submitted (review 420 R5-2) */
   readonly mode?: 'normal' | 'dereg-only'
+  /** the measuring probe of the harness (perf.ts): counts and times store, holder, sync and publish */
+  readonly perf?: PerfProbe
   publish(models: ReadModels): void
   emit(e: AppEvent): void
 }
@@ -175,8 +178,9 @@ export class HolderCloseTimeout extends Error {
 export async function openSession(deps: SessionDeps): Promise<Session> {
   const sealer = await createSealer(deps.dek, deps.subtle ? { subtle: deps.subtle } : {})
   const seal = { sealed: false }
-  const store: HolderStore = idbHolderStore({ idb: deps.idb, name: holderDbName(deps.ns), sealer, uuid: () => deps.entropy.uuid(), seal })
-  const app: AppDb = idbAppDb({ idb: deps.idb, name: appDbName(deps.ns), sealer, seal })
+  const probe = deps.perf ? { perf: deps.perf } : {}
+  const store: HolderStore = idbHolderStore({ idb: deps.idb, name: holderDbName(deps.ns), sealer, uuid: () => deps.entropy.uuid(), seal, ...probe })
+  const app: AppDb = idbAppDb({ idb: deps.idb, name: appDbName(deps.ns), sealer, seal, ...probe })
   // from the first store on, a failed opening leaves nothing open (review 420 R1-3, R2 R1-3): every
   // later step registers its own undo, run in reverse when the opening fails
   const undo: (() => void | Promise<void>)[] = [
@@ -226,7 +230,8 @@ async function build(deps: SessionDeps, r: { store: HolderStore; app: AppDb; sea
     { store, keys: keysFromRootIkm(deps.rootIkm), ...(deps.retry ? { retry: deps.retry } : {}) },
     { login: { transport: loginTransport(), now: when, appLink: LOGIN_APP_LINK } },
   )
-  const gate: Gate<Holder> = createGate(holder, deps.generation)
+  const perf = deps.perf
+  const gate: Gate<Holder> = createGate(holder, deps.generation, perf)
   let holderClosed: Promise<void> | null = null
   /** the holder's own close, kept across attempts: a close that outlived the limit is awaited again,
    *  never started twice; a rejected one is forgotten, so the next attempt calls close() again */
@@ -329,7 +334,7 @@ async function build(deps: SessionDeps, r: { store: HolderStore; app: AppDb; sea
   let appSeq = 0
   /** the one reading of a contact id (entries.ts), from the last bundle's contacts */
   let entries: Entries = entryIds([])
-  let lastViews: { commitSeq: string; contacts: ContactView[]; prompts: PromptView[]; profile: ProfileView; connections: SharedConnectView[]; relayed: Record<string, boolean | null>; groups: GroupView[]; pendingJoins: PendingJoinView[]; provenance: Record<string, Record<string, string[]>> } | null = null
+  let lastViews: { commitSeq: string; contacts: readonly ContactView[]; prompts: readonly PromptView[]; profile: ProfileView; connections: readonly SharedConnectView[]; relayed: Record<string, boolean | null>; groups: readonly GroupView[]; pendingJoins: readonly PendingJoinView[]; provenance: Record<string, Readonly<Record<string, readonly string[]>>> } | null = null
   /** whether a messaging identity names a relay, by DID: the library's full resolution, a known answer kept */
   const relayedOf = relayCache()
   /** events announced but not yet taken over, and the ids already taken (dedupe of act results) */
@@ -367,68 +372,107 @@ async function build(deps: SessionDeps, r: { store: HolderStore; app: AppDb; sea
     const reads = (snap.kv.get(KV.reads) as ReadMarks | undefined) ?? {}
     const ledger = (snap.kv.get(KV.ledger) as Ledger | undefined) ?? EMPTY_LEDGER
     appSeq++
-    const next = project({
-      revision: revision(deps.generation, Number(lastViews.commitSeq), appSeq),
-      // the session's time: a code or a request past its end is not offered again after the clock went back
-      now: timeNow(),
-      timeZone: clock.timeZone(),
-      anchorShort: deps.anchorShort,
-      contacts: used,
-      prompts: lastViews.prompts,
-      profile: lastViews.profile,
-      connections: lastViews.connections,
-      relayed: lastViews.relayed,
-      groups: lastViews.groups,
-      pendingJoins: lastViews.pendingJoins,
-      provenance: lastViews.provenance,
-      encounters,
-      displayed: (snap.kv.get(KV.displayed) as DisplayedCards | undefined) ?? {},
-      lines,
-      intents,
-      reads,
-      shown: ledger.contacts,
-    })
+    perf?.count('project')
+    const endProject = perf?.span('project')
+    let next: ReadModels
+    try {
+      next = project({
+        revision: revision(deps.generation, Number(lastViews.commitSeq), appSeq),
+        // the session's time: a code or a request past its end is not offered again after the clock went back
+        now: timeNow(),
+        timeZone: clock.timeZone(),
+        anchorShort: deps.anchorShort,
+        contacts: used,
+        prompts: lastViews.prompts,
+        profile: lastViews.profile,
+        connections: lastViews.connections,
+        relayed: lastViews.relayed,
+        groups: lastViews.groups,
+        pendingJoins: lastViews.pendingJoins,
+        provenance: lastViews.provenance,
+        encounters,
+        displayed: (snap.kv.get(KV.displayed) as DisplayedCards | undefined) ?? {},
+        lines,
+        intents,
+        reads,
+        shown: ledger.contacts,
+      })
+    } finally {
+      endProject?.()
+    }
     if (stopped) return
     models = next
     shownContacts = used
-    deps.publish(next)
+    perf?.count('publish')
+    const endPublish = perf?.span('publish')
+    try {
+      deps.publish(next)
+    } finally {
+      endPublish?.()
+    }
   }
 
   /** Ingest and publish one consistent bundle (§3.1 steps 1 to 6). */
   const syncOnce = async (): Promise<void> => {
-    for (let attempt = 0; attempt < 5; attempt++) {
+    perf?.count('sync')
+    const endSync = perf?.span('sync')
+    /** the open span of the view reads; ended when every view is computed, or by a throw on the way */
+    let endViews: (() => void) | undefined
+    try {
       if (stopped) return
-      // own messages whose sender status can still change (read before the fence: only this queue writes them)
-      const pendingOut = ([...(await app.readAll()).log.values()] as LogLine[]).filter(
-        (l): l is MessageLine => l.kind === 'message' && l.dir === 'out' && l.digest !== null && !statusFinal(l.status),
-      )
-      const a = (await gate.run((h) => h.profile())).commitSeq
-      const [rawContacts, prompts, inbox, statusViews, connections, groups, pendingJoins] = await gate.run((h) =>
-        Promise.all([h.contacts(), h.prompts(), h.inbox(), Promise.all(pendingOut.map((l) => h.deliveryStatus(l.digest ?? ''))), h.sharedConnect(), h.groups(), h.pendingJoins()]),
-      )
-      // whether each ceremony's link names a relay, from the stored link (also after a restart)
-      const relayed = Object.fromEntries(await Promise.all(connections.map(async (v) => [v.id, await relayedOf(v.role === 'responder' ? v.link.from : v.did)] as const)))
-      // who invited whom, per group this device holds the log of (Membership RLTP-MT-3400)
-      const provenance: Record<string, Record<string, string[]>> = {}
-      await gate.run(async (h) => {
+      perf?.count('sync.attempt')
+      // own messages whose sender status can still change, and those held until the relationship is ready
+      // (read before the views: only this queue writes them)
+      const own = ([...(await app.readAll()).log.values()] as LogLine[]).filter((l): l is MessageLine => l.kind === 'message' && l.dir === 'out')
+      const pendingOut = own.filter((l) => l.digest !== null && !statusFinal(l.status))
+      const waiting = own.filter((l) => l.held === 'not-ready')
+      perf?.count('sync.pendingOut', pendingOut.length)
+      endViews = perf?.span('sync.views')
+      // Every view from one read of the store (`holder.views()`), all at the commit `a`: views and the events
+      // taken over (`pending` up to `a`) are one state, so no second read checks for a commit in between. A
+      // later commit is not lost: the subscriber keeps its events in `pending` and asks for a sync, which
+      // runs after this one (`nextSync` is cleared before this run reads). The serial take-over keeps the
+      // published bundles from running backwards; it does not keep a bundle current with the holder, which
+      // may have committed meanwhile. What the bundle starts works on that state: sendHeld starts acts the
+      // library decides again, carry hands its contacts to the carrier, which plans from them (instances,
+      // chained relationships and their ack states); the follow-up sync brings the newer state.
+      // The whole computation, provenance included, runs in one gate call: the end of the opening waits for
+      // it, and the snapshot is dropped with it (only the derived views are kept, `lastViews`).
+      const { a, contacts, prompts, inbox, statusViews, profile, connections, relayed, groups, pendingJoins, provenance } = await gate.run(async (h) => {
+        perf?.count('sync.holderReads')
+        const v = await h.views()
+        const connections = v.sharedConnect()
+        const groups = v.groups()
+        // whether each ceremony's link names a relay, from the stored link (also after a restart)
+        const relayed = Object.fromEntries(await Promise.all(connections.map(async (c) => [c.id, await relayedOf(c.role === 'responder' ? c.link.from : c.did)] as const)))
+        // who invited whom, per group this device holds the log of (Membership RLTP-MT-3400)
+        const provenance: Record<string, Readonly<Record<string, readonly string[]>>> = {}
         for (const g of groups) {
-          const p = await h.groupProvenance(g.id)
+          const p = await v.groupProvenance(g.id)
           if (p) provenance[g.id] = p
         }
+        return {
+          a: v.commitSeq,
+          // one reading of "verified" for ingest, projection and the flows (connectedContact)
+          contacts: v.contacts().map(connectedContact),
+          prompts: v.prompts(),
+          inbox: v.inbox(),
+          statusViews: pendingOut.map((l) => v.deliveryStatus(l.digest ?? '')),
+          profile: v.profile(),
+          connections,
+          relayed,
+          groups,
+          pendingJoins: v.pendingJoins(),
+          provenance,
+        }
       })
-      // one reading of "verified" for ingest, projection and the flows (connectedContact)
-      const contacts = rawContacts.map(connectedContact)
-      const profile = await gate.run((h) => h.profile())
-      if (profile.commitSeq !== a) {
-        // a commit landed while reading: the next attempt waits for the burst to come to rest
-        await quiet()
-        continue
-      }
+      endViews?.()
+      endViews = undefined
       const take = pending.filter((e) => !bigger(e.commitSeq, a))
       const encounters = (await app.get<EncounterCache>('kv', KV.encounters)) ?? EMPTY_ENCOUNTERS
       const ledger = (await app.get<Ledger>('kv', KV.ledger)) ?? EMPTY_LEDGER
-      const statuses = pendingOut.map((line, i) => ({ line, items: (statusViews[i]?.items ?? []) as DeliveryItemView[] }))
-      const out = ingest({ commitSeq: a, now: now(), events: take, contacts, prompts, encounters, ledger, inbox, statuses })
+      const statuses = pendingOut.map((line, i) => ({ line, items: statusViews[i]?.items ?? [] }))
+      const out = ingest({ commitSeq: a, now: now(), events: take, contacts, prompts, encounters, ledger, inbox, statuses, waiting })
       const writes: AppWrite[] = [
         { store: 'kv', key: KV.encounters, value: out.encounters },
         { store: 'kv', key: KV.ledger, value: out.ledger },
@@ -436,10 +480,13 @@ async function build(deps: SessionDeps, r: { store: HolderStore; app: AppDb; sea
         clockWrite(),
         ...out.lines.map((l) => ({ store: 'log' as const, key: l.id, value: l })),
       ]
+      // the opening ended while the views were computed or read: nothing of it is taken over any more
+      if (stopped) return
       // the history is durable first; only then the library may drop the inbox entries (N4)
       await app.write(writes)
       // events count as taken over only once their derivation is durable (review 420 R1-1)
       pending = pending.filter((e) => !take.includes(e))
+      if (stopped) return
       lastViews = { commitSeq: a, contacts, prompts, profile, connections, relayed, groups, pendingJoins, provenance }
       entries = entryIds(contacts)
       // which relationships a custody carrier carries, and which instance closes at a chaining
@@ -454,10 +501,10 @@ async function build(deps: SessionDeps, r: { store: HolderStore; app: AppDb; sea
         await gate.run((h) => h.takeMessages([...out.take], { when: when() }))
       }
       sendHeld(contacts)
-      return
+    } finally {
+      endViews?.()
+      endSync?.()
     }
-    // five attempts without a stable fence: the last consistent bundle stays; a timer retries
-    retrySoon()
   }
   /** a sync whose failure is the caller's (opening) */
   const syncStrict = () => queue(syncOnce)
@@ -473,18 +520,21 @@ async function build(deps: SessionDeps, r: { store: HolderStore; app: AppDb; sea
   /** the sync queued and not started yet: every caller until it starts joins it, so a burst of commits
    *  is built into the model once, plus one follow-up for what came while that build ran */
   let nextSync: Promise<void> | null = null
-  /** Every publication goes through the collector (fence, take-over, app read): app data never
+  /** with a probe: the open `sync.wait` spans of the callers waiting for the next sync to start */
+  const waiting: (() => void)[] = []
+  /** Every publication goes through the collector (snapshot, take-over, app read): app data never
    *  shows beside views of another state (review 420 R2-1). A failed sync keeps the last consistent
    *  bundle and tries again after a second. */
   const sync = (): Promise<void> => {
+    if (perf) waiting.push(perf.span('sync.wait'))
     if (nextSync) return nextSync
     const p = queue(async () => {
-      // the build starts when the holder calls of the burst returned: the fence below then holds at
-      // the first attempt instead of failing on every commit of the burst; commits until then still
-      // join this run
+      // the build starts when the holder calls of the burst returned: its snapshot holds the burst
+      // instead of a commit in the middle of it; commits until then still join this run
       await quiet()
       // from here on the reads run: a later commit needs a run of its own (the follow-up)
       nextSync = null
+      if (perf) for (const end of waiting.splice(0)) end()
       await syncOnce()
     }).catch((e: unknown) => {
       retrySoon()
@@ -950,7 +1000,7 @@ async function build(deps: SessionDeps, r: { store: HolderStore; app: AppDb; sea
     let r: ActOutcome
     try {
       // a record journaled before the mark existed carries none: a lifting act of it runs on no contact
-      r = await gate.run((h) => spec.run(h, input, { when: rec.when, actId: rec.actId, ifJoined: rec.joined ?? NO_MARK }, actContext))
+      r = await inSpan(perf, 'act', () => gate.run((h) => spec.run(h, input, { when: rec.when, actId: rec.actId, ifJoined: rec.joined ?? NO_MARK }, actContext)))
     } catch (e) {
       const error = toAppError(e)
       // locked: the opening ended, the next one completes the record (replayOpen)
@@ -995,7 +1045,12 @@ async function build(deps: SessionDeps, r: { store: HolderStore; app: AppDb; sea
       planOrdered(rec.target)
       return stillOpen(UNKNOWN)
     }
-    await sync().catch(() => undefined)
+    const endSync = perf?.span('finish.sync')
+    try {
+      await sync().catch(() => undefined)
+    } finally {
+      endSync?.()
+    }
     return { result: outcome.ok ? { ok: true, value: value as T } : outcome, settled: true }
   }
   /** a queue's run, oldest first: each record gets its attempt; one that stays open holds the rest,
@@ -1025,36 +1080,47 @@ async function build(deps: SessionDeps, r: { store: HolderStore; app: AppDb; sea
     let ahead: IntentRecord[]
     try {
       await deps.faults?.probe?.('dedupe:before', actId)
-      // every open record of the person, for the place in the queue; and of those the ones the gesture saw:
-      // the records whose own gesture was for a contact the screen showed as this one (`tappedOf`: a record
-      // is kept under the id the session read its contact as, which may be the joined person already while
-      // the screen showed two). A record of another contact, as shown, was not seen: it is not replaced by
-      // this gesture, not reused, and not run by it; its own recovery runs it
-      const known = openOrdered((await app.readAll()).intents.values(), seen.targets)
-      const open = known.filter((r) => seen.replaces.includes(tappedOf(r)))
-      await deps.faults?.probe?.('dedupe:after', actId)
-      const lanes = spec.lanes?.(input) ?? [command]
-      // the same gesture at the end of the queue (a failure, a restart): that record and its actId;
-      // its act answers from the library's journal, never a second act (§3.4 step 1). The same gesture
-      // on the person as it stands after a join is another: the older one saw less
-      const last = open.at(-1)
-      const same = last && last.dedupe !== undefined && keyNow(last.dedupe, last.input) === dedupe && sameInput(last.input, input) && last.joined === seen.joined ? last : null
-      rec = same ?? {
-        actId, command: command as IntentRecord['command'], target, policy: spec.policyFor?.(input) ?? spec.policy, state: 'journaled', dedupe,
-        input: structuredClone(input), when: when(), createdAt: now(), seq: Math.max(0, ...known.map(place)) + 1, attempts: 0, joined: seen.joined,
+      const journal = async (): Promise<{ rec: IntentRecord; ahead: IntentRecord[] }> => {
+        const snap = await app.readAll()
+        // every open record of the person, for the place in the queue; and of those the ones the gesture saw:
+        // the records whose own gesture was for a contact the screen showed as this one (`tappedOf`: a record
+        // is kept under the id the session read its contact as, which may be the joined person already while
+        // the screen showed two). A record of another contact, as shown, was not seen: it is not replaced by
+        // this gesture, not reused, and not run by it; its own recovery runs it
+        const known = openOrdered(snap.intents.values(), seen.targets)
+        const open = known.filter((r) => seen.replaces.includes(tappedOf(r)))
+        await deps.faults?.probe?.('dedupe:after', actId)
+        const lanes = spec.lanes?.(input) ?? [command]
+        // the same gesture at the end of the queue (a failure, a restart): that record and its actId;
+        // its act answers from the library's journal, never a second act (§3.4 step 1). The same gesture
+        // on the person as it stands after a join is another: the older one saw less
+        const last = open.at(-1)
+        const same = last && last.dedupe !== undefined && keyNow(last.dedupe, last.input) === dedupe && sameInput(last.input, input) && last.joined === seen.joined ? last : null
+        const rec: IntentRecord = same ?? {
+          actId, command: command as IntentRecord['command'], target, policy: spec.policyFor?.(input) ?? spec.policy, state: 'journaled', dedupe,
+          input: structuredClone(input), when: when(), createdAt: now(), seq: Math.max(0, ...known.map(place)) + 1, attempts: 0, joined: seen.joined,
+        }
+        // replaced whole: every older record this gesture covers; the rest stays ahead in the queue
+        const superseded = open.filter((r) => r !== same && covers(lanes, r))
+        // a block taken ends the wait of every message held for the person as the app knows it now (its
+        // ids `seen.targets`), in the journal's own write: taken and held as blocked are one step, also
+        // when the library refuses the block later or an unblock replaces it before it ran
+        const held = command === 'block' ? heldByBlock(snap.log.values(), (id) => seen.targets.includes(`c:${id}`)) : []
+        // journal before the first effect (§3.4 step 2): this gesture, the end of every record it covers
+        // and the messages a block holds, one write
+        if (!same || superseded.length > 0 || held.length > 0) {
+          await app.write([
+            ...superseded.map(supersededWrite),
+            ...(same ? [] : [{ store: 'intents' as const, key: rec.actId, value: rec }]),
+            ...held.map((l) => ({ store: 'log' as const, key: l.id, value: l })),
+            clockWrite(),
+          ])
+        }
+        return { rec, ahead: open.filter((r) => r !== same && !superseded.includes(r)) }
       }
-      // replaced whole: every older record this gesture covers; the rest stays ahead in the queue
-      const superseded = open.filter((r) => r !== same && covers(lanes, r))
-      ahead = open.filter((r) => r !== same && !superseded.includes(r))
-      // journal before the first effect (§3.4 step 2): this gesture and the end of every record it
-      // covers, one write
-      if (!same || superseded.length > 0) {
-        await app.write([
-          ...superseded.map(supersededWrite),
-          ...(same ? [] : [{ store: 'intents' as const, key: rec.actId, value: rec }]),
-          clockWrite(),
-        ])
-      }
+      // a block's journal reads and writes the history in the serial queue, where every other writer of a
+      // message line writes (the take-over, an act's result, a held send's start): no write in between
+      ;({ rec, ahead } = command === 'block' ? await queue(journal) : await journal())
       taken()
     } catch (e) {
       return { ok: false, error: toAppError(e) }
@@ -1237,8 +1303,12 @@ async function build(deps: SessionDeps, r: { store: HolderStore; app: AppDb; sea
     const all = (await app.get<DisplayedCards>('kv', KV.displayed)) ?? {}
     if (stopped) return
     const open = Object.entries(all).filter(([, v]) => challengeOpen(v, t))
+    // the ended cards leave `displayed` in the serial queue (read afresh there, so a card written meanwhile
+    // stays), where the write lands as before; this call does not wait for it: the announcement and a shown
+    // code's result do not wait behind a sync queued before. The announcement and the next card's done
+    // filter the entries by challengeOpen themselves
     if (open.length !== Object.keys(all).length) {
-      await queue(async () => {
+      void queue(async () => {
         const cur = (await app.get<DisplayedCards>('kv', KV.displayed)) ?? {}
         await app.write([{ store: 'kv', key: KV.displayed, value: Object.fromEntries(Object.entries(cur).filter(([, v]) => challengeOpen(v, when()))) satisfies DisplayedCards }])
       }).catch(() => undefined)
@@ -1289,7 +1359,9 @@ async function build(deps: SessionDeps, r: { store: HolderStore; app: AppDb; sea
     // a known answer not yet written belongs to its writer alone (R12-2, R13-4)
     if (knownAnswer.has(rec.actId)) return Promise.resolve({ ok: false, error: { kind: 'unavailable', reason: 'in-flight' } })
     if (!fresh && !resumed) return Promise.resolve({ ok: false, error: { kind: 'unavailable', reason: 'later' } })
-    const p = executeOnce<T>(rec, spec).finally(() => {
+    // only a fresh gesture of the composer has no line yet (a new draft key): every other send may find its
+    // draft held as blocked when it starts (a held draft released, a record taken before and run again)
+    const p = executeOnce<T>(rec, spec, !fresh || rec.auto === true).finally(() => {
       executions.delete(rec.actId)
       // every record's own deadline (expiry, retention) is planned, also without other holder work (R11-4)
       planJournal()
@@ -1339,7 +1411,7 @@ async function build(deps: SessionDeps, r: { store: HolderStore; app: AppDb; sea
     }
     return { ok: false, error: { kind: 'unavailable', reason: 'later' } }
   }
-  const executeOnce = async <T>(rec: IntentRecord, spec: ActSpec): Promise<Result<T>> => {
+  const executeOnce = async <T>(rec: IntentRecord, spec: ActSpec, mayBeHeld = false): Promise<Result<T>> => {
     const input = rec.input ?? {}
     const running: IntentRecord = { ...rec, state: 'running', attempts: rec.attempts + 1 }
     try {
@@ -1366,7 +1438,21 @@ async function build(deps: SessionDeps, r: { store: HolderStore; app: AppDb; sea
       if (rec.state === 'journaled' || rec.policy !== 'replay') {
         // the act never started, or the human confirms it again (confirm-again, N3): it runs, the same
         // actId (a committed act answers its journaled result)
-        return gate.run((h) => spec.run(h, input, { when: rec.when, actId: rec.actId }, actContext))
+        // inSpan calls the act at once: it is put into the library's queue in this turn
+        const run = () => inSpan(perf, 'act', () => gate.run((h) => spec.run(h, input, { when: rec.when, actId: rec.actId }, actContext)))
+        if (!(mayBeHeld && rec.command === 'send')) return run()
+        // a send whose draft may be held: its line is read and its act put into the library's queue in one
+        // task of the serial queue, where a block's journal holds the line (CONTACT-ORDER.md "A block ends
+        // the wait"). Held as blocked: nothing starts. Otherwise the act stands in the library's queue
+        // before the act of any block whose journal comes after; its result is awaited outside
+        const started = await queue(async () => {
+          const line = await app.get<LogLine>('log', `msg:out:${String(input.draftKey)}`)
+          if (line?.kind === 'message' && line.held === 'blocked') return null
+          const act = run()
+          act.catch(() => undefined)
+          return { act }
+        })
+        return started ? started.act : { ok: false, code: 'blocked' }
       }
       // the act may have committed: the library's journal says, nothing runs blind (R10-1)
       const rp = await gate.run((h) => h.replay(rec.actId, when()))
@@ -1396,7 +1482,9 @@ async function build(deps: SessionDeps, r: { store: HolderStore; app: AppDb; sea
           const lines: LogLine[] = []
           for (const l of spec.lines?.({ ok: false, code }, input, rec.when) ?? []) {
             const old = await app.get<LogLine>('log', l.id)
-            if (!(old?.kind === 'message' && old.digest !== null)) lines.push(l)
+            // a line that went out stays, and one held as blocked keeps its reason (a refusal never
+            // makes a held message sendable again)
+            if (!(old?.kind === 'message' && (old.digest !== null || old.held === 'blocked'))) lines.push(l)
           }
           await app.write([
             { store: 'intents', key: rec.actId, value: { ...running, state: 'done', input: null, outcome: { ok: false, error }, finishedAt: now() } },
@@ -1432,20 +1520,45 @@ async function build(deps: SessionDeps, r: { store: HolderStore; app: AppDb; sea
     try {
       const value = (await enrich(rec, spec.outcome(events, input), skipped)) as T
       // the act's own projections and `done` in one transaction (§3.4 step 4, N4, review 420 R1-1)
-      await queue(async () => {
-        const writes = await finishWrites(rec, value, events)
-        const lines = spec.lines?.({ ok: true, events }, input, rec.when) ?? []
-        await app.write([
-          ...writes,
-          ...lines.map((l) => ({ store: 'log' as const, key: l.id, value: l })),
-          { store: 'intents', key: rec.actId, value: { ...running, state: 'done', input: null, outcome: { ok: true, value }, finishedAt: now() } },
-          clockWrite(),
-        ])
-      })
+      const endWrite = perf?.span('finish.write')
+      try {
+        await queue(async () => {
+          const writes = await finishWrites(rec, value, events)
+          const lines = spec.lines?.({ ok: true, events }, input, rec.when) ?? []
+          await app.write([
+            ...writes,
+            ...lines.map((l) => ({ store: 'log' as const, key: l.id, value: l })),
+            { store: 'intents', key: rec.actId, value: { ...running, state: 'done', input: null, outcome: { ok: true, value }, finishedAt: now() } },
+            clockWrite(),
+          ])
+        })
+      } finally {
+        endWrite?.()
+      }
       // reports and acks that came in before the act's lines existed: the next sync reads them
-      await sync().catch(() => undefined)
-      // a card on display listens at the carrier from now on
-      if (rec.command === 'showCard') await announceDisplayed().catch(() => undefined)
+      if (rec.command === 'showCard') {
+        // A shown code returns without waiting for that sync: the verify flow takes the code from this
+        // result (hooks/verify.ts), not from the read models. The connection ceremony (sharedConnectShow,
+        // `sharedconnect.shown`) opens the code's wire from the commit's events, which the commit
+        // subscriber hands to the carriage whatever the sync does. The card of encounter-scan
+        // (`encounter.shown`) has its N in `displayed`, written with `done` above, and is announced at
+        // the carrier below, before the result returns.
+        void sync().catch(() => undefined)
+      } else {
+        const endSync = perf?.span('finish.sync')
+        try {
+          await sync().catch(() => undefined)
+        } finally {
+          endSync?.()
+        }
+      }
+      const endAfter = perf?.span('finish.after')
+      try {
+        // a card on display listens at the carrier from now on
+        if (rec.command === 'showCard') await announceDisplayed().catch(() => undefined)
+      } finally {
+        endAfter?.()
+      }
       return { ok: true, value }
     } catch {
       // committed in the library, not finished here: a repeat with the same actId returns the result
@@ -1541,6 +1654,7 @@ async function build(deps: SessionDeps, r: { store: HolderStore; app: AppDb; sea
       createdAt: now(),
       attempts: 0,
       ...(preview ? { preview } : {}),
+      ...(opts.auto ? { auto: true as const } : {}),
     }
     const done = (async (): Promise<Result<T>> => {
       try {
@@ -1674,7 +1788,9 @@ async function build(deps: SessionDeps, r: { store: HolderStore; app: AppDb; sea
     if (r.command === 'send' && r.input) {
       const id = `msg:out:${String(r.input.draftKey)}`
       const line = log.get(id) as LogLine | undefined
-      if (!(line?.kind === 'message' && line.digest !== null)) {
+      // a line that went out stays; one held as blocked keeps the reason it shows (it is no more sent than
+      // an expired one, and the block is why)
+      if (!(line?.kind === 'message' && (line.digest !== null || line.held === 'blocked'))) {
         writes.push({ store: 'log', key: id, value: ownMessageLine(r.input, Math.floor(r.when / 1000) * 1000, { status: { phase: 'expired' } }) })
       }
     }
@@ -1735,7 +1851,8 @@ async function build(deps: SessionDeps, r: { store: HolderStore; app: AppDb; sea
   }
 
   /** Messages the app held unsent because the relationship was not ready (Message Tasks 5.1) go
-   *  out once the contact view says canMessage; the same draft key, a new act. */
+   *  out once the contact view says canMessage; the same draft key, a new act. Called after the take-over
+   *  is written: a message a block ended the wait of is held as blocked by then (ingest) and stays. */
   const sendHeld = (contacts: readonly ContactView[]) => {
     if (stopped) return
     const ready = new Set(contacts.filter((c) => c.canMessage && !c.blocked).map((c) => c.id))
@@ -2041,6 +2158,8 @@ async function build(deps: SessionDeps, r: { store: HolderStore; app: AppDb; sea
       await gate.drain(30, async (turns) => {
         for (let i = 0; i < turns; i++) await new Promise((r) => setTimeout(r, 0))
       })
+      // a call that ended meanwhile may have committed and asked for a sync: that sync is queued work too
+      await queue(async () => undefined)
     },
     transportBusy: () => (deps.transport.kind === 'custody' ? deps.transport.busy() : 0) + (sharedConnect?.busy() ?? 0),
     timerBusy: () => background,

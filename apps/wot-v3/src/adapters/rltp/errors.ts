@@ -37,6 +37,10 @@ export const ACT_ERRORS = {
   'threshold-unsupported': r('not-possible-yet'),
   'profile-invalid': r('profile-invalid'),
   'unknown-contact': r('unknown-contact'),
+  'bad-name': r('name-invalid'),
+  // the app renames a contact through the contact and an enactment only once complete
+  'has-contact': BUG,
+  'not-complete': BUG,
   // a lifting gesture whose contact was joined with another since it was taken: overtaken, not run
   'contact-joined': r('superseded'),
   // Message Tasks 0.2 (since lib 0.5.0): the app keeps an unsent message on these (PR messages)
@@ -90,11 +94,12 @@ export const ACT_ERRORS = {
   'service-moved': GENERIC,
   'service-deactivated': GENERIC,
   'service-unknown': GENERIC,
-  // lib 0.44: refusals of adopting a message another device of the person sent (own-log, experimental); the app
-  // does not call that act yet, so any of them here is a bug
-  'unknown-channel': BUG,
-  'own-document': BUG,
-  'document-expired': BUG,
+  // lib 0.50: taking the records of the own devices (own.take, experimental); the app does not call that act
+  // yet, so its refusal here is a bug
+  'own-too-many': BUG,
+  // lib 0.50: a departure refused while the state keeps the recognition register; no act the app runs
+  // writes that register (only a testing command does), and the app does not depart, so it is a bug here
+  'recognition-held': BUG,
 } as const satisfies Record<ActError, Mapped>
 
 /** Refusals that say "not now", not "no": the library could not write its own log, or this device's

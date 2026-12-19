@@ -155,6 +155,11 @@ export interface TrustCommands {
   /** one class's setting toward the contact (Trust 2780, 2810): the individual switches */
   setClass(contactId: ContactId, cls: TrustClass, setting: ClassSetting): IntentHandle<void>
   removeContact(contactId: ContactId): IntentHandle<void>
+  /** the person's own name for a contact, kept on this device and never sent; null clears it (the name
+   *  shown falls back to the profile's). A name `contactName` does not keep is refused `name-invalid` */
+  renameContact(contactId: ContactId, name: string | null): IntentHandle<void>
+  /** pure: the name as it would be kept (trimmed, normalised), or null where the rule refuses it */
+  contactName(raw: string): string | null
 
   // Decisions
   decide(id: DecisionId, choice: 'accept' | 'decline', options?: { showCandidacy?: boolean }): IntentHandle<void>

@@ -10,6 +10,7 @@
 
 import type { CommitResult, HolderState, Store, StoreSnapshot } from '@real-life/trust-protocol'
 import { done, openDb, req, StoreSealedError, type Seal } from './idb'
+import { inSpan, type PerfProbe } from './perf'
 import type { SealedBlob, Sealer } from './sealed'
 
 const OS = 'holder'
@@ -24,7 +25,10 @@ export interface HolderStore extends Store {
   close(): void
 }
 
-export function idbHolderStore(opts: { idb: IDBFactory; name: string; sealer: Sealer; uuid: () => string; seal: Seal }): HolderStore {
+/** `perf`: reads (`store.read`; `store.read.opened` when the blob is opened, `store.parse` for each
+ *  parse) and commits (`store.commit`; `store.commit.chars`, the length of the JSON text a commit wrote, in UTF-16 code units, not bytes) */
+export function idbHolderStore(opts: { idb: IDBFactory; name: string; sealer: Sealer; uuid: () => string; seal: Seal; perf?: PerfProbe }): HolderStore {
+  const perf = opts.perf
   let db: Promise<IDBDatabase> | null = null
   /** closed for good: a closed store never opens its database again (a late writer must not recreate
    *  a database the wipe removed, review 420 R1-2) */
@@ -38,50 +42,64 @@ export function idbHolderStore(opts: { idb: IDBFactory; name: string; sealer: Se
   }
   /** the plain text of one stored version */
   let plain: { readonly version: string; readonly text: string } | null = null
+  const read = async (): Promise<StoreSnapshot> => {
+    const d = await open()
+    const tx = d.transaction(OS, 'readonly')
+    const row = (await req(tx.objectStore(OS).get(KEY))) as Row | undefined
+    if (!row) return { state: null, version: null }
+    if (plain?.version !== row.version) {
+      perf?.count('store.read.opened')
+      plain = { version: row.version, text: await opts.sealer.openText(opts.name, row.blob) }
+    }
+    // the state is parsed when it is read, its own copy per snapshot; the library reads it only for a
+    // version it has not decoded, so a read of an unchanged version parses nothing
+    const { version, text } = plain
+    let state: unknown
+    let parsed = false
+    return {
+      version,
+      get state() {
+        if (!parsed) {
+          perf?.count('store.parse')
+          state = JSON.parse(text) as unknown
+          parsed = true
+        }
+        return state
+      },
+    }
+  }
+  const commit = async (version: string | null, next: HolderState): Promise<CommitResult> => {
+    guard(true)
+    // encryption is async and cannot run inside an IndexedDB transaction: seal first, then check
+    // the seal again before the database is touched
+    const text = JSON.stringify(next)
+    const blob = await opts.sealer.sealText(opts.name, text)
+    guard(true)
+    const d = await open()
+    guard(true)
+    const tx = d.transaction(OS, 'readwrite')
+    const os = tx.objectStore(OS)
+    const current = (await req(os.get(KEY))) as Row | undefined
+    if ((current?.version ?? null) !== version) {
+      tx.abort()
+      await done(tx).catch(() => undefined)
+      return { ok: false, reason: 'conflict' }
+    }
+    const fresh = opts.uuid()
+    os.put({ version: fresh, blob } satisfies Row, KEY)
+    await done(tx)
+    plain = { version: fresh, text }
+    perf?.count('store.commit.chars', text.length)
+    return { ok: true, version: fresh }
+  }
   return {
-    async read(): Promise<StoreSnapshot> {
-      const d = await open()
-      const tx = d.transaction(OS, 'readonly')
-      const row = (await req(tx.objectStore(OS).get(KEY))) as Row | undefined
-      if (!row) return { state: null, version: null }
-      const held = plain?.version === row.version ? plain : { version: row.version, text: await opts.sealer.openText(opts.name, row.blob) }
-      plain = held
-      const { version, text } = held
-      let state: unknown
-      let parsed = false
-      return {
-        version,
-        get state() {
-          if (!parsed) {
-            state = JSON.parse(text) as unknown
-            parsed = true
-          }
-          return state
-        },
-      }
+    read() {
+      perf?.count('store.read')
+      return inSpan(perf, 'store.read', read)
     },
-    async commit(version: string | null, next: HolderState): Promise<CommitResult> {
-      guard(true)
-      // encryption is async and cannot run inside an IndexedDB transaction: seal first, then check
-      // the seal again before the database is touched
-      const text = JSON.stringify(next)
-      const blob = await opts.sealer.sealText(opts.name, text)
-      guard(true)
-      const d = await open()
-      guard(true)
-      const tx = d.transaction(OS, 'readwrite')
-      const os = tx.objectStore(OS)
-      const current = (await req(os.get(KEY))) as Row | undefined
-      if ((current?.version ?? null) !== version) {
-        tx.abort()
-        await done(tx).catch(() => undefined)
-        return { ok: false, reason: 'conflict' }
-      }
-      const fresh = opts.uuid()
-      os.put({ version: fresh, blob } satisfies Row, KEY)
-      await done(tx)
-      plain = { version: fresh, text }
-      return { ok: true, version: fresh }
+    commit(version, next) {
+      perf?.count('store.commit')
+      return inSpan(perf, 'store.commit', () => commit(version, next))
     },
     close() {
       closed = true

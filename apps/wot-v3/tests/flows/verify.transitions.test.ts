@@ -1152,13 +1152,29 @@ describe('verify transitions, the connection ceremony without a carrier', () => 
     const contactsA = A.port.stores.contacts.get()
     const [cA] = contactsA.status === 'ready' ? contactsA.value : []
     expect((fa.state() as { contactId: string }).contactId).toBe(cA?.id)
-    expect(fa.rows()).toEqual(expect.arrayContaining(['scanner.back', 'backing.result.ok', 'scanner.end.complete']))
+    expect(fa.rows()).toEqual(expect.arrayContaining(['scanner.back', 'backing.result.ok']))
+    // a bundle can show the ceremony accepted with its contact before it is complete: either ends the scanner's wait
+    expect(fa.rows().some((r) => r === 'scanner.end.complete' || r === 'scanner.accepted.contact')).toBe(true)
     expect(fb.rows()).toEqual(expect.arrayContaining(['previewing.result.back']))
     expect(fb.rows()).toContain('readingBack.result.proposed')
     expect(fb.rows()).toContain('connecting.bundle.complete')
+    // the ceremony itself, apart from the screens, after rest: complete on both sides, each with its contact
+    for (let i = 0; i < 3; i++) {
+      clock.advance(CARRIER_TICK_MS)
+      await settle()
+    }
+    // this meeting's ceremony by the link's id (both sides name it alike); the codes the flows showed meanwhile are others
+    const id = new URLSearchParams(link.slice(link.indexOf('#') + 1)).get('_id')
+    const ceremonyOf = (d: LoopbackDevice) => {
+      const v = d.port.stores.connections.get()
+      return v.status === 'ready' ? v.value.filter((c) => c.id === id).map((c) => ({ role: c.role, status: c.status, contact: c.contactId !== null })) : []
+    }
+    expect(ceremonyOf(A)).toEqual([{ role: 'responder', status: 'complete', contact: true }])
+    expect(ceremonyOf(B)).toEqual([{ role: 'inviter', status: 'complete', contact: true }])
+    expect(fa.state()).toMatchObject({ name: 'success', name2: 'Bea' })
   }, 60_000)
 
-  it('one invitation, two renderings: the full code first, the smaller one while its own wire holds, the full one again for good on a loss, after the grace, or on "connect without internet"', async () => {
+  it('one invitation, two renderings: the full code first, the smaller one while its own wire holds, the full one again on a loss or after the grace until the wire holds again, and for good on "connect without internet"', async () => {
     const { devices } = await world(2)
     const [A] = devices as [LoopbackDevice]
     const clockA = A.platform.clock as unknown as { advance(ms: number): void }
@@ -1208,25 +1224,31 @@ describe('verify transitions, the connection ceremony without a carrier', () => 
     a.set({ invitations: { e1: 'connected' } })
     await settle(() => (a.f.state() as { graceRun?: number }).graceRun === undefined)
     expect(qr(a.f)).toBe('SMALL')
-    // reconnecting beyond the grace: the full code, for good
+    // reconnecting beyond the grace: the full code, until the wire is connected again
     a.set({ invitations: { e1: 'connecting' } })
     await settle(() => (a.f.state() as { graceRun?: number }).graceRun !== undefined)
     clockA.advance(COMPACT_GRACE_MS)
     await settle(() => qr(a.f) === 'FULL')
     expect(a.f.rows()).toContain('ready.compact.grace.over')
-    a.set({ invitations: { e1: 'connected' } })
+    a.set({ invitations: { e1: 'unreachable' } })
     for (let i = 0; i < 10; i++) await tick()
     expect(qr(a.f)).toBe('FULL')
+    a.set({ invitations: { e1: 'connected' } })
+    await settle(() => qr(a.f) === 'SMALL')
+    expect(qr(a.f)).toBe('SMALL')
 
-    // the carrier lost while the smaller code shows: the full code at once, for good
+    // the carrier lost while the smaller code shows: the full code at once, the smaller one again once it is back
     const b = await open({ e1: 'connected' })
     await settle(() => qr(b.f) === 'SMALL')
     b.set({ network: 'offline' })
     await settle(() => qr(b.f) === 'FULL')
     expect(b.f.rows()).toContain('ready.compact.lost')
-    b.set({ network: 'online' })
+    b.set({ invitations: { e1: 'connecting' } })
     for (let i = 0; i < 10; i++) await tick()
     expect(qr(b.f)).toBe('FULL')
+    b.set({ network: 'online', invitations: { e1: 'connected' } })
+    await settle(() => qr(b.f) === 'SMALL')
+    expect(qr(b.f)).toBe('SMALL')
 
     // "connect without internet": the full code of the same invitation, no new code, for good
     const c = await open({ e1: 'connected' })
@@ -1989,16 +2011,28 @@ describe('verify transitions, the connection ceremony without a carrier', () => 
       fb.scanner.source = () => 'BACK'
       fb.send({ type: 'scan' })
       await fb.until('readingBack')
+      let other: Record<string, unknown> | null = null
       if (i === 0) {
+        const D2 = { id: 'd2' as DecisionId, kind: 'connect-confirm', connection: 'e2' as ConnectionId, name: 'Ali', state: 'open', openedAt: 0, expiresAt: null, answers: { card: shownCard!, validUntil: Number.MAX_SAFE_INTEGER } }
+        other = D2
         // the shown code gets another proposal meanwhile: not taken, the read's own ceremony is asked
-        decisions.set(ready([{ id: 'd2' as DecisionId, kind: 'connect-confirm', connection: 'e2' as ConnectionId, name: 'Ali', state: 'open', openedAt: 0, expiresAt: null, answers: { card: shownCard!, validUntil: Number.MAX_SAFE_INTEGER } }] as never, revision(1, 9, 1)))
+        decisions.set(ready([D2] as never, revision(1, 9, 1)))
         await new Promise((r) => setTimeout(r, 0))
         expect(fb.state().name).toBe('readingBack')
       }
+      // the proposal the read opened stands among the decisions, as the port publishes a ceremony and its
+      // decision together; the other proposal stays beside it
+      if (other) decisions.set(ready([other, { ...other, id: 'd1' as DecisionId, connection: 'e1' as ConnectionId, name: 'Bea' }] as never, revision(1, 10, 1)))
       connections.set(ready([conn(state)], revision(1, 3, 1)))
       release()
       await fb.until(to)
-      if (i === 0) expect(fb.state()).toMatchObject({ connection: 'e1', decision: 'd1', name2: 'Bea' })
+      if (i === 0) {
+        expect(fb.state()).toMatchObject({ connection: 'e1', decision: 'd1', name2: 'Bea' })
+        // a bundle published again changes nothing: the read's own ceremony and decision stay asked
+        decisions.set(ready([other, { ...other, id: 'd1' as DecisionId, connection: 'e1' as ConnectionId, name: 'Bea' }] as never, revision(1, 11, 1)))
+        await new Promise((r) => setTimeout(r, 0))
+        expect(fb.state()).toMatchObject({ name: 'connectIncoming', connection: 'e1', decision: 'd1' })
+      }
       if (i === 3 || i === 5) expect(fb.state()).toMatchObject({ code: 'card-invalid' })
       if (i === 4) expect(fb.state()).toMatchObject({ code: 'code-expired' })
       expect(fb.rows()).toContain(rowId)

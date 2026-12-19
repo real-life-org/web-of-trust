@@ -13,6 +13,7 @@ import { createPhone } from './phone'
 import { PLAYER_SCENARIOS } from './scenarios'
 import { PlayerApp } from './ui/PlayerApp'
 import { KdfMeasure } from '../kdf-measure'
+import { GestureMeasure } from '../gesture-measure'
 
 declare global {
   interface Window {
@@ -85,6 +86,9 @@ if (q.get('measure') === 'kdf') {
       <KdfMeasure />
     </StrictMode>,
   )
+} else if (q.get('measure') === 'gestures') {
+  // not under StrictMode: its double effect would run the measurement twice at once
+  root.render(<GestureMeasure />)
 } else if (phone !== null) {
   bootPhone(Number(phone)).catch((err: unknown) => {
     console.error(err)

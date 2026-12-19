@@ -10,6 +10,7 @@
 // values handed out are frozen: a reader that changes one fails loudly instead of changing the store.
 
 import { done, openDb, req, StoreSealedError, type Seal } from './idb'
+import { inSpan, type PerfProbe } from './perf'
 import type { SealedBlob, Sealer } from './sealed'
 
 export const APP_STORES = ['kv', 'intents', 'log'] as const
@@ -45,7 +46,9 @@ function frozen<T>(v: T): T {
   return v
 }
 
-export function idbAppDb(opts: { idb: IDBFactory; name: string; sealer: Sealer; seal: Seal }): AppDb {
+/** `perf`: counts `app.readAll` and `app.write`, and times each write (`app.write`) */
+export function idbAppDb(opts: { idb: IDBFactory; name: string; sealer: Sealer; seal: Seal; perf?: PerfProbe }): AppDb {
+  const perf = opts.perf
   let db: Promise<IDBDatabase> | null = null
   /** closed for good: never reopens (and so never recreates) its database (review 420 R1-2) */
   let closed = false
@@ -87,51 +90,56 @@ export function idbAppDb(opts: { idb: IDBFactory; name: string; sealer: Sealer; 
     })
     return mem
   }
+  const write = async (writes: readonly AppWrite[]): Promise<void> => {
+    guard(true)
+    const sealed = await Promise.all(
+      writes.map(async (w) => {
+        if (w.value === null) return { w, blob: null, value: null }
+        const text = JSON.stringify(w.value)
+        return { w, blob: await opts.sealer.sealText(aad(w.store, w.key), text), value: frozen(JSON.parse(text) as unknown) }
+      }),
+    )
+    guard(true)
+    const d = await open()
+    guard(true)
+    const stores = [...new Set(writes.map((w) => w.store))]
+    if (stores.length === 0) return
+    const tx = d.transaction(stores, 'readwrite')
+    for (const { w, blob } of sealed) {
+      const os = tx.objectStore(w.store)
+      if (blob === null) os.delete(w.key)
+      else os.put(blob, w.key)
+    }
+    // memory follows the transaction once it holds; values not loaded yet are read from the database
+    const held = done(tx).then(async () => {
+      if (!mem) return
+      const m = await mem.catch(() => null)
+      if (!m) return
+      for (const { w, value } of sealed) {
+        if (value === null) m[w.store].delete(w.key)
+        else m[w.store].set(w.key, value)
+      }
+    })
+    writing.add(held)
+    try {
+      await held
+    } finally {
+      writing.delete(held)
+    }
+  }
   return {
     name: opts.name,
     async readAll() {
+      perf?.count('app.readAll')
       const m = await current()
       return { kv: new Map(m.kv), intents: new Map(m.intents), log: new Map(m.log) }
     },
     async get<T>(store: AppStoreName, key: string) {
       return (await current())[store].get(key) as T | undefined
     },
-    async write(writes) {
-      guard(true)
-      const sealed = await Promise.all(
-        writes.map(async (w) => {
-          if (w.value === null) return { w, blob: null, value: null }
-          const text = JSON.stringify(w.value)
-          return { w, blob: await opts.sealer.sealText(aad(w.store, w.key), text), value: frozen(JSON.parse(text) as unknown) }
-        }),
-      )
-      guard(true)
-      const d = await open()
-      guard(true)
-      const stores = [...new Set(writes.map((w) => w.store))]
-      if (stores.length === 0) return
-      const tx = d.transaction(stores, 'readwrite')
-      for (const { w, blob } of sealed) {
-        const os = tx.objectStore(w.store)
-        if (blob === null) os.delete(w.key)
-        else os.put(blob, w.key)
-      }
-      // memory follows the transaction once it holds; values not loaded yet are read from the database
-        const held = done(tx).then(async () => {
-        if (!mem) return
-        const m = await mem.catch(() => null)
-        if (!m) return
-        for (const { w, value } of sealed) {
-          if (value === null) m[w.store].delete(w.key)
-          else m[w.store].set(w.key, value)
-        }
-      })
-      writing.add(held)
-      try {
-        await held
-      } finally {
-        writing.delete(held)
-      }
+    write(writes) {
+      perf?.count('app.write')
+      return inSpan(perf, 'app.write', () => write(writes))
     },
     close() {
       closed = true

@@ -16,7 +16,7 @@ review rated as required for the IIW scope; the scope itself is Anton's decision
 | Encounter view | own open cards, sent cards, record → contact only in state and events | view of own open cards, sent cards, record → contactId | no | encounter cache from events (built), own optical captures map the sent card to its contact (built); a capture after the network bundle (network before optics) has no contact: the flow lands in `ready` with a hint, the decision is in the conversation |
 | `recognized` at scan time | chaining comes later with continuity | — | no | the `recognized` outcome is reached only when the library reports `contact.chained` in the scan's commit |
 | Encounter times in `ContactView` | only `tuples` | `metAt`, `lastMetAt` | no | from `encounter.recorded` / `contact.chained` in ingest (built); otherwise `null` |
-| Atomic view bundle | each view reads its own snapshot | `holder.views({threads})` from one snapshot | no | fence on `profile().commitSeq` around the reads, applied mark in app-db (built) |
+| Atomic view bundle | each view reads its own snapshot | `holder.views()` from one snapshot | no | built on `holder.views()`: the sync reads one snapshot, applied mark in app-db |
 | Group messages | missing | fan-out to all members | with group chat | `groupMessaging = false` |
 | Recipient snapshot for group reports | `GroupView.members` is the locally known roster | complete, versioned roster | with groups | reports are mail drafts (paper §6); no group report |
 | Invitation context | group name only in internal state | `PromptView.context` for `group-invite` | no | `groupName = null` |
@@ -36,7 +36,7 @@ UUID per commit, sealable), `app-db.ts` (kv, intents, log), `gate.ts` (write gat
 (interface, in-memory carrier, unconfigured transport), `wire.ts` (the VTI wire), `carrier-mediator.ts` (the VTI mediator as the device carrier),
 `carrier-offer.ts` (N and the delivery hint of an encounter act), `ingest.ts` (pure derivation per sync),
 `projection.ts` (pure bundle → read models), `acts.ts` (the human acts by command name),
-`session.ts` (one opening: serial sync with fence, timers, transport, command service with the
+`session.ts` (one opening: serial sync from one snapshot, timers, transport, command service with the
 intent journal and its recovery, the contact order of block and unblock in `CONTACT-ORDER.md`),
 `host.ts` (HolderHost for the identity runtime),
 `single-writer.ts` (Web Lock), `card-link.ts` (QR link format §5.3), `index.ts` (`createRltpPort`).
