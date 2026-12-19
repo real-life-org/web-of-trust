@@ -1499,11 +1499,21 @@ async function build(deps: SessionDeps, r: { store: HolderStore; app: AppDb; sea
         endWrite?.()
       }
       // reports and acks that came in before the act's lines existed: the next sync reads them
-      const endSync = perf?.span('finish.sync')
-      try {
-        await sync().catch(() => undefined)
-      } finally {
-        endSync?.()
+      if (rec.command === 'showCard') {
+        // A shown code returns without waiting for that sync: the verify flow takes the code from this
+        // result (hooks/verify.ts), not from the read models. The connection ceremony (sharedConnectShow,
+        // `sharedconnect.shown`) opens the code's wire from the commit's events, which the commit
+        // subscriber hands to the carriage whatever the sync does. The card of encounter-scan
+        // (`encounter.shown`) has its N in `displayed`, written with `done` above, and is announced at
+        // the carrier below, before the result returns.
+        void sync().catch(() => undefined)
+      } else {
+        const endSync = perf?.span('finish.sync')
+        try {
+          await sync().catch(() => undefined)
+        } finally {
+          endSync?.()
+        }
       }
       const endAfter = perf?.span('finish.after')
       try {

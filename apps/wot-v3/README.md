@@ -126,9 +126,9 @@ The result:
     (the snapshot and every view computed from it), `sync.wait` (from a caller asking for a sync until the sync starts:
     the serial queue and the wait for the holder to be quiet; a caller joining a sync already asked for
     has its own), `finish.write` (an act committed in the library waits in the serial queue and writes its
-    projections and `done`), `finish.sync` (the result is durable and waits for the sync before it returns),
-    `finish.after` (what runs after that sync before the result returns; for the code the announcement at
-    the carrier), `card.compact` (the compact link of the code, computed after the act's result),
+    projections and `done`), `finish.sync` (the result is durable and waits for the sync before it returns;
+    not for the code, which starts that sync and returns without waiting for it), `finish.after` (what runs
+    after that before the result returns; for the code the announcement at the carrier), `card.compact` (the compact link of the code, computed after the act's result),
     `project`, `publish`, `app.write`.
   - Counters count what started, spans what ended: at `done` the two can differ.
 
