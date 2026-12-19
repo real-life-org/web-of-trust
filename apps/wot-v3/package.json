@@ -3,7 +3,7 @@
   "private": true,
   "version": "0.0.0",
   "type": "module",
-  "description": "Web of Trust v3: the store app on the Real Life Trust Protocol (scaffold, not shipped)",
+  "description": "Web of Trust v3: the app on the Real Life Trust Protocol (web, Android, iOS)",
   "scripts": {
     "dev": "VITE_TARGET=harness vite",
     "build:web": "VITE_TARGET=web vite build && node scripts/check-build.mjs dist",

@@ -1,9 +1,18 @@
 ---
-description: Signiert und veröffentlicht ein Android-Release einer der beiden Apps (WoT Demo / RLS Reference). Bumpt die Version, taggt, laesst CI bauen, signiert das CI-Artefakt mit dem F-Droid-Key und deployt. Nutze diesen Skill fuer ein neues App-Release.
+description: "Signiert und veröffentlicht ein Android-Release der RLS Reference App (real-life-stack). Bumpt die Version, taggt, lässt CI bauen, signiert das CI-Artefakt mit dem F-Droid-Key und deployt. Für die Web-of-Trust-App (apps/wot-v3) gilt dieser Skill nicht; ihr Release-Weg steht in docs/RELEASING.md."
 allowed-tools: [Bash, Read, Edit, Write, Glob, Grep]
 ---
 
 # Android Release (Sign & Deploy)
+
+> **Nur für die RLS Reference App.** Die Web-of-Trust-App ist Version 3 in
+> `apps/wot-v3`; sie wird nicht hier veröffentlicht, sondern mit einem
+> `app-v3.x.y`-Tag auf `main` (Version kommt aus dem Tag, kein Bump einer Datei),
+> `build-on-tag` baut, danach
+> `gh workflow run sign-on-dispatch.yml -R real-life-org/wot-release -f app=wot -f tag=app-v3.x.y`
+> (F-Droid + GitHub-Release, mit `-f play=true` zusätzlich Play). Details:
+> `docs/RELEASING.md` im web-of-trust-Repo. Die Gen-2-App (`apps/demo`, 0.x) ist
+> abgelöst; `build-on-tag` lehnt `app-v0.*` bis `app-v2.*` ab.
 
 **Rolle dieses Skills:** die menschliche Brücke zwischen dem automatischen
 Build und der Auslieferung. Gebaut wird nicht mehr hier — der `build-on-tag`-
@@ -17,7 +26,7 @@ Stelle; sie hier zu duplizieren wäre garantierte Drift.
 > Signierung und Deploy zum `wot-release`-Runner. Dann schrumpft dieser Skill auf
 > „Release-PR mergen, fertig". Bis dahin ist das hier der Weg.
 
-**Zwei Apps:** `wot` (Web of Trust Demo) · `rls` (Real Life Stack Reference).
+**Eine App:** `rls` (Real Life Stack Reference). `wot` siehe Hinweis oben.
 **Modus** dieses Skills ist immer APK/Release. Reine Web-Änderungen (OTA) laufen
 über den Push auf den Default-Branch, nicht hier.
 
@@ -37,7 +46,8 @@ Release. Dann auf einer Umgebung mit JDK fortsetzen.
 
 ### Schritt 1: App bestimmen
 
-- `wot`, `demo`, `web-of-trust` → **wot** · `rls`, `stack`, `reference` → **rls**
+- `rls`, `stack`, `reference` → **rls**
+- `wot`, `demo`, `web-of-trust` → **nicht hier**: auf den v3-Weg oben verweisen und stoppen.
 - Optional eine Versionsnummer wie `0.2.2`, sonst Auto-Increment.
 
 **Ohne erkennbare App: nachfragen, nicht raten.** Das falsche Profil signiert ein
@@ -54,11 +64,8 @@ FDROID_DIR="$WOT_REPO/packages/wot-fdroid"
 
 case "$APP" in
   wot)
-    APP_REPO="$WOT_REPO"
-    APP_DIR="$APP_REPO/apps/demo"
-    APP_ID=org.reallife.weboftrust
-    RELEASE_BRANCH=main
-    GH_REPO=real-life-org/web-of-trust
+    echo "ABBRUCH: die Web-of-Trust-App (apps/wot-v3) wird mit einem app-v3.*-Tag veroeffentlicht, nicht mit diesem Skill (docs/RELEASING.md)." >&2
+    exit 1
     ;;
   rls)
     # Kanonischer Checkout, NICHT ein persoenlicher Worktree. Wer aus einem
@@ -105,16 +112,13 @@ assert_clean_at_origin() {
 }
 
 assert_clean_at_origin "$APP_REPO" "$RELEASE_BRANCH" "$APP_REPO"
-# Bei rls MUSS auch das WoT-Repo geprueft werden — dort landen die Metadaten.
-if [ "$APP" = rls ]; then
-  assert_clean_at_origin "$WOT_REPO" main "$WOT_REPO (Metadaten)"
-fi
+# Auch das WoT-Repo pruefen — dort landen die Metadaten.
+assert_clean_at_origin "$WOT_REPO" main "$WOT_REPO (Metadaten)"
 ```
 
 **Die wichtigste Asymmetrie:** Bei `rls` liegt `version.properties` im
 **real-life-stack**-Repo, die F-Droid-Metadaten aber im **web-of-trust**-Repo. Ein
-RLS-Release braucht deshalb **zwei Commits in zwei Repos**. Bei `wot` liegen beide
-im selben Repo, dort ist es ein Commit.
+RLS-Release braucht deshalb **zwei Commits in zwei Repos**.
 
 ### Schritt 3: Version bumpen
 
@@ -160,20 +164,13 @@ assert_staged() {
   fi
 }
 
-if [ "$APP" = wot ]; then
-  git -C "$APP_REPO" add "$VERSION_FILE" "$METADATA"
-  assert_staged "$APP_REPO" "${VERSION_FILE#$APP_REPO/}" "${METADATA#$APP_REPO/}"
-  git -C "$APP_REPO" commit -m "release: $TAG"
-  git -C "$APP_REPO" tag "$TAG"
-else
-  git -C "$APP_REPO" add "$VERSION_FILE"
-  assert_staged "$APP_REPO" "${VERSION_FILE#$APP_REPO/}"
-  git -C "$WOT_REPO" add "$METADATA"
-  assert_staged "$WOT_REPO" "${METADATA#$WOT_REPO/}"
-  git -C "$APP_REPO" commit -m "release: Android App v${VERSION_NAME} (${VERSION_CODE})"
-  git -C "$APP_REPO" tag "$TAG"
-  git -C "$WOT_REPO" commit -m "fdroid: ${APP_ID} ${VERSION_NAME} (${VERSION_CODE})"
-fi
+git -C "$APP_REPO" add "$VERSION_FILE"
+assert_staged "$APP_REPO" "${VERSION_FILE#$APP_REPO/}"
+git -C "$WOT_REPO" add "$METADATA"
+assert_staged "$WOT_REPO" "${METADATA#$WOT_REPO/}"
+git -C "$APP_REPO" commit -m "release: Android App v${VERSION_NAME} (${VERSION_CODE})"
+git -C "$APP_REPO" tag "$TAG"
+git -C "$WOT_REPO" commit -m "fdroid: ${APP_ID} ${VERSION_NAME} (${VERSION_CODE})"
 
 git -C "$APP_REPO" --no-pager log --oneline -1
 [ "$APP" = rls ] && git -C "$WOT_REPO" --no-pager log --oneline -1 || true

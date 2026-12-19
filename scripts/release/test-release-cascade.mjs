@@ -1,30 +1,22 @@
 #!/usr/bin/env node
-// Regressionstest fuer die Package→App-Releasekaskade.
+// Vertrag der release-please-Kette nach der Abloesung der Gen-2-App.
 //
-// WARUM ES DEN GIBT: Play hat bewusst KEIN OTA (Google verbietet Self-Updates
-// ausserhalb seines Mechanismus). Ein Fix in wot-core oder einem Adapter erreicht
-// Play daher NUR, wenn er einen App-Release ausloest. Das haengt an einem
-// Vertrag, den man beim Editieren der release-please-Config leicht bricht —
-// beides ist in PR #330 passiert und war in der CI unsichtbar:
-//   1. Die App stand auf release-type "simple". Der offizielle
-//      node-workspace-Code (NodeWorkspace.buildAllPackages/inScope) verwirft JEDE
-//      Komponente mit releaseType !== "node", BEVOR er package.json liest. Die
-//      App war damit nie im Dependency-Graphen — die Kaskade lief ins Leere, ein
-//      core-Fix haette Play nie erreicht.
-//   2. extra-files-Pfade sind RELATIV zur Komponente. "apps/demo/android/
-//      version.properties" wurde zu "apps/demo/apps/demo/..." und (weil Generic
-//      createIfMissing: false nutzt) still uebersprungen: der Tag waere
-//      gestiegen, die Versionsdatei nicht — build-android.sh bricht dann wegen
-//      genau dieser Drift ab.
+// WARUM ES DEN GIBT: release-please veroeffentlicht die Gen-2-Pakete (wot-core,
+// die Adapter, die Dienste), auf denen der Real Life Stack laeuft. Die Gen-2-App
+// (apps/demo, Version 0.x) war frueher eine eigene Komponente (component "app",
+// Tag app-v*); ein Fix in einem Paket kaskadierte auf sie und stiess ueber
+// release-please.yml build-on-tag an. Diese App ist abgeloest. Die App ist
+// apps/wot-v3, veroeffentlicht von Hand mit einem app-v3.*-Tag.
 //
-// Was er NICHT ist: ein End-to-End-release-please-Lauf (braucht Netz + Token und
-// waere flaky). Er prueft die Invarianten, aus denen die Kaskade folgt. Der
-// End-to-End-Nachweis wurde einmalig per Dry-Run gefuehrt: Baseline-Tag mit allen
-// Migrations-Aenderungen, danach als einziger Commit ein fix(core) → release-please
-// baut trotzdem einen apps/demo-Kandidaten.
+// Geprueft wird deshalb zweierlei:
+//   1. Die Paketkette traegt: node-workspace aktiv, jede workspace:*-Abhaengigkeit
+//      einer Komponente ist selbst eine node-Komponente (sonst kaskadiert ein Fix
+//      nicht), Manifest und package.json stimmen ueberein.
+//   2. Kein Weg fuehrt mehr zur Gen-2-App: keine App-Komponente und kein apps/demo
+//      in Konfiguration und Manifest, kein App-Anstoss in release-please.yml, und
+//      build-on-tag baut einen Tag unter app-v3 nicht, sondern bricht ab.
 //
-// Schwester: real-life-stack/scripts/release/test-release-cascade.mjs (gleicher
-// Vertrag, gleiche Pruefungen).
+// Was er NICHT ist: ein End-to-End-release-please-Lauf (braucht Netz + Token).
 //
 // Aufruf:  node scripts/release/test-release-cascade.mjs
 import { readFileSync, existsSync } from 'node:fs'
@@ -38,6 +30,7 @@ const ROOT =
   process.env.RELEASE_CASCADE_ROOT ?? join(dirname(fileURLToPath(import.meta.url)), '..', '..')
 const read = (p) => readFileSync(join(ROOT, p), 'utf8')
 const readJson = (p) => JSON.parse(read(p))
+const readIf = (p) => (existsSync(join(ROOT, p)) ? read(p) : null)
 
 let failed = 0
 const ok = (msg) => console.log(`  ok   ${msg}`)
@@ -47,143 +40,68 @@ const check = (cond, msg, detail = '') => cond ? ok(msg) : fail(`${msg}${detail 
 const config = readJson('release-please-config.json')
 const manifest = readJson('.release-please-manifest.json')
 const packages = config.packages ?? {}
-
-// release-please defaultet auf "node", wenn kein release-type gesetzt ist.
-// Fuer den node-workspace-Graphen zaehlt genau dieser aufgeloeste Wert.
 const resolvedType = (path) => packages[path]?.['release-type'] ?? 'node'
 
-// Die App-Komponente finden: die mit component "app" (→ Tag app-v*).
-const appPath = Object.keys(packages).find((p) => packages[p].component === 'app')
-
-console.log('== Kaskaden-Vertrag: node-workspace ==')
+console.log('== Paketkette: node-workspace ==')
 check(
   Array.isArray(config.plugins) && config.plugins.includes('node-workspace'),
   'Plugin node-workspace aktiv',
   `plugins=${JSON.stringify(config.plugins ?? null)}`,
 )
-check(!!appPath, 'App-Komponente (component "app") konfiguriert')
 
-if (!appPath) {
-  console.log('\nOhne App-Komponente sind die weiteren Pruefungen sinnlos.')
-  process.exit(1)
-}
-
-check(
-  resolvedType(appPath) === 'node',
-  `App (${appPath}) ist im node-workspace-Graphen (release-type node)`,
-  `aufgeloest: "${resolvedType(appPath)}" — node-workspace verwirft alles != node`,
-)
-
-console.log('\n== Jede konsumierte workspace:*-Abhaengigkeit ist eine node-Komponente ==')
-// Nur so kaskadiert ein Bump DIESES Pakets auf die App. Faengt auch den Fall
-// "neue Workspace-Dependency ergaenzt, aber nicht als Komponente eingetragen".
-const appPkg = readJson(join(appPath, 'package.json'))
-const deps = { ...(appPkg.dependencies ?? {}), ...(appPkg.devDependencies ?? {}) }
-const workspaceDeps = Object.entries(deps)
-  .filter(([, spec]) => String(spec).startsWith('workspace:'))
-  .map(([name]) => name)
-
-check(workspaceDeps.length > 0, 'App hat workspace:*-Abhaengigkeiten', 'keine gefunden?')
-
-// Komponentenpfad je Paketname (ueber dessen package.json).
 const componentByName = new Map()
 for (const p of Object.keys(packages)) {
   const pj = join(p, 'package.json')
   if (existsSync(join(ROOT, pj))) componentByName.set(readJson(pj).name, p)
 }
-
-for (const dep of workspaceDeps) {
-  const path = componentByName.get(dep)
-  if (!path) {
-    fail(`${dep} ist KEINE release-please-Komponente — ein Fix dort kaskadiert nicht auf die App`)
-    continue
+for (const p of Object.keys(packages)) {
+  const pj = join(p, 'package.json')
+  if (!existsSync(join(ROOT, pj))) continue
+  const j = readJson(pj)
+  const deps = { ...(j.dependencies ?? {}), ...(j.peerDependencies ?? {}) }
+  for (const [dep, spec] of Object.entries(deps)) {
+    if (!String(spec).startsWith('workspace:')) continue
+    const path = componentByName.get(dep)
+    if (!path) { fail(`${p} haengt an ${dep}, das KEINE release-please-Komponente ist — ein Fix dort kaskadiert nicht`); continue }
+    check(resolvedType(path) === 'node', `${p} → ${dep} (${path}) ist node`, `aufgeloest: "${resolvedType(path)}"`)
   }
-  check(resolvedType(path) === 'node', `${dep} (${path}) ist node`, `aufgeloest: "${resolvedType(path)}"`)
 }
 
-console.log('\n== extra-files verdrahtet GENAU die Versionsdatei (package-relativ) ==')
-// FAIL-CLOSED: es reicht NICHT, dass irgendein extra-files-Ziel existiert. Zeigte
-// der Eintrag z.B. auf package.json (existiert ja), bliebe der Test gruen,
-// waehrend version.properties nie gebumpt wird — der Tag stiege, die Datei nicht,
-// und build-android.sh braeche an genau dieser Drift ab.
-const VERSION_FILE_REL = 'android/version.properties' // app-relativ, NICHT root-relativ
-const extras = packages[appPath]['extra-files']
-check(Array.isArray(extras) && extras.length > 0, 'App hat extra-files')
-
-// String-Kurzform und {type,path}-Objekt sind beide zulaessig — aber der Pfad
-// muss ein String sein, sonst ignoriert release-please den Eintrag stillschweigend.
-const relOf = (e) => (typeof e === 'string' ? e : e && typeof e.path === 'string' ? e.path : null)
-for (const e of extras ?? []) {
-  check(relOf(e) !== null, 'extra-files-Eintrag hat einen gueltigen String-Pfad', JSON.stringify(e))
-}
-
-const vpEntry = (extras ?? []).find((e) => relOf(e) === VERSION_FILE_REL)
-check(
-  !!vpEntry,
-  `extra-files enthaelt exakt "${VERSION_FILE_REL}"`,
-  `gefunden: ${JSON.stringify((extras ?? []).map(relOf))} — der Pfad muss RELATIV zur Komponente sein`,
-)
-check(
-  !!vpEntry && (typeof vpEntry === 'string' || vpEntry.type === 'generic'),
-  `Eintrag "${VERSION_FILE_REL}" hat type "generic"`,
-  `type=${vpEntry && typeof vpEntry === 'object' ? vpEntry.type : '(fehlt)'}`,
-)
-
-console.log('\n== Versionen konsistent (Manifest / package.json / version.properties) ==')
-// Driftet eins davon, bumpt release-please etwas anderes als gebaut/getaggt wird.
+console.log('\n== Versionen konsistent (Manifest / package.json) ==')
 for (const [path, version] of Object.entries(manifest)) {
   const pjPath = join(path, 'package.json')
   if (!existsSync(join(ROOT, pjPath))) { fail(`${path}: package.json fehlt`); continue }
   const pj = readJson(pjPath)
   check(pj.version === version, `${path}: package.json ${pj.version} == Manifest ${version}`)
 }
+for (const path of Object.keys(packages)) {
+  check(path in manifest, `${path} steht im Manifest`)
+}
 
-// FAIL-CLOSED und unbedingt: frueher hing dieser ganze Block an `if (vpRel)` —
-// fehlte der Eintrag, entfiel die Pruefung stillschweigend.
-const vpPath = join(appPath, VERSION_FILE_REL)
-const vpExists = existsSync(join(ROOT, vpPath))
-check(vpExists, `${vpPath} existiert`)
+console.log('\n== Kein Weg zur Gen-2-App ==')
+const appComponents = Object.keys(packages).filter((p) => packages[p].component === 'app')
+check(appComponents.length === 0, 'keine Komponente mit component "app" (Tag app-v*)', appComponents.join(', '))
+check(!('apps/demo' in packages) && !('apps/demo' in manifest), 'apps/demo ist weder in der Konfiguration noch im Manifest')
 
-if (vpExists) {
-  const lines = read(vpPath).split('\n')
-  const versionIdx = lines.findIndex((l) => /^VERSION_NAME=/.test(l))
-  check(versionIdx !== -1, 'version.properties enthaelt VERSION_NAME')
+const rp = readIf('.github/workflows/release-please.yml')
+check(rp !== null, 'release-please.yml existiert')
+if (rp !== null) {
+  check(!/apps\/demo--/.test(rp), 'release-please.yml liest keine Ausgabe von apps/demo')
+  check(!/build-on-tag/.test(rp.split('\n').filter((l) => !l.trim().startsWith('#')).join('\n')), 'release-please.yml stoesst build-on-tag nicht an')
+}
 
-  // Die Blockmarker sind KEIN Kommentar-Schmuck: ohne sie findet der
-  // Generic-Updater nichts zu ersetzen und laesst die Datei unveraendert — der
-  // Tag stiege, VERSION_NAME bliebe stehen, build-android.sh braeche an der Drift
-  // ab. Genau der App-Bump, den dieser Test schuetzen soll, fiele still aus.
-  const startIdx = lines.findIndex((l) => l.includes('x-release-please-start-version'))
-  const endIdx = lines.findIndex((l) => l.includes('x-release-please-end'))
-  const inlineIdx = lines.findIndex((l) => /x-release-please-version\b/.test(l))
-  const inBlock = startIdx !== -1 && endIdx !== -1 && versionIdx > startIdx && versionIdx < endIdx
-  // Inline-Variante: Annotation auf derselben oder der direkt vorangehenden Zeile.
-  const inline = inlineIdx !== -1 && (inlineIdx === versionIdx || inlineIdx === versionIdx - 1)
-  check(
-    inBlock || inline,
-    'VERSION_NAME liegt in einem release-please-Marker (Block oder inline)',
-    'ohne Marker bumpt der Generic-Updater die Datei NIE',
-  )
-
-  if (versionIdx !== -1) {
-    const v = lines[versionIdx].slice('VERSION_NAME='.length).trim()
-    check(v === manifest[appPath], `version.properties ${v} == Manifest ${manifest[appPath]}`)
-    // Derselbe Vertrag wie build.gradle/build-android.sh: exakt major.minor.patch,
-    // minor/patch < 100 (sonst kollidiert 0.1.100 mit 0.2.0).
-    const sv = v.match(/^(\d+)\.(\d+)\.(\d+)$/)
-    check(!!sv, `VERSION_NAME "${v}" ist exakt major.minor.patch`)
-    if (sv) {
-      check(
-        Number(sv[2]) < 100 && Number(sv[3]) < 100,
-        'versionCode-Formel gueltig (minor/patch < 100)',
-      )
-    }
-  }
+const bot = readIf('.github/workflows/build-on-tag.yml')
+check(bot !== null, 'build-on-tag.yml existiert')
+if (bot !== null) {
+  check(!/scripts\/release\/build-android\.sh/.test(bot), 'build-on-tag ruft den Gen-2-Build nicht auf')
+  const at = bot.indexOf('- name: Build\n')
+  const block = at < 0 ? '' : bot.slice(at, bot.indexOf('\n      - ', at + 1))
+  check(/-ge 3/.test(block) && /else[\s\S]*exit 1/.test(block), 'build-on-tag bricht bei einem Tag unter app-v3 ab')
 }
 
 console.log(
   failed === 0
     ? '\nAlle Kaskaden-Invarianten erfuellt.'
-    : `\n${failed} Verletzung(en) — die Package→App-Kaskade traegt so NICHT.`,
+    : `\n${failed} Verletzung(en).`,
 )
 process.exit(failed === 0 ? 0 : 1)

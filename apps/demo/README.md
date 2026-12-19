@@ -1,4 +1,8 @@
-# Web of Trust Demo
+# Web of Trust Demo (abgelöst)
+
+> **Diese App ist abgelöst.** Sie ist die App der zweiten Generation (Version 0.x). Die Web-of-Trust-App ist Version 3 in [`apps/wot-v3`](../wot-v3/), auf dem Real Life Trust Protocol. Die Demo wird nicht mehr ausgeliefert und bekommt keine neuen Funktionen; unter `web-of-trust.de/demo` steht ein Hinweis mit dem Weg zur App. Neues bitte in `apps/wot-v3` bauen, nicht hier. Der Code bleibt, weil seine Tests die Pakete der zweiten Generation prüfen, auf denen der Real Life Stack läuft.
+>
+> **This app is retired.** It is the generation-2 app (version 0.x). The Web of Trust app is version 3 in [`apps/wot-v3`](../wot-v3/). Build new things there, not here.
 
 Eine Demo-Anwendung für das Web-of-Trust Konzept. Identität erstellen, Kontakte persönlich verifizieren, Attestierungen austauschen — alles lokal verschlüsselt im Browser.
 

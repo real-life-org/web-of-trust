@@ -56,7 +56,6 @@ check('Service-only: kein Publish, gruen', { RELAY_RELEASED: 'true' }, { code: 0
 check('Service-only (alle drei Dienste)',
   { RELAY_RELEASED: 'true', VAULT_RELEASED: 'true', PROFILES_RELEASED: 'true' }, { code: 0, tags: [] })
 
-check('App-only: kein Publish, gruen', { APP_RELEASED: 'true' }, { code: 0, tags: [] })
 
 check('nur core', { CORE_RELEASED: 'true', CORE_TAG: 'wot-core-v0.5.10' },
   { code: 0, tags: ['wot-core-v0.5.10'] })
@@ -71,9 +70,9 @@ check('alle drei npm-Pakete', {
   AUTOMERGE_RELEASED: 'true', AUTOMERGE_TAG: 'adapter-automerge-v0.2.10',
 }, { code: 0, tags: ['wot-core-v0.5.10', 'adapter-yjs-v0.2.10', 'adapter-automerge-v0.2.10'] })
 
-check('gemischt: Paket + App + Dienst', {
+check('gemischt: Paket + Dienst', {
   CORE_RELEASED: 'true', CORE_TAG: 'wot-core-v0.5.10',
-  APP_RELEASED: 'true', RELAY_RELEASED: 'true',
+  RELAY_RELEASED: 'true',
 }, { code: 0, tags: ['wot-core-v0.5.10'] })
 
 console.log('== Stoerungen, die abbrechen MUESSEN ==')

@@ -1,4 +1,6 @@
-# WoT Demo App
+# WoT Demo App (retired)
+
+**This app is retired.** It is the generation-2 app (version 0.x); it is not deployed and not released. The Web of Trust app is version 3 in `apps/wot-v3`. Do not add features here and do not use this app as the starting point for a new app or a variant: build in `apps/wot-v3`. If a task asks for a change here, say that the app is retired before doing it. What follows describes the design of the retired app.
 
 ## Design Context
 

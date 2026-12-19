@@ -17,7 +17,7 @@ if [[ ! "$WANT" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
   abort "tag '$TAG': the version '$WANT' is not major.minor.patch"
 fi
 _MJ=$((10#${BASH_REMATCH[1]})); _MN=$((10#${BASH_REMATCH[2]})); _PT=$((10#${BASH_REMATCH[3]}))
-[ "$_MJ" -ge 3 ] || abort "tag '$TAG' is a Gen-2 tag (major < 3): scripts/release/build-android.sh builds it from apps/demo"
+[ "$_MJ" -ge 3 ] || abort "tag '$TAG' is a Gen-2 tag (major < 3): the Gen-2 app (apps/demo) is retired and not built"
 if [ "$_MN" -ge 100 ] || [ "$_PT" -ge 100 ]; then abort "the build-number formula needs minor/patch < 100: $WANT"; fi
 
 echo "VERSION_NAME=$WANT"

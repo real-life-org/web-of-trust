@@ -391,9 +391,7 @@ Environment variable `VITE_CRDT` controls which StorageAdapter + PersonalDocMana
 
 **Claude Code Skills** (`.claude/skills/`):
 
-- `/android-deploy` — Native APK build + deploy to device (only for native changes)
-- `/android-release` — Version bump, APK signing, F-Droid repo update, OTA tagging
-- `/ota-status` — Check bundle on device vs server, pipeline status
+- `/android-release` — release of the RLS Reference App; the Web of Trust app (apps/wot-v3) is released with an `app-v3.*` tag (`docs/RELEASING.md`)
 
 ### Features
 

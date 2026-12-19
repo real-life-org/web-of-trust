@@ -9,6 +9,8 @@ author: Anton Tranelis
 
 *9. Februar 2026 — Anton Tranelis*
 
+> **Stand Dezember 2026:** Die hier beschriebene Demo ist abgelöst und abgeschaltet. Die Web-of-Trust-App gibt es jetzt in Version 3: [zur App](/app/). Dieser Artikel beschreibt die frühere Demo.
+
 Web of Trust ist ein dezentrales Vertrauensnetzwerk. Statt einer zentralen Plattform, der du vertrauen musst, baust du dir dein eigenes Netz aus persönlich verifizierten Kontakten auf. Deine Daten bleiben verschlüsselt auf deinem Gerät.
 
 Die Demo zeigt die Kernfunktionen: Identität erstellen, Kontakte verifizieren, Attestierungen austauschen. Alles läuft im Browser — kein Account, kein Server, der deine Daten sieht.

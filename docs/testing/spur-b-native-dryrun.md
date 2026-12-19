@@ -36,7 +36,7 @@ VITE_BASE_PATH=/ pnpm --filter demo exec vite build --mode staging-debug
 pnpm --filter demo exec cap sync android
 
 # 3. Debug-APK bauen + auf das Gerät bringen (side-load / manuell — NICHT über OTA):
-#    z.B. via android-deploy-Skill oder (aus dem Repo-Root, konsistent mit Schritt 2):
+#    aus dem Repo-Root, konsistent mit Schritt 2:
 pnpm --filter demo exec cap run android --flavor fdroid
 #    (--flavor fdroid wählt den Debug-Flavor ohne interaktiven Prompt; playstore ist die Release-Spur.)
 ```

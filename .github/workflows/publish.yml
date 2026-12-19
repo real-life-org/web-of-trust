@@ -76,7 +76,7 @@ jobs:
       # pnpm/pnpm#11513, geloest durch ein Update der Action.
       # KEIN version:-Input. v4 bricht mit "Multiple versions of pnpm specified"
       # ab, wenn Workflow und packageManager (pnpm@9.15.4) unterschiedliche
-      # Versionen nennen. ci.yml, deploy.yml und deploy-vnext.yml machen es
+      # Versionen nennen. ci.yml und deploy.yml machen es
       # genauso und ueberlassen die Version der package.json.
       - uses: pnpm/action-setup@v4
 

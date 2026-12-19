@@ -9,7 +9,7 @@ export default function Footer() {
   const links = {
     projekt: [
       { label: t.footer.links.project.concept, href: 'https://github.com/antontranelis/web-of-trust-concept' },
-      { label: t.footer.links.project.prototype, href: '/demo/' },
+      { label: t.footer.links.project.app, href: '/app/' },
       { label: t.footer.links.project.specification, href: 'https://github.com/antontranelis/web-of-trust-concept' },
     ],
     mitmachen: [

@@ -9,6 +9,8 @@ author: Anton Tranelis
 
 *9. Februar 2026 — Anton Tranelis*
 
+> **Stand Dezember 2026:** Dieser Artikel beschreibt die frühere Demo (zweite Generation), die abgelöst ist. Die Web-of-Trust-App ist Version 3 und baut auf dem [Real Life Trust Protocol](https://github.com/real-life-org/trust-protocol) auf; ihr Code liegt in [`apps/wot-v3`](https://github.com/real-life-org/web-of-trust/tree/main/apps/wot-v3). Wer auf dem Projekt aufbauen möchte, fängt dort an.
+
 Dieser Artikel beschreibt die technische Architektur der Web-of-Trust Demo. Er richtet sich an Entwickler, die verstehen wollen, wie die Bausteine zusammenspielen — oder die auf dem Projekt aufbauen möchten. Wer die Demo erst einmal ausprobieren will, findet eine Anleitung im [Einführungsartikel](/blog/demo-ausprobieren).
 
 ## Die 6-Adapter Architektur
