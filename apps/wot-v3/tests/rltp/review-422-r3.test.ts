@@ -124,7 +124,7 @@ it('R3-3: received mapping under block does not appear as trust, system line or 
   await w.block().done
   await w.settle()
   const raw = (await capture.holders[1]!.contacts())[0]!
-  const base = { now: w.clock.now(), events: [], contacts: [raw], prompts: [], encounters: EMPTY_ENCOUNTERS, inbox: [], statuses: [] }
+  const base = { now: w.clock.now(), events: [], contacts: [raw], prompts: [], encounters: EMPTY_ENCOUNTERS, inbox: [], statuses: [], waiting: [] }
   const before = ingest({ ...base, commitSeq: '100', ledger: EMPTY_LEDGER })
   const after = ingest({ ...base, commitSeq: '101', ledger: before.ledger,
     contacts: [{ ...raw, trust: { ...raw.trust, received: true } }] })
