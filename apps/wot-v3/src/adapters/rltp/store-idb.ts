@@ -24,7 +24,7 @@ export interface HolderStore extends Store {
 }
 
 /** `perf`: reads (`store.read`; `store.read.opened` when the blob is opened, `store.parse` for each
- *  parse) and commits (`store.commit`; `store.commit.bytes`, the length of the JSON text a commit wrote) */
+ *  parse) and commits (`store.commit`; `store.commit.chars`, the length of the JSON text a commit wrote, in UTF-16 code units, not bytes) */
 export function idbHolderStore(opts: { idb: IDBFactory; name: string; sealer: Sealer; uuid: () => string; seal: Seal; perf?: PerfProbe }): HolderStore {
   const perf = opts.perf
   let db: Promise<IDBDatabase> | null = null
@@ -73,7 +73,7 @@ export function idbHolderStore(opts: { idb: IDBFactory; name: string; sealer: Se
     os.put({ version: fresh, blob } satisfies Row, KEY)
     await done(tx)
     plain = { version: fresh, text }
-    perf?.count('store.commit.bytes', text.length)
+    perf?.count('store.commit.chars', text.length)
     return { ok: true, version: fresh }
   }
   return {

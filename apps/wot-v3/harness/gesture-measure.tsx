@@ -8,7 +8,7 @@
 // did (perf.ts: counters and spans) until the result and until the phones came to rest; for the code also
 // the time until the real QR component is on screen. The loopback devices of the harness
 // (harness/loopback.ts): the real adapter and the real library; A on the browser's IndexedDB (`idb=real`,
-// its databases deleted after the run) or the in-memory one (`idb=fake`), the others always in memory.
+// its two databases deleted after the run) or the in-memory one (`idb=fake`), the others always in memory.
 // Copies the result as text. Parameters: `peers` (default 8), `msgs` (default 10), `pending` (default 0),
 // `idb` (default real).
 import { useEffect, useMemo, useState } from 'react'
@@ -22,8 +22,8 @@ import { webClipboard, webClock } from '../src/platform/web'
 import { QrCode } from '../src/ui/components'
 import { LOOPBACK_PHRASES, loopbackDevice, meetOverCeremony, type LoopbackDevice } from './loopback'
 import { mediatorDouble, phoneNet } from './mediator-double'
-import { CARRIER_TICK_MS, createPerfProbe, type PerfSnapshot } from '../src/adapters/rltp'
-import { breakdownText, conversationStock, deleteDatabases, spread, stockProblems, succeeded, timed, untilCalm, type ConversationStock } from './gesture-timing'
+import { appDbName, CARRIER_TICK_MS, createPerfProbe, holderDbName, type PerfSnapshot } from '../src/adapters/rltp'
+import { breakdownText, conversationStock, deleteDatabases, spreadText, stockProblems, succeeded, timed, untilCalm, type ConversationStock } from './gesture-timing'
 
 /** the times a gesture is measured */
 const RUNS = 5
@@ -32,9 +32,12 @@ const PENDING_MSGS = 3
 
 interface Run {
   readonly label: string
+  /** the contact the gesture went to was online or offline; null for a gesture without one */
+  readonly where: 'online' | 'offline' | null
   readonly ms: number
   readonly block: number
-  /** the code only: until the QR component is on screen (two animation frames after it rendered) */
+  /** the code only: until the QR component is on screen (two animation frames after it rendered; its
+   *  removal afterwards not included) */
   readonly visible?: number
   readonly atDone: PerfSnapshot
   readonly atRest: PerfSnapshot
@@ -131,12 +134,14 @@ async function run(o: Options, view: HTMLElement, progress: (s: string) => void,
   }
   // the first `pending` people go offline; A's messages to them stay at the mediator, undelivered
   const offline = new Set<ContactId>()
+  /** the ids of the messages A wrote while their recipients were offline */
+  const open: string[] = []
   for (const { id, phone } of peersOf.slice(0, o.pending)) {
     progress(`writing to ${phone.id} offline`)
     nets.get(phone)!.setOnline(false)
     phone.platform.network.set('offline')
     offline.add(id)
-    for (let m = 0; m < PENDING_MSGS; m++) succeeded(await A.port.trust.send(`c:${id}`, `pending ${m} from A`, `p-${phone.id}-${m}`).done, `A's message ${m} to ${phone.id} (offline)`)
+    for (let m = 0; m < PENDING_MSGS; m++) open.push(succeeded(await A.port.trust.send(`c:${id}`, `pending ${m} from A`, `p-${phone.id}-${m}`).done, `A's message ${m} to ${phone.id} (offline)`).messageId)
   }
   await settle()
   const setupMs = performance.now() - t0
@@ -148,64 +153,85 @@ async function run(o: Options, view: HTMLElement, progress: (s: string) => void,
     if (c.status !== 'ready') throw new Error(`stock: the conversation with ${id} is ${c.status}`)
     return conversationStock(id, c.value.items as Parameters<typeof conversationStock>[1])
   })
+  // the open messages as the sync of A counts them (`pendingOut` of its last attempt): a digest, not delivered
+  const pendingOut = probe.snapshot().last['sync.pendingOut']
   const problems = stockProblems(
     // a message to an offline contact is taken by the mediator: `ok`, then `accepted`, never delivered
-    { contacts: o.peers, received: o.msgs, sent: (id) => o.msgs + (offline.has(id as ContactId) ? PENDING_MSGS : 0), accepted: (id) => (offline.has(id as ContactId) ? PENDING_MSGS : 0) },
-    { contacts: contacts.status === 'ready' ? contacts.value.length : -1, conversations },
+    { contacts: o.peers, received: o.msgs, sent: (id) => o.msgs + (offline.has(id as ContactId) ? PENDING_MSGS : 0), accepted: (id) => (offline.has(id as ContactId) ? PENDING_MSGS : 0), open },
+    { contacts: contacts.status === 'ready' ? contacts.value.length : -1, conversations, pendingOut },
   )
   if (problems.length > 0) throw new Error(`the stock of A is not what the run built: ${problems.join('; ')}`)
   const undelivered: Record<string, number> = {}
   for (const c of conversations) for (const [phase, n] of Object.entries(c.undelivered)) undelivered[phase] = (undelivered[phase] ?? 0) + n
   const openOut = Object.values(undelivered).reduce((a, b) => a + b, 0)
-  const lastBytes = probe.snapshot().last['store.commit.bytes']
+  const lastChars = probe.snapshot().last['store.commit.chars']
   const stock = [
     `stock of A checked: ${o.peers} contacts; each conversation ${o.msgs} received and ${o.msgs} sent, delivered` +
       (o.pending > 0 ? `; to each of the ${o.pending} offline ${PENDING_MSGS} more, accepted by the mediator, not delivered` : ''),
-    `own messages of A not delivered before measuring: ${openOut}` + (openOut > 0 ? ` (${Object.entries(undelivered).map(([p, n]) => `${p} ${n}`).join(', ')})` : ''),
-    `state of A: last commit before measuring ${lastBytes === undefined ? 'unknown' : `${lastBytes} bytes`} (JSON text of the holder state)`,
+    `own messages of A not delivered before measuring: ${openOut}` + (openOut > 0 ? ` (${Object.entries(undelivered).map(([p, n]) => `${p} ${n}`).join(', ')}), exactly the ones written while offline` : ''),
+    `open messages the sync of A reads a delivery status for (sync.pendingOut of its last attempt): ${pendingOut ?? 'none counted'}`,
+    `state of A: last commit before measuring ${lastChars === undefined ? 'unknown' : `${lastChars} characters`} (JSON text of the holder state)`,
   ]
 
   // online contacts first: their gestures come to rest with delivery and receipt
   const targets = [...peersOf.filter((p) => !offline.has(p.id)), ...peersOf.filter((p) => offline.has(p.id))].slice(0, RUNS)
-  const measure = async <T,>(label: string, fn: () => Promise<{ readonly ok: true; readonly value: T } | { readonly ok: false; readonly error: unknown }>, show?: (value: T) => Promise<void>): Promise<Run> => {
+  const measure = async <T,>(
+    label: string,
+    to: ContactId | null,
+    fn: () => Promise<{ readonly ok: true; readonly value: T } | { readonly ok: false; readonly error: unknown }>,
+    show?: (value: T) => Promise<() => void>,
+  ): Promise<Run> => {
+    const where = to === null ? null : offline.has(to) ? 'offline' : 'online'
+    label = `${label}${where === 'offline' ? ' (offline)' : ''}`
     progress(label)
     await settle()
     probe.reset()
-    const at: { done?: PerfSnapshot; ms?: number; visible?: number } = {}
-    const r = await timed(async () => {
-      const start = performance.now()
-      const result = await fn()
-      at.ms = performance.now() - start
-      at.done = probe.snapshot()
-      if (show && result.ok) {
-        await show(result.value)
-        at.visible = performance.now() - start
-      }
-      return result
-    })
+    const at: { done?: PerfSnapshot; ms?: number; visible?: number; remove?: () => void } = {}
+    let r: Awaited<ReturnType<typeof timed<Awaited<ReturnType<typeof fn>>>>>
+    try {
+      r = await timed(async () => {
+        const start = performance.now()
+        const result = await fn()
+        at.ms = performance.now() - start
+        at.done = probe.snapshot()
+        if (show && result.ok) {
+          at.remove = await show(result.value)
+          at.visible = performance.now() - start
+        }
+        return result
+      })
+    } finally {
+      at.remove?.()
+    }
     succeeded(r.value, label)
     await settle()
-    return { label, ms: at.ms!, block: r.block, ...(at.visible === undefined ? {} : { visible: at.visible }), atDone: at.done!, atRest: probe.snapshot() }
+    return { label, where, ms: at.ms!, block: r.block, ...(at.visible === undefined ? {} : { visible: at.visible }), atDone: at.done!, atRest: probe.snapshot() }
   }
-  // the real component in a container of the page, then two frames: the code is painted
-  const showQr = async (value: { qr: string }) => {
+  // the real component in a container of the page, then two frames: the code is painted. Returns its
+  // removal, which the measurement runs after taking the time
+  const showQr = async (value: { qr: string }): Promise<() => void> => {
     const root = createRoot(view)
+    const remove = () => {
+      root.unmount()
+      view.replaceChildren()
+    }
     try {
       flushSync(() => root.render(<QrCode value={value.qr} label="connection code" tooLarge="code too large" />))
       if (!view.querySelector('svg')) throw new Error('show code: the QR component drew no code')
       await frame()
       await frame()
-    } finally {
-      root.unmount()
-      view.replaceChildren()
+      return remove
+    } catch (e) {
+      remove()
+      throw e
     }
   }
   const showRuns: Run[] = []
-  for (let i = 0; i < RUNS; i++) showRuns.push(await measure(`show code #${i + 1}`, () => A.port.trust.showCard().done, showQr))
+  for (let i = 0; i < RUNS; i++) showRuns.push(await measure(`show code #${i + 1}`, null, () => A.port.trust.showCard().done, showQr))
   const trustRuns: Run[] = []
-  for (const [i, t] of targets.entries()) trustRuns.push(await measure(`give trust #${i + 1}${offline.has(t.id) ? ' (offline)' : ''}`, () => A.port.trust.giveTrust(t.id).done))
+  for (const [i, t] of targets.entries()) trustRuns.push(await measure(`give trust #${i + 1}`, t.id, () => A.port.trust.giveTrust(t.id).done))
   const sendRuns: Run[] = []
-  for (const [i, t] of targets.entries()) sendRuns.push(await measure(`send message #${i + 1}${offline.has(t.id) ? ' (offline)' : ''}`, () => A.port.trust.send(`c:${t.id}`, 'one more', `last-${i}`).done))
+  for (const [i, t] of targets.entries()) sendRuns.push(await measure(`send message #${i + 1}`, t.id, () => A.port.trust.send(`c:${t.id}`, 'one more', `last-${i}`).done))
   return {
     setupMs,
     stock,
@@ -218,19 +244,20 @@ async function run(o: Options, view: HTMLElement, progress: (s: string) => void,
 }
 
 /** The run, and after it (also after a failure) the cleanup of A's databases in the browser's IndexedDB:
- *  A is locked (its session closes its databases), then every database that came up during the run is
- *  deleted. What the cleanup did is part of the result, a failed deletion included. */
+ *  A is locked (its session closes its databases), then the two databases its adapter writes, named from
+ *  its namespace (the holder store and the app-db; the identity runtime of the harness keeps nothing in
+ *  IndexedDB), are deleted. Nothing else of the origin is touched. What the cleanup did is part of the
+ *  result, a failed deletion included. */
 async function runAndClean(o: Options, view: HTMLElement, progress: (s: string) => void): Promise<{ outcome: Outcome; cleanup: string[] }> {
-  const idb = globalThis.indexedDB
-  const before = o.realIdb ? new Set((await idb.databases()).map((d) => d.name)) : null
   let A: LoopbackDevice | null = null
   const clean = async (): Promise<string[]> => {
-    if (!before) return ['IndexedDB of A: in memory (fake-indexeddb), nothing to delete']
+    if (!o.realIdb) return ['IndexedDB of A: in memory (fake-indexeddb), nothing to delete']
+    if (!A) return ['databases of A deleted: none, A was never set up']
     const out: string[] = []
-    if (A) await A.port.runtime.lock('user').catch((e: unknown) => out.push(`locking A failed: ${e instanceof Error ? e.message : String(e)}`))
-    const made = (await idb.databases()).map((d) => d.name).filter((n): n is string => n !== undefined && !before.has(n))
-    const deleted = await deleteDatabases(idb, made, 5000)
-    out.push(deleted.length === 0 ? 'databases of A deleted: none were created' : `databases of A deleted: ${deleted.map((d) => `${d.name} ${d.result}`).join(', ')}`)
+    const a: LoopbackDevice = A
+    await a.port.runtime.lock('user').catch((e: unknown) => out.push(`locking A failed: ${e instanceof Error ? e.message : String(e)}`))
+    const deleted = await deleteDatabases(globalThis.indexedDB, [holderDbName(a.ns), appDbName(a.ns)], 5000)
+    out.push(`databases of A deleted: ${deleted.map((d) => `${d.name} ${d.result}`).join(', ')}`)
     return out
   }
   let outcome: Outcome
@@ -257,15 +284,27 @@ export function resultText(
     '',
   ]
   for (const g of outcome.gestures) {
-    const done = spread(g.runs.map((x) => x.ms))
-    const block = spread(g.runs.map((x) => x.block))
-    const visible = spread(g.runs.flatMap((x) => (x.visible === undefined ? [] : [x.visible])))
     lines.push(`${g.name} (${g.runs.length}×; ${g.note})`)
-    if (done) lines.push(`  done     median ${ms(done.median)}, min ${ms(done.min)}, max ${ms(done.max)}; each ${g.runs.map((x) => Math.round(x.ms)).join(', ')}`)
-    if (visible) lines.push(`  visible  median ${ms(visible.median)}, min ${ms(visible.min)}, max ${ms(visible.max)}; each ${g.runs.map((x) => (x.visible === undefined ? '-' : Math.round(x.visible))).join(', ')}`)
-    if (block) lines.push(`  longest block median ${ms(block.median)}, min ${ms(block.min)}, max ${ms(block.max)}; each ${g.runs.map((x) => Math.round(x.block)).join(', ')}`)
+    // online and offline apart: the work after the act differs (delivery and receipt, or none)
+    for (const where of [null, 'online', 'offline'] as const) {
+      const runs = g.runs.filter((x) => x.where === where)
+      if (runs.length === 0) continue
+      const head = where === null ? '' : `${where} `
+      const done = spreadText(runs.map((x) => x.ms))
+      const visible = spreadText(runs.flatMap((x) => (x.visible === undefined ? [] : [x.visible])))
+      const block = spreadText(runs.map((x) => x.block))
+      if (done) lines.push(`  ${head}done     ${done}`)
+      if (visible) lines.push(`  ${head}visible  ${visible}`)
+      if (block) lines.push(`  ${head}longest block ${block}`)
+    }
+    const first = g.runs[0]
+    if (first) lines.push(`  first run (${first.label}): done ${ms(first.ms)}${first.visible === undefined ? '' : `, visible ${ms(first.visible)}`}, longest block ${ms(first.block)}`)
   }
-  lines.push('', 'per run, what the adapter of A did (counters and spans; spans overlap): until done, and until rest (done included)')
+  lines.push(
+    '',
+    'per run, what the adapter of A did, until done and until rest (done included). Counters count what started, spans what ended; spans overlap and are no split of the total.',
+    'holder.call counts write-gate calls (gate.run), not holder methods: their spans overlap and include waiting; sync.holderReads counts the holder methods the sync read its views with.',
+  )
   for (const g of outcome.gestures)
     for (const x of g.runs) {
       lines.push(`${x.label}: done ${ms(x.ms)}${x.visible === undefined ? '' : `, visible ${ms(x.visible)}`}, longest block ${ms(x.block)}`)

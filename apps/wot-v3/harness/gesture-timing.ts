@@ -57,6 +57,14 @@ export function spread(values: readonly number[]): { median: number; min: number
   return { median, min: s[0]!, max: s[s.length - 1]! }
 }
 
+/** `median …, min …, max …; each …` of rounded milliseconds; null for no values */
+export function spreadText(values: readonly number[]): string | null {
+  const s = spread(values)
+  if (!s) return null
+  const ms = (x: number) => `${Math.round(x)} ms`
+  return `median ${ms(s.median)}, min ${ms(s.min)}, max ${ms(s.max)}; each ${values.map((x) => Math.round(x)).join(', ')}`
+}
+
 /** one line per kind of a probe snapshot (perf.ts): counters by name, then spans as `n× total ms` */
 export function breakdownText(snap: { readonly counts: Readonly<Record<string, number>>; readonly spans: Readonly<Record<string, { readonly n: number; readonly ms: number }>> }): string[] {
   const counts = Object.keys(snap.counts)
@@ -69,42 +77,53 @@ export function breakdownText(snap: { readonly counts: Readonly<Record<string, n
 }
 
 /** What one conversation of the measured device holds: messages received, own messages, and the own
- *  ones not delivered (by delivery phase). Read from the conversation's items as the port shows them. */
+ *  ones not delivered (by delivery phase, `accepted.held` apart from `accepted`, and by id). Read from
+ *  the conversation's items as the port shows them. */
 export interface ConversationStock {
   readonly contact: string
   readonly received: number
   readonly sent: number
   /** own messages whose delivery is not `delivered`, by phase */
   readonly undelivered: Readonly<Record<string, number>>
+  /** the ids of those messages */
+  readonly undeliveredIds: readonly string[]
 }
 
 export function conversationStock(
   contact: string,
-  items: readonly { readonly kind: string; readonly origin?: string; readonly delivery?: { readonly phase: string } | null }[],
+  items: readonly { readonly kind: string; readonly id?: string; readonly origin?: string; readonly delivery?: { readonly phase: string; readonly held?: boolean } | null }[],
 ): ConversationStock {
   let received = 0
   let sent = 0
   const undelivered: Record<string, number> = {}
+  const undeliveredIds: string[] = []
   for (const i of items) {
     if (i.kind !== 'message') continue
     if (i.origin === 'received') received++
     else {
       sent++
-      const phase = i.delivery?.phase ?? 'unknown'
-      if (phase !== 'delivered') undelivered[phase] = (undelivered[phase] ?? 0) + 1
+      const d = i.delivery
+      // held by the recipient's answer: arrived there, open (DeliveryState `accepted` with `held`)
+      const phase = d ? (d.phase === 'accepted' && d.held ? 'accepted.held' : d.phase) : 'unknown'
+      if (phase !== 'delivered') {
+        undelivered[phase] = (undelivered[phase] ?? 0) + 1
+        undeliveredIds.push(i.id ?? '')
+      }
     }
   }
-  return { contact, received, sent, undelivered }
+  return { contact, received, sent, undelivered, undeliveredIds }
 }
 
 /** The stock of the measured device against what the run built: `contacts` contacts, and per contact
- *  `received` and `sent` messages, of the sent ones `accepted` taken by the carrier and not delivered,
- *  the rest delivered (per contact: the offline ones got more). Returns what differs, empty when it
- *  holds; a conversation of a contact named twice counts as a difference, so a helper that always
- *  answers with the same contact is seen. */
+ *  `received` and `sent` messages, of the sent ones `accepted` taken by the carrier and not delivered
+ *  (phase `accepted` only, not `accepted.held`), the rest delivered (per contact: the offline ones got
+ *  more). Across all conversations the undelivered messages are exactly the ones named in `open` (their
+ *  ids as the sends answered), and the sync's own count of open messages (`pendingOut` of its last
+ *  attempt) is `open.length`. Returns what differs, empty when it holds; a conversation of a contact
+ *  named twice counts as a difference, so a helper that always answers with the same contact is seen. */
 export function stockProblems(
-  expected: { readonly contacts: number; readonly received: number; readonly sent: (contact: string) => number; readonly accepted: (contact: string) => number },
-  found: { readonly contacts: number; readonly conversations: readonly ConversationStock[] },
+  expected: { readonly contacts: number; readonly received: number; readonly sent: (contact: string) => number; readonly accepted: (contact: string) => number; readonly open: readonly string[] },
+  found: { readonly contacts: number; readonly conversations: readonly ConversationStock[]; readonly pendingOut: number | undefined },
 ): string[] {
   const out: string[] = []
   if (found.contacts !== expected.contacts) out.push(`${found.contacts} contacts, expected ${expected.contacts}`)
@@ -121,6 +140,13 @@ export function stockProblems(
     if (open.length !== (accepted > 0 ? 1 : 0) || (accepted > 0 && c.undelivered.accepted !== accepted))
       out.push(`${c.contact}: own messages not delivered ${open.map(([p, n]) => `${p} ${n}`).join(', ') || 'none'}, expected ${accepted > 0 ? `accepted ${accepted}` : 'none'}`)
   }
+  const ids = found.conversations.flatMap((c) => c.undeliveredIds)
+  const want = new Set(expected.open)
+  const stray = ids.filter((id) => !want.has(id))
+  const missing = expected.open.filter((id) => !ids.includes(id))
+  if (stray.length > 0) out.push(`not delivered but not sent while offline: ${stray.join(', ')}`)
+  if (missing.length > 0) out.push(`sent while offline but not open: ${missing.join(', ')}`)
+  if (found.pendingOut !== expected.open.length) out.push(`the last sync held ${found.pendingOut ?? 'no count of'} open messages, expected ${expected.open.length}`)
   return out
 }
 

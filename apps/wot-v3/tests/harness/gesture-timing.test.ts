@@ -5,7 +5,7 @@
 // that always names the same contact is caught) and the cleanup of databases.
 import { describe, expect, it } from 'vitest'
 import { IDBFactory } from 'fake-indexeddb'
-import { breakdownText, conversationStock, deleteDatabases, spread, stockProblems, succeeded, timed, untilCalm } from '../../harness/gesture-timing'
+import { breakdownText, conversationStock, deleteDatabases, spread, spreadText, stockProblems, succeeded, timed, untilCalm } from '../../harness/gesture-timing'
 
 const busyFor = (ms: number) => {
   const end = performance.now() + ms
@@ -76,29 +76,63 @@ describe('gesture statistics and stock', () => {
     expect(breakdownText({ counts: {}, spans: {} })).toEqual(['counts: none', 'spans: none'])
   })
 
-  const msg = (origin: string, phase?: string) => ({ kind: 'message', origin, delivery: phase ? { phase } : null })
-  it('a conversation counts received and own messages, and the own ones not delivered by phase', () => {
-    const c = conversationStock('k1', [{ kind: 'day' }, msg('received'), msg('this-device', 'delivered'), msg('this-device', 'accepted'), msg('this-device', 'accepted'), { kind: 'system' }])
-    expect(c).toEqual({ contact: 'k1', received: 1, sent: 3, undelivered: { accepted: 2 } })
+  it('the spread as text: median, minimum, maximum and each value, rounded', () => {
+    expect(spreadText([10.4, 30.6, 20])).toBe('median 20 ms, min 10 ms, max 31 ms; each 10, 31, 20')
+    expect(spreadText([])).toBeNull()
   })
 
-  const expected = { contacts: 2, received: 1, sent: (id: string) => (id === 'off' ? 2 : 1), accepted: (id: string) => (id === 'off' ? 1 : 0) }
+  let n = 0
+  const msg = (origin: string, phase?: string, held?: boolean) => ({ kind: 'message', id: `m${++n}`, origin, delivery: phase ? { phase, ...(held ? { held } : {}) } : null })
+  it('a conversation counts received and own messages, and the own ones not delivered by phase and id; held apart', () => {
+    const a1 = msg('this-device', 'accepted')
+    const a2 = msg('this-device', 'accepted', true)
+    const c = conversationStock('k1', [{ kind: 'day' }, msg('received'), msg('this-device', 'delivered'), a1, a2, { kind: 'system' }])
+    expect(c).toEqual({ contact: 'k1', received: 1, sent: 3, undelivered: { accepted: 1, 'accepted.held': 1 }, undeliveredIds: [a1.id, a2.id] })
+  })
+
+  const pend = msg('this-device', 'accepted')
+  const expected = { contacts: 2, received: 1, sent: (id: string) => (id === 'off' ? 2 : 1), accepted: (id: string) => (id === 'off' ? 1 : 0), open: [pend.id] }
+  const on = conversationStock('on', [msg('received'), msg('this-device', 'delivered')])
+  const off = conversationStock('off', [msg('received'), msg('this-device', 'delivered'), pend])
   it('the stock holds when every contact has its own conversation with what was built', () => {
-    const conversations = [conversationStock('on', [msg('received'), msg('this-device', 'delivered')]), conversationStock('off', [msg('received'), msg('this-device', 'delivered'), msg('this-device', 'accepted')])]
-    expect(stockProblems(expected, { contacts: 2, conversations })).toEqual([])
+    expect(stockProblems(expected, { contacts: 2, conversations: [on, off], pendingOut: 1 })).toEqual([])
   })
 
   it('a helper that always names the same contact is caught, as are missing messages and a wrong delivery', () => {
-    const same = conversationStock('on', [msg('received'), msg('this-device', 'delivered')])
-    expect(stockProblems(expected, { contacts: 2, conversations: [same, same] })).toContain('contact on named twice')
+    expect(stockProblems(expected, { contacts: 2, conversations: [on, on], pendingOut: 1 })).toContain('contact on named twice')
     const refused = conversationStock('on', [msg('received')])
-    expect(stockProblems(expected, { contacts: 2, conversations: [refused, conversationStock('off', [msg('received'), msg('this-device', 'delivered'), msg('this-device', 'accepted')])] })).toEqual(['on: 0 messages sent, expected 1'])
-    const lost = conversationStock('off', [msg('received'), msg('this-device', 'delivered'), msg('this-device', 'failed')])
-    expect(stockProblems(expected, { contacts: 2, conversations: [same, lost] })).toEqual(['off: own messages not delivered failed 1, expected accepted 1'])
-    expect(stockProblems(expected, { contacts: 1, conversations: [same] })).toEqual(['1 contacts, expected 2', '1 conversations read, expected 2'])
+    expect(stockProblems(expected, { contacts: 2, conversations: [refused, off], pendingOut: 1 })).toEqual(['on: 0 messages sent, expected 1'])
+    const failed = msg('this-device', 'failed')
+    const lost = conversationStock('off', [msg('received'), msg('this-device', 'delivered'), failed])
+    expect(stockProblems(expected, { contacts: 2, conversations: [on, lost], pendingOut: 1 })).toEqual([
+      'off: own messages not delivered failed 1, expected accepted 1',
+      `not delivered but not sent while offline: ${failed.id}`,
+      `sent while offline but not open: ${pend.id}`,
+    ])
+    expect(stockProblems(expected, { contacts: 1, conversations: [on], pendingOut: 1 })).toContain('1 contacts, expected 2')
   })
 
-  it('the cleanup deletes the databases it can and reports one whose connection stays open', async () => {
+  it('the open messages are the ones sent while offline, by id, not just as many; held is not accepted', () => {
+    // an older message still open and the offline one delivered: counts and phases agree, ids do not
+    const older = msg('this-device', 'accepted')
+    const swapped = conversationStock('off', [msg('received'), older, msg('this-device', 'delivered')])
+    expect(stockProblems(expected, { contacts: 2, conversations: [on, swapped], pendingOut: 1 })).toEqual([
+      `not delivered but not sent while offline: ${older.id}`,
+      `sent while offline but not open: ${pend.id}`,
+    ])
+    const held = msg('this-device', 'accepted', true)
+    const heldStock = conversationStock('off', [msg('received'), msg('this-device', 'delivered'), held])
+    expect(stockProblems({ ...expected, open: [held.id] }, { contacts: 2, conversations: [on, heldStock], pendingOut: 1 })).toEqual([
+      'off: own messages not delivered accepted.held 1, expected accepted 1',
+    ])
+  })
+
+  it("the sync's own count of open messages must match", () => {
+    expect(stockProblems(expected, { contacts: 2, conversations: [on, off], pendingOut: 0 })).toEqual(['the last sync held 0 open messages, expected 1'])
+    expect(stockProblems(expected, { contacts: 2, conversations: [on, off], pendingOut: undefined })).toEqual(['the last sync held no count of open messages, expected 1'])
+  })
+
+  it('the cleanup deletes the named databases only, and reports one whose connection stays open', async () => {
     const idb = new IDBFactory()
     const open = (name: string) =>
       new Promise<IDBDatabase>((res, rej) => {
@@ -107,6 +141,7 @@ describe('gesture statistics and stock', () => {
         r.onerror = () => rej(r.error)
       })
     ;(await open('closed')).close()
+    ;(await open('another-app')).close()
     const held = await open('held')
     held.onversionchange = null
     const r = await deleteDatabases(idb, ['closed', 'held'], 100)
@@ -115,5 +150,6 @@ describe('gesture statistics and stock', () => {
       { name: 'held', result: 'blocked' },
     ])
     held.close()
+    expect((await idb.databases()).map((d) => d.name)).toContain('another-app')
   })
 })

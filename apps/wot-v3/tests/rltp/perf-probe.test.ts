@@ -14,11 +14,11 @@ describe('perf probe', () => {
     const p = createPerfProbe(() => 0)
     p.count('store.read')
     p.count('store.read')
-    p.count('store.commit.bytes', 300)
-    p.count('store.commit.bytes', 120)
+    p.count('store.commit.chars', 300)
+    p.count('store.commit.chars', 120)
     const s = p.snapshot()
-    expect(s.counts).toEqual({ 'store.read': 2, 'store.commit.bytes': 420 })
-    expect(s.last['store.commit.bytes']).toBe(120)
+    expect(s.counts).toEqual({ 'store.read': 2, 'store.commit.chars': 420 })
+    expect(s.last['store.commit.chars']).toBe(120)
   })
 
   it('a span adds its duration once, also when its end is called twice', () => {

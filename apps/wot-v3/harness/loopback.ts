@@ -27,6 +27,8 @@ export const LOOPBACK_PASSPHRASE = 'harness passphrase'
 
 export interface LoopbackDevice {
   readonly id: string
+  /** the namespace of its identity: the names of the databases its adapter writes derive from it */
+  readonly ns: IdentityNs
   readonly port: RltpPort
   readonly platform: ReturnType<typeof createFakePlatform>
   readonly device: FakeDevice
@@ -136,7 +138,7 @@ export async function loopbackDevice(opts: {
   if (!i.ok) throw new Error('loopback: init')
   const a = await rt.setup.activate(ns)
   if (!a.ok) throw new Error('loopback: activate')
-  return { id: opts.id, port, platform, device, faults }
+  return { id: opts.id, ns, port, platform, device, faults }
 }
 
 /** Two phones meet in the connection ceremony (shared-connect; the phones were made with
