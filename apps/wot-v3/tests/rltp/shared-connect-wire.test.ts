@@ -110,6 +110,36 @@ describe('shared-connect wire', () => {
     responder.close()
   })
 
+  it('a frame counts as the wire\'s work from the socket on: rest waits while the session reads it, however long that takes', async () => {
+    const { med, inviter, responder, atI, I, R } = await setup()
+    // the session hashes a TSP frame before it hands it over; under load that hash takes real time, and
+    // a caller waiting for rest must not see none meanwhile. Here it is held until released.
+    let release: (() => void) | null = null
+    const digest = crypto.subtle.digest.bind(crypto.subtle)
+    const spy = vi.spyOn(crypto.subtle, 'digest').mockImplementation(async (...args: Parameters<SubtleCrypto['digest']>) => {
+      if (release === null && new Error().stack?.includes('_dispatchTspFrame')) await new Promise<void>((r) => (release = r))
+      return digest(...args)
+    })
+    try {
+      const propose = { type: sc.TASK_PROPOSE, id: 'p-held' }
+      const framed = await tspPack(te.encode(JSON.stringify(propose)), R.did, I.did, { senderSigningKey: R.wire.edSecret, receiverEncryptionKey: (await sc.parsePeer(I.did))!.x })
+      med.deliver(I.did, framed.bytes)
+      await med.settled()
+      for (let i = 0; i < 50 && release === null; i++) await turn()
+      expect(release).not.toBeNull()
+      expect(atI).toEqual([])
+      expect(inviter.busy()).toBeGreaterThan(0)
+      ;(release as unknown as () => void)()
+      await flush(med, inviter, responder)
+      expect(atI.map((x) => x.doc)).toEqual([propose])
+      expect(inviter.busy()).toBe(0)
+    } finally {
+      spy.mockRestore()
+      inviter.close()
+      responder.close()
+    }
+  })
+
   it("the trace names a received document by the ceremony's words only: a sender's text never reaches the diagnostics", async () => {
     const med = mediatorDouble()
     const clock = virtualClock(Date.parse('2026-11-09T10:00:00Z'), 'UTC')
