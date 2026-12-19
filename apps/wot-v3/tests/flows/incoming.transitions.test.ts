@@ -438,6 +438,17 @@ describe('incoming proposals over the mediator (real devices, the connection cer
     const first = await meet()
     // the verify flow is closed (no shown code of its own): the queue's entry is the proposal
     const entries = incomingEntries(B.port, null)
+    if ((entries ?? []).length === 0) {
+      const state = () => JSON.stringify({
+        wires: [A.port.session()?.invitations.get(), B.port.session()?.invitations.get()],
+        busy: [A, B].map((d) => [d.port.session()?.transportBusy(), d.port.session()?.holderBusy(), d.port.session()?.timerBusy()]),
+        med: { pending: med.pending(), frames: med.frames.length, forwarded: med.forwarded.length, dropped: med.dropped, opened: med.opened.length },
+        models: [A.port.session()?.models()?.revision, B.port.session()?.models()?.revision],
+      })
+      const before = state()
+      await settle()
+      throw new Error(`DIAG no proposal at B\nbefore: ${before}\nafter settle: ${state()}\nentries now: ${JSON.stringify(incomingEntries(B.port, null))}`)
+    }
     expect(entries).toMatchObject([{ contactId: null, name: 'Al', validUntil: first.expiresAt + 60_000 }])
     // the code the flow shows right now is the flow's own to ask for
     expect(incomingEntries(B.port, first.card)).toEqual([])
