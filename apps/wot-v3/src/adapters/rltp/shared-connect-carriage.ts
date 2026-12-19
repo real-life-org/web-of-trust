@@ -96,8 +96,6 @@ interface Run {
   retry: (() => void) | null
   /** the socket was open once: a later `connected` is a reconnect */
   connected: boolean
-  /** since when the socket is open (device time); null while it is not */
-  openedAt: number | null
   /** the whole outbox of the view goes out at the next flush: at a run's start (a fresh enactment's is
    *  what its first commit named, a restarted one's what the counterpart may miss) and after a reconnect */
   resync: boolean
@@ -147,9 +145,10 @@ const owes = (v: SharedConnectView): boolean => v.outbox.length > 0 && (v.status
 /** Until when the view wants a wire for this enactment (device time); null: no wire.
  *  - Open, nobody answered the inviter's link: while the link is live. Open, a proposal nobody
  *    decided: it is asked only while the code is valid, so both sides wait that long and a moment more.
- *    A responder that was away then has not heard what the inviter decided in time: its answer waits at
- *    the relay, so the responder's wire is wanted until one was open after the code's end and lingered
- *    (`collecting`, kept in `lastAttempt` across restarts), at most as long as the holder keeps it.
+ *    The responder's answer may still come after that: the inviter decided while either side was away,
+ *    and the answer waits at the relay or leaves when the inviter is back. The responder's wire is then
+ *    wanted for attempts paced as below from the code's end (`awaiting`), until the decision arrives or
+ *    the holder no longer keeps the enactment; an attempt counts once its wire was open.
  *  - Open and decided (the acceptance is out or in): until it closes. The documents that complete it
  *    may wait at the carrier while either app is away; the library ends an enactment that never
  *    completes at its own retention.
@@ -177,15 +176,10 @@ function wantedFor(v: SharedConnectView, now: number, lastAttempt: number | unde
     const answered = v.theirDid !== null
     const decided = v.role === 'inviter' ? answered && v.promptId === null : v.theirPair !== null
     if (decided) return Infinity
+    // the responder looks again at the code's end, so a wire open across it counts as the first attempt
+    if (v.role === 'responder' && answered) return now < live ? live : paced(now, live, lastAttempt, attempt)
     const end = live + (answered ? SC_LINGER_MS : 0)
-    if (now < end) return end
-    if (v.role !== 'responder' || !answered) return null
-    // the responder's proposal was decided while it was away: the answer left before the code's end and waits at
-    // the relay. One wire open after the end collects it (`lastAttempt`, kept across restarts); until then the
-    // wire is wanted, as long as the holder keeps the enactment
-    if (lastAttempt === undefined || lastAttempt < live) return Infinity
-    const collected = lastAttempt + SC_LINGER_MS
-    return now < collected ? collected : null
+    return now < end ? end : null
   }
   const closedAt = v.closedAt ?? 0
   if (!owes(v)) {
@@ -193,26 +187,30 @@ function wantedFor(v: SharedConnectView, now: number, lastAttempt: number | unde
     return now < end ? end : null
   }
   if (now >= closedAt + SC_OWED_MS) return null
-  // a run that was open long before the close: its attempt at the owed documents starts at the close
-  if (attempt) {
-    const end = Math.max(attempt.startedAt, closedAt) + SC_LINGER_MS
-    return end > now ? end : null
-  }
-  // the pace grows with the age of the obligation: the gap to the next attempt is at least the time
-  // from the close to the last one (a day after a day, a week after a week), never under SC_RETRY_MIN_MS
-  if (lastAttempt === undefined) return now + SC_LINGER_MS
-  return now - lastAttempt >= Math.max(SC_RETRY_MIN_MS, lastAttempt - closedAt) ? now + SC_LINGER_MS : null
+  return paced(now, closedAt, lastAttempt, attempt)
 }
 
-/** The time a responder's wire collected what waits at the relay after the code's end, to keep (`wantedFor`);
- *  null when there is nothing to keep: a wire open across the end heard everything live (the end itself), one
- *  opened after it collects at its opening. Only for an open proposal nobody decided, once. */
-function collecting(v: SharedConnectView, r: Run, now: number, lastAttempt: number | undefined): number | null {
+/** An attempt of SC_LINGER_MS, paced from `since` (the close of an enactment with documents owed, the code's
+ *  end of a proposal still awaited). A run that was open long before `since`: its attempt starts there. */
+function paced(now: number, since: number, lastAttempt: number | undefined, attempt: Run | undefined): number | null {
+  if (attempt) {
+    const end = Math.max(attempt.startedAt, since) + SC_LINGER_MS
+    return end > now ? end : null
+  }
+  if (lastAttempt === undefined) return now + SC_LINGER_MS
+  return now >= nextAttempt(since, lastAttempt) ? now + SC_LINGER_MS : null
+}
+
+/** the pace grows with the age of the obligation: the gap to the next attempt is at least the time from
+ *  `since` to the last one (a day after a day, a week after a week), never under SC_RETRY_MIN_MS */
+const nextAttempt = (since: number, lastAttempt: number): number => lastAttempt + Math.max(SC_RETRY_MIN_MS, lastAttempt - since)
+
+/** the code's end of a responder's proposal nobody decided yet, once it has passed: from then on the answer is
+ *  collected in paced attempts (`wantedFor`); null otherwise */
+function awaiting(v: SharedConnectView, now: number): number | null {
   if (v.role !== 'responder' || v.status !== 'open' || v.theirDid === null || v.theirPair !== null) return null
   const live = proposalValidUntil(v.link)
-  if (now < live || r.openedAt === null || !r.wire?.isOpen()) return null
-  if (lastAttempt !== undefined && lastAttempt >= live) return null
-  return Math.max(r.openedAt, live)
+  return now >= live ? live : null
 }
 
 export function createSharedConnectCarriage(deps: SharedConnectCarriageDeps): SharedConnectCarriage {
@@ -222,6 +220,8 @@ export function createSharedConnectCarriage(deps: SharedConnectCarriageDeps): Sh
   let stopped = false
   /** the last attempts (deps.attempts), read once per carriage; null until then */
   let attempts: Record<string, number> | null = null
+  /** the timer of the next paced attempt at a proposal still awaited (`awaiting`) */
+  let wake: { at: number; cancel: () => void } | null = null
   let inFlight = 0
   const track = <T>(p: Promise<T>): Promise<T> => {
     inFlight++
@@ -315,17 +315,13 @@ export function createSharedConnectCarriage(deps: SharedConnectCarriageDeps): Sh
           },
           onState: (s) => {
             if (!stopped && runs.get(r.id) === r) wireState(r.id, s)
-            if (stopped || runs.get(r.id) !== r) return
-            if (s !== 'connected') {
-              r.openedAt = null
-              return
+            if (s !== 'connected' || stopped || runs.get(r.id) !== r) return
+            if (r.connected) {
+              // what went to the socket that closed may be lost: the outbox again
+              r.resync = true
+              reconcile()
             }
-            r.openedAt = deps.now()
-            // what went to the socket that closed may be lost: the outbox again
-            if (r.connected) r.resync = true
             r.connected = true
-            // a wire open after the code's end may be the one that collects a late answer (`collecting`)
-            reconcile()
           },
           onRefused: () => {
             // the mediator took a frame from the socket and refused it: the outbox goes again, paced
@@ -417,8 +413,16 @@ export function createSharedConnectCarriage(deps: SharedConnectCarriageDeps): Sh
     }
     // the owed documents of a closed enactment went to the socket: that is the attempt's time, not a
     // delivery; the next attempt comes SC_RETRY_MIN_MS later at the earliest, until SC_OWED_MS
-    const at = Math.max(r.startedAt, v.closedAt ?? 0)
-    if (owes(v) && attempts?.[v.id] !== at) await record(v.id, at)
+    if (owes(v)) {
+      const at = Math.max(r.startedAt, v.closedAt ?? 0)
+      if (attempts?.[v.id] !== at) await record(v.id, at)
+    }
+    // an attempt at a proposal still awaited: its wire is open (one that never opened does not count)
+    const since = awaiting(v, deps.now())
+    if (since !== null) {
+      const at = Math.max(r.startedAt, since)
+      if (attempts?.[v.id] !== at) await record(v.id, at)
+    }
   }
 
   const reconcileOnce = async (): Promise<void> => {
@@ -457,12 +461,23 @@ export function createSharedConnectCarriage(deps: SharedConnectCarriageDeps): Sh
       if (until !== null) wanted.set(v.id, { v, until })
     }
     for (const r of [...runs.values()]) if (!wanted.has(r.id)) closeRun(r)
+    // the next attempt at a proposal still awaited comes by itself, also while no event arrives
+    let next = Infinity
+    for (const v of views) {
+      const since = awaiting(v, now)
+      const last = attempts[v.id]
+      if (since !== null && last !== undefined && !wanted.has(v.id)) next = Math.min(next, nextAttempt(since, last))
+    }
+    if (wake?.at !== next) {
+      wake?.cancel()
+      wake = next - now <= TIMER_MAX_MS ? { at: next, cancel: deps.setTimer(next, () => reconcile()) } : null
+    }
     // documents of an enactment the view gives no wire leave with it
     for (const id of [...owed.keys()]) if (!wanted.has(id)) owed.delete(id)
     for (const { v, until } of wanted.values()) {
       let r = runs.get(v.id)
       if (!r) {
-        r = { id: v.id, wire: null, opening: false, dead: false, hold: null, refusals: 0, tries: 0, retry: null, connected: false, openedAt: null, resync: true, until: null, startedAt: now }
+        r = { id: v.id, wire: null, opening: false, dead: false, hold: null, refusals: 0, tries: 0, retry: null, connected: false, resync: true, until: null, startedAt: now }
         runs.set(v.id, r)
       }
       if (r.until?.at !== until) {
@@ -473,12 +488,6 @@ export function createSharedConnectCarriage(deps: SharedConnectCarriageDeps): Sh
       if (!r.wire && !r.opening && !r.dead && !r.retry) openRun(r, v)
       await flush(r, v, covered.get(v.id) ?? 0)
       if (stopped) return
-      const at = collecting(v, r, now, attempts?.[v.id])
-      if (at !== null && attempts?.[v.id] !== at) {
-        await record(v.id, at)
-        // the wire's end follows from the time just kept; a write that failed is tried at the next event, not now
-        if (attempts?.[v.id] === at) again = true
-      }
     }
   }
   // one pass at a time; a request meanwhile runs one more pass after it
@@ -542,6 +551,8 @@ export function createSharedConnectCarriage(deps: SharedConnectCarriageDeps): Sh
     },
     stop() {
       stopped = true
+      wake?.cancel()
+      wake = null
       for (const r of [...runs.values()]) closeRun(r)
       owed.clear()
     },

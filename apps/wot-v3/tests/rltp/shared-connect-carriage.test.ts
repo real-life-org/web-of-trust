@@ -378,7 +378,7 @@ describe('shared-connect carriage', () => {
     B.carriage.stop()
   })
 
-  it('a proposal nobody decided, the responder away past the code\'s end: back, its wire opens once to collect, ends after the linger, and no resume or restart opens it again', async () => {
+  it('a proposal nobody decided, the responder away past the code\'s end: back, an attempt of the linger, then the next ones paced by themselves, without an event', async () => {
     const x = await setup()
     const { med, clock, A, B } = x
     await untilPending(x)
@@ -389,6 +389,7 @@ describe('shared-connect carriage', () => {
     await flush(med, A, B)
     clock.advance(40 * 60_000)
     await flush(med, A, B)
+    // a wire that never opened is no attempt
     expect(B.marks[id]).toBeUndefined()
     med.faults.refuseSockets = false
     B.carriage.poke()
@@ -397,18 +398,60 @@ describe('shared-connect carriage', () => {
       await flush(med, A, B)
     }
     expect(med.sockets.has(String(vB?.did))).toBe(true)
-    // the collection's time is kept: the wire ends after the linger
     expect(B.marks[id]).toEqual(expect.any(Number))
     clock.advance(SC_LINGER_MS + 5000)
     await flush(med, A, B)
     expect(med.sockets.has(String(vB?.did))).toBe(false)
+    // a resume or restart right away does not try again (the pace)
     const opened = B.opened
     B.carriage.resume()
-    await flush(med, A, B)
     await B.restart()
     await flush(med, A, B)
     expect(B.opened).toBe(opened)
+    // the pace passed: the next attempt opens on its own timer
+    clock.advance(45 * 60_000)
+    await flush(med, A, B)
+    expect(B.opened).toBe(opened + 1)
+    A.carriage.stop()
+    B.carriage.stop()
+  })
+
+  it('an attempt whose answer the holder could not take: the answer stays at the relay and the next paced attempt completes', async () => {
+    const x = await setup()
+    const { med, clock, A, B } = x
+    await untilPending(x)
+    const [vB] = await B.h.sharedConnect()
+    med.faults.refuseSockets = true
+    med.sockets.get(String(vB?.did))?.close()
+    await flush(med, A, B)
+    clock.advance(5 * 60_000)
+    expect((await A.h.decide(String(of(A, 'sharedconnect.pending')[0]?.promptId), 'accept', opts(clock))).ok).toBe(true)
+    await flush(med, A, B)
+    clock.advance(40 * 60_000)
+    med.faults.refuseSockets = false
+    // the first attempt: the holder cannot take anything that arrives in it (storage)
+    B.failReceives = 1_000
+    B.carriage.poke()
+    for (let i = 0; i < 40 && !med.sockets.has(String(vB?.did)); i++) {
+      clock.advance(1000)
+      await flush(med, A, B)
+    }
+    clock.advance(SC_LINGER_MS + 5000)
+    await flush(med, A, B)
+    expect((await B.h.sharedConnect())[0]?.status).toBe('open')
     expect(med.sockets.has(String(vB?.did))).toBe(false)
+    B.failReceives = 0
+    // the next attempt, by its timer: the answer comes again and the ceremony completes on both sides
+    for (let i = 0; i < 120 && (await B.h.sharedConnect())[0]?.status !== 'complete'; i++) {
+      clock.advance(60_000)
+      await flush(med, A, B)
+    }
+    expect((await B.h.sharedConnect())[0]?.status).toBe('complete')
+    for (let i = 0; i < 8 && (await A.h.sharedConnect())[0]?.status !== 'complete'; i++) {
+      clock.advance(1000)
+      await flush(med, A, B)
+    }
+    expect((await A.h.sharedConnect())[0]?.status).toBe('complete')
     A.carriage.stop()
     B.carriage.stop()
   })

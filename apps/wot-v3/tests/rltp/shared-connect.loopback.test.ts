@@ -180,6 +180,35 @@ describe('the connection ceremony over the VTI mediator (double)', () => {
     expect(value(w.B.port.stores.connections)).toMatchObject([{ status: 'complete' }])
   })
 
+  it('both away after the proposal, the inviter accepts offline, the scanner is back first and finds nothing: once the inviter is back too, a later attempt of the scanner collects the answer', async () => {
+    const w = await world()
+    const { proposed } = await propose(w)
+    expect(proposed).toMatchObject({ ok: true, value: { kind: 'proposed' } })
+    for (const d of [w.A, w.B]) w.online(d, false)
+    await w.settle()
+    w.clock.advance(8 * 60_000)
+    const [d] = value(w.B.port.stores.decisions)
+    expect((await w.B.port.trust.decide(d!.id, 'accept').done).ok).toBe(true)
+    await w.settle()
+    // the scanner is back at minute 38: nothing waits at the relay yet
+    w.clock.advance(30 * 60_000)
+    w.online(w.A, true)
+    await w.settle()
+    for (let i = 0; i < 6; i++) await w.tick()
+    expect(value(w.A.port.stores.connections)).toMatchObject([{ status: 'open' }])
+    // the inviter is back later; its acceptance leaves now
+    w.clock.advance(5 * 60_000)
+    w.online(w.B, true)
+    await w.settle()
+    for (let i = 0; i < 120 && value(w.A.port.stores.connections)[0]?.status !== 'complete'; i++) {
+      w.clock.advance(60_000)
+      await w.settle()
+    }
+    for (let i = 0; i < 6; i++) await w.tick()
+    expect(value(w.A.port.stores.connections)).toMatchObject([{ status: 'complete' }])
+    expect(value(w.B.port.stores.connections)).toMatchObject([{ status: 'complete' }])
+  })
+
   it('the smaller code scanned first, the full one of the same invitation later: the back-code takes its card and the scanner\'s contact opens without a carrier', async () => {
     const w = await world()
     for (const d of [w.A, w.B]) w.online(d, false)
