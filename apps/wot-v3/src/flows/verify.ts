@@ -65,7 +65,7 @@ export type ScanErrorCode = Extract<RefusalCode, 'card-invalid' | 'card-self' | 
  *  every value but `none`. */
 export type Reach = 'ok' | 'pending' | 'offline' | 'unreachable' | 'none'
 const inReach = (r: Reach | undefined): boolean => r === undefined || r === 'ok' || r === 'pending'
-/** How long the smaller code stays while its invitation's wire is reconnecting; then the full code, for good */
+/** How long the smaller code stays while its invitation's wire is reconnecting; then the full code, until the wire holds again */
 export const COMPACT_GRACE_MS = 8_000
 
 /** Where a card came in (#489, kept up to the issuance for #487): the app's own camera, a link the
@@ -257,10 +257,10 @@ export const VERIFY_TABLE: readonly Row[] = [
   row('showing.retry', 'retry', 'showing', 'free', '–', { effects: ['ver.show'] }),
   row('ready.expire', 'result ver.expire', 'showing', 'free', '–', { guard: 'card expired while the screen is open', effects: ['ver.show'] }),
   row('ready.compact', 'bundle', 'ready{card: compact}', 'free', 'the same invitation, a smaller code', { guard: 'a smaller rendering exists, not pinned, the invitation\'s own wire connected, the carrier not lost' }),
-  row('ready.compact.lost', 'bundle', 'ready{card: full, pinned}', 'free', 'the same invitation, the full code for good', { guard: 'the smaller code shows and the carrier is lost or the invitation\'s wire is unreachable or gone' }),
+  row('ready.compact.lost', 'bundle', 'ready{card: full}', 'free', 'the same invitation, the full code until the wire holds again', { guard: 'the smaller code shows and the carrier is lost or the invitation\'s wire is unreachable or gone' }),
   row('ready.compact.grace', 'bundle', 'ready{graceRun}', 'free', '–', { guard: 'the smaller code shows and the invitation\'s wire is reconnecting', effects: ['ver.expire', 'ver.wait COMPACT_GRACE_MS'] }),
   row('ready.compact.grace.recovered', 'bundle', 'ready', 'free', '–', { guard: 'the smaller code shows within the grace and the invitation\'s wire is connected again', effects: ['ver.expire'] }),
-  row('ready.compact.grace.over', 'result ver.wait', 'ready{card: full, pinned}', 'free', '–', { guard: 'the wire did not come back within the grace' }),
+  row('ready.compact.grace.over', 'result ver.wait', 'ready{card: full}', 'free', '–', { guard: 'the wire did not come back within the grace' }),
   row('ready.fullCode', 'fullCode', 'ready{card: full, pinned}', 'free', 'the same invitation, the full code for good', { guard: '"connect without internet"' }),
   row('ready.bundle.answered', 'bundle', 'confirmIncoming{card: null}', 'free', 'the decision stays open in the list and the conversation', { guard: 'an open encounter-confirm answers the shown card (E9): one card, one person' }),
   row('ready.scan', 'scan', 'cameraChecking', 'free', '–', { effects: ['cam.check'] }),
@@ -434,8 +434,9 @@ const wireOf = (s: S): InvitationWire | undefined => (s.card?.card ? s.wires?.[s
 
 /** Which rendering of the shown invitation the ready screen shows, decided on every bundle. One invitation, two
  *  renderings, so every code a person saw stays valid. The smaller one only while the invitation's own wire is
- *  connected and the carrier not lost; a wire that fails while it shows brings the full code back for good, and a
- *  wire that is reconnecting keeps it for COMPACT_GRACE_MS. Null: nothing changes. */
+ *  connected and the carrier not lost; a wire that fails while it shows brings the full code back until the wire is
+ *  connected again, and a wire that is reconnecting keeps it for COMPACT_GRACE_MS. Only "connect without internet"
+ *  keeps the full code for good (`pinned`). Null: nothing changes. */
 function rendering(s: Extract<S, { name: 'ready' }>): Out | null {
   const c = s.card
   if (!c || !c.full || typeof c.compact !== 'string' || c.pinned) return null
@@ -443,7 +444,7 @@ function rendering(s: Extract<S, { name: 'ready' }>): Out | null {
   const lost = s.reach === 'offline' || s.reach === 'unreachable' || s.reach === 'none'
   const small = c.qr === c.compact
   if (!small) return wire === 'connected' && !lost ? goto(s, { name: 'ready', hint: s.hint, card: { ...c, qr: c.compact } }, 'ready.compact') : null
-  if (lost || wire === undefined || wire === 'unreachable') return goto(s, { name: 'ready', hint: s.hint, card: { ...c, qr: c.full, pinned: true } }, 'ready.compact.lost')
+  if (lost || wire === undefined || wire === 'unreachable') return goto(s, { name: 'ready', hint: s.hint, card: { ...c, qr: c.full } }, 'ready.compact.lost')
   // the wire came back within the grace: the grace ends here, its timer with the run; a later interruption gets its own
   if (wire === 'connected' && s.graceRun !== undefined) return emit(s, { name: 'ready', hint: s.hint }, 'ready.compact.grace.recovered', (r) => [{ id: 'ver.expire', run: r, at: c.expiresAt }])
   if (wire === 'connecting' && s.graceRun === undefined) return emit(s, { name: 'ready', hint: s.hint, graceRun: s.run + 1 }, 'ready.compact.grace', (r) => [{ id: 'ver.expire', run: r, at: c.expiresAt }, { id: 'ver.wait', run: r, ms: COMPACT_GRACE_MS }])
@@ -529,9 +530,9 @@ function step(s: S, e: E): Out {
       }
       if (isResult(e, s.run, 'ver.wait') && s.graceRun === s.run) {
         // the wire did not come back within the grace (a wire that came back ended it, `ready.compact.grace.recovered`):
-        // the full code, for good
+        // the full code, until the wire holds again
         const c = s.card
-        if (c && c.full && c.qr !== c.full) return goto(s, { name: 'ready', hint: s.hint, card: { ...c, qr: c.full, pinned: true } }, 'ready.compact.grace.over')
+        if (c && c.full && c.qr !== c.full) return goto(s, { name: 'ready', hint: s.hint, card: { ...c, qr: c.full } }, 'ready.compact.grace.over')
         return stay(s)
       }
       if (e.type === 'fullCode') {
