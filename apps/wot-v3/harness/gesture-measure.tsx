@@ -8,7 +8,8 @@
 // did (perf.ts: counters and spans) until the result and until the phones came to rest; for the code also
 // the time until the real QR component is on screen. The loopback devices of the harness
 // (harness/loopback.ts): the real adapter and the real library; A on the browser's IndexedDB (`idb=real`,
-// its two databases deleted after the run) or the in-memory one (`idb=fake`), the others always in memory.
+// in databases of its own under a prefix of the run, deleted after it; harness/measure-scope.ts) or the
+// in-memory one (`idb=fake`), the others always in memory.
 // Copies the result as text. Parameters: `peers` (default 8), `msgs` (default 10), `pending` (default 0),
 // `idb` (default real).
 import { useEffect, useMemo, useState } from 'react'
@@ -22,8 +23,9 @@ import { webClipboard, webClock } from '../src/platform/web'
 import { QrCode } from '../src/ui/components'
 import { LOOPBACK_PHRASES, loopbackDevice, meetOverCeremony, type LoopbackDevice } from './loopback'
 import { mediatorDouble, phoneNet } from './mediator-double'
-import { appDbName, CARRIER_TICK_MS, createPerfProbe, holderDbName, type PerfSnapshot } from '../src/adapters/rltp'
-import { breakdownText, conversationStock, deleteDatabases, spreadText, stockProblems, succeeded, timed, untilCalm, watchVisibility, type ConversationStock } from './gesture-timing'
+import { CARRIER_TICK_MS, createPerfProbe, type PerfSnapshot } from '../src/adapters/rltp'
+import { measureScope } from './measure-scope'
+import { breakdownText, conversationStock, spreadText, stockProblems, succeeded, timed, untilCalm, watchVisibility, type ConversationStock } from './gesture-timing'
 
 /** the times a gesture is measured */
 const RUNS = 5
@@ -65,7 +67,8 @@ interface Outcome {
 
 const frame = () => new Promise<void>((r) => requestAnimationFrame(() => r()))
 
-async function run(o: Options, view: HTMLElement, progress: (s: string) => void, track: (A: LoopbackDevice) => void): Promise<Outcome> {
+/** `idb`: the factory of A (the run's scope of the browser's IndexedDB); the in-memory one when null */
+async function run(o: Options, idb: IDBFactory | null, view: HTMLElement, progress: (s: string) => void, track: (A: LoopbackDevice) => void): Promise<Outcome> {
   if (!globalThis.crypto?.subtle) throw new Error('no WebCrypto here: open the page over https or as localhost (see README)')
   const med = mediatorDouble()
   const clock = virtualClock(Date.now(), 'UTC')
@@ -112,8 +115,8 @@ async function run(o: Options, view: HTMLElement, progress: (s: string) => void,
     )
   }
   const t0 = performance.now()
-  // A is the measured phone: its probe, and with idb=real the browser's IndexedDB
-  const A = await make('A', LOOPBACK_PHRASES[0], 31, o.realIdb ? { idb: globalThis.indexedDB } : {})
+  // A is the measured phone: its probe, and with idb=real the run's scope of the browser's IndexedDB
+  const A = await make('A', LOOPBACK_PHRASES[0], 31, idb ? { idb } : {})
   track(A)
   const peersOf: { id: ContactId; phone: LoopbackDevice }[] = []
   for (let i = 0; i < o.peers; i++) {
@@ -243,26 +246,29 @@ async function run(o: Options, view: HTMLElement, progress: (s: string) => void,
   }
 }
 
-/** The run, and after it (also after a failure) the cleanup of A's databases in the browser's IndexedDB:
- *  A is locked (its session closes its databases), then the two databases its adapter writes, named from
- *  its namespace (the holder store and the app-db; the identity runtime of the harness keeps nothing in
- *  IndexedDB), are deleted. Nothing else of the origin is touched. What the cleanup did is part of the
- *  result, a failed deletion included. */
+/** The run, and after it (also after a failure, also one while A was set up) the cleanup of A's
+ *  databases in the browser's IndexedDB. With idb=real A works under a prefix of this run (measure-scope.ts),
+ *  made before A opens anything: the run never opens, lists or deletes a database outside it. A is locked
+ *  when it was set up (its session closes its databases), then every database under the prefix is
+ *  deleted, and leftovers of aborted measurement runs (older prefixes). What the cleanup did is part of
+ *  the result, a failed deletion included. */
 async function runAndClean(o: Options, view: HTMLElement, progress: (s: string) => void): Promise<{ outcome: Outcome; cleanup: string[] }> {
+  const scope = o.realIdb ? measureScope(globalThis.indexedDB) : null
   let A: LoopbackDevice | null = null
   const clean = async (): Promise<string[]> => {
-    if (!o.realIdb) return ['IndexedDB of A: in memory (fake-indexeddb), nothing to delete']
-    if (!A) return ['databases of A deleted: none, A was never set up']
+    if (!scope) return ['IndexedDB of A: in memory (fake-indexeddb), nothing to delete']
     const out: string[] = []
-    const a: LoopbackDevice = A
-    await a.port.runtime.lock('user').catch((e: unknown) => out.push(`locking A failed: ${e instanceof Error ? e.message : String(e)}`))
-    const deleted = await deleteDatabases(globalThis.indexedDB, [holderDbName(a.ns), appDbName(a.ns)], 5000)
-    out.push(`databases of A deleted: ${deleted.map((d) => `${d.name} ${d.result}`).join(', ')}`)
+    const a: LoopbackDevice | null = A
+    if (a) await a.port.runtime.lock('user').catch((e: unknown) => out.push(`locking A failed: ${e instanceof Error ? e.message : String(e)}`))
+    const { own, stale } = await scope.clean(5000)
+    const list = (ds: typeof own) => ds.map((d) => `${d.name} ${d.result}`).join(', ')
+    out.push(`databases of this run (prefix ${scope.prefix}) deleted: ${own.length > 0 ? list(own) : 'none were made'}`)
+    if (stale.length > 0) out.push(`databases of aborted measurement runs deleted: ${list(stale)}`)
     return out
   }
   let outcome: Outcome
   try {
-    outcome = await run(o, view, progress, (d) => (A = d))
+    outcome = await run(o, scope?.idb ?? null, view, progress, (d) => (A = d))
   } catch (e) {
     const cleanup = await clean().catch((c: unknown) => [`cleanup failed: ${c instanceof Error ? c.message : String(c)}`])
     throw new Error(`${e instanceof Error ? e.message : String(e)}\n${cleanup.join('\n')}`)
@@ -337,13 +343,23 @@ export function GestureMeasure() {
     type Lock = { release(): Promise<void> }
     const locks = (navigator as Navigator & { wakeLock?: { request(type: 'screen'): Promise<Lock> } }).wakeLock
     let lock: Lock | null = null
+    let ended = false
+    // a lock granted after the end of the run (the request may resolve late) is released at once
     const keepAwake = () => {
-      if (document.visibilityState === 'visible') void locks?.request('screen').then((l) => (lock = l), () => undefined)
+      if (document.visibilityState === 'visible')
+        void locks?.request('screen').then(
+          (l) => {
+            if (ended) void l.release().catch(() => undefined)
+            else lock = l
+          },
+          () => undefined,
+        )
     }
     keepAwake()
     // the browser drops the lock when the page is hidden; it is taken again when the page is back
     document.addEventListener('visibilitychange', keepAwake)
     const end = () => {
+      ended = true
       seen.stop()
       document.removeEventListener('visibilitychange', keepAwake)
       void lock?.release().catch(() => undefined)
@@ -353,7 +369,8 @@ export function GestureMeasure() {
       .then(
         (r) => {
           const why = throttled()
-          if (!cancelled) setState(why ? { name: 'failed', reason: why } : { name: 'done', text: resultText(r, env) })
+          // a run not valid still reports what its cleanup did
+          if (!cancelled) setState(why ? { name: 'failed', reason: `${why}\n${r.cleanup.join('\n')}` } : { name: 'done', text: resultText(r, env) })
         },
         (e: unknown) => !cancelled && setState({ name: 'failed', reason: `${e instanceof Error ? e.message : String(e)}${throttled() ? ` (${throttled()})` : ''}` }),
       )

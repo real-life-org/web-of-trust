@@ -99,10 +99,11 @@ exactly as many open messages (`sync.pendingOut` of its last attempt). Then A sh
 and sends a message, five times each (trust and message go to different contacts, the online ones first;
 a run marked `(offline)` went to an offline one).
 
-`idb=real` (the default) runs A on the browser's IndexedDB. After the run, also after a failure, A is
-locked and the two databases its adapter writes are deleted, named from its namespace
-(`wot-v3-holder-<ns>`, `wot-v3-app-<ns>`); nothing else of the origin is touched. The result says what the
-deletion did. `idb=fake` runs A in memory (fake-indexeddb). The other phones are always in memory.
+`idb=real` (the default) runs A on the browser's IndexedDB, in databases of its own under a prefix unique
+to the run (`wot-measure-<time>-<random>-`); the run never opens, lists or deletes any other database of
+the origin. After the run, also after a failure, A is locked and every database under the prefix is
+deleted, together with leftovers of measurement runs aborted more than an hour ago. The result says what
+the deletion did. `idb=fake` runs A in memory (fake-indexeddb). The other phones are always in memory.
 
 The result:
 
