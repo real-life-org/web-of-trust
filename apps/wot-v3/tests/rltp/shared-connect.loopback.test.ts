@@ -161,6 +161,25 @@ describe('the connection ceremony over the VTI mediator (double)', () => {
     expect(value(w.B.port.stores.connections)).toMatchObject([{ status: 'complete' }])
   })
 
+  it('the scanner away well past the code\'s end after the inviter accepted: back online, its wire collects the answer waiting at the relay and the ceremony completes', async () => {
+    const w = await world()
+    const { proposed } = await propose(w)
+    expect(proposed).toMatchObject({ ok: true, value: { kind: 'proposed' } })
+    w.online(w.A, false)
+    await w.settle()
+    w.clock.advance(8 * 60_000)
+    const [d] = value(w.B.port.stores.decisions)
+    expect((await w.B.port.trust.decide(d!.id, 'accept').done).ok).toBe(true)
+    await w.settle()
+    // half an hour: the code (ten minutes), its tolerance and the linger are long over
+    w.clock.advance(30 * 60_000)
+    w.online(w.A, true)
+    await w.settle()
+    for (let i = 0; i < 6; i++) await w.tick()
+    expect(value(w.A.port.stores.connections)).toMatchObject([{ status: 'complete' }])
+    expect(value(w.B.port.stores.connections)).toMatchObject([{ status: 'complete' }])
+  })
+
   it('the smaller code scanned first, the full one of the same invitation later: the back-code takes its card and the scanner\'s contact opens without a carrier', async () => {
     const w = await world()
     for (const d of [w.A, w.B]) w.online(d, false)
