@@ -4,6 +4,7 @@
 // unblock, whenever the block falls. It stays in the conversation as held because of the block. The rule
 // holds for the blocked person alone, under every id it has.
 import { describe, expect, it, vi } from 'vitest'
+import { CARRIER_TICK_MS } from '../../src/adapters/rltp'
 import type { ContactId, Conversation, ConversationItem, Loadable, MessageItem, ReadStore } from '../../src/port'
 import { virtualClock } from '../../src/platform/fake'
 import { LOOPBACK_PHRASES, loopbackDevice, memoryCarrier, type LoopbackDevice } from '../../harness/loopback'
@@ -17,8 +18,14 @@ const fence = vi.hoisted(() => ({
   hold: null as null | Promise<void>,
   reached: false,
   /** the holder's own contacts(), unwrapped */
-  real: null as null | (() => Promise<readonly { readonly blocked: boolean; readonly canMessage: boolean }[]>),
+  real: null as null | (() => Promise<readonly Contact[]>),
+  /** holds the holder's next sync before it reads anything (its first profile() read), until it resolves */
+  before: null as null | Promise<void>,
+  beforeReached: false,
+  /** runs after each receive of the holder, before its result returns */
+  afterReceive: null as null | (() => Promise<void>),
 }))
+type Contact = { readonly id: string; readonly aliases: readonly string[]; readonly blocked: boolean; readonly canMessage: boolean }
 
 vi.mock('@real-life/trust-protocol', async (orig) => {
   const real = (await orig()) as { createHolder: (...a: never[]) => Promise<unknown> }
@@ -26,8 +33,9 @@ vi.mock('@real-life/trust-protocol', async (orig) => {
     ...real,
     createHolder: async (...args: never[]) => {
       const h = (await real.createHolder(...args)) as Record<string, unknown>
-      const contacts = h.contacts as () => Promise<readonly { readonly blocked: boolean; readonly canMessage: boolean }[]>
+      const contacts = h.contacts as () => Promise<readonly Contact[]>
       const profile = h.profile as () => Promise<unknown>
+      const receive = h.receive as (...a: unknown[]) => Promise<unknown>
       // the holder is frozen: a copy of its properties with the wrapped methods
       const ds = Object.getOwnPropertyDescriptors(h)
       for (const d of Object.values(ds)) d.configurable = true
@@ -39,8 +47,19 @@ vi.mock('@real-life/trust-protocol', async (orig) => {
           return v
         },
       })
+      Object.defineProperty(w, 'receive', {
+        value: async (...a: unknown[]) => {
+          const r = await receive(...a)
+          if (fence.holder === w) await fence.afterReceive?.()
+          return r
+        },
+      })
       Object.defineProperty(w, 'profile', {
         value: async () => {
+          if (fence.holder === w && fence.before && !fence.beforeReached) {
+            fence.beforeReached = true
+            await fence.before
+          }
           const v = await profile()
           if (fence.holder === w && fence.armed && fence.hold && !fence.reached) {
             fence.reached = true
@@ -73,6 +92,9 @@ async function world(third = false) {
   fence.armed = false
   fence.hold = null
   fence.reached = false
+  fence.before = null
+  fence.beforeReached = false
+  fence.afterReceive = null
   const carrier = memoryCarrier()
   const clock = virtualClock(T0, 'America/Los_Angeles')
   const A = await loopbackDevice({ carrier, id: 'A', name: 'Al', words: LOOPBACK_PHRASES[0], clock, seed: 13 })
@@ -141,10 +163,11 @@ describe('a block ends the wait of a held message, whenever it falls', () => {
     fence.hold = new Promise<void>((r) => (release = r))
     w.carrier.setOnline('B', true)
     await vi.waitFor(() => expect(fence.reached).toBe(true), { timeout: 5000 })
-    // the sync holds a state in which B can be written to; the block commits now
-    void w.A.port.trust.block({ kind: 'contact', contactId: id }).done
-    await vi.waitFor(async () => expect((await fence.real!()).some((c) => c.blocked)).toBe(true))
+    // the sync holds a state in which B can be written to; the block is taken now. Its journal comes after
+    // that sync in the serial queue, and the held send the sync starts reads its line after that journal
+    const block = w.A.port.trust.block({ kind: 'contact', contactId: id })
     release()
+    expect((await block.done).ok).toBe(true)
     await w.settle()
     await w.settle()
     expect(outcome(w, id, w.B)).toEqual({ atA: [['held for you', HELD_BLOCKED]], received: [] })
@@ -159,12 +182,18 @@ describe('a block ends the wait of a held message, whenever it falls', () => {
     fence.hold = new Promise<void>((r) => (release = r))
     w.carrier.setOnline('B', true)
     await vi.waitFor(() => expect(fence.reached).toBe(true), { timeout: 5000 })
-    void w.A.port.trust.block({ kind: 'contact', contactId: id }).done
+    const block = w.A.port.trust.block({ kind: 'contact', contactId: id })
+    // the held sync ends first (the block's journal comes after it in the serial queue); the next sync, which
+    // would take the block over, waits before it reads
+    release()
+    expect(await block.journaled).toBe(true)
+    let after!: () => void
+    fence.before = new Promise<void>((r) => (after = r))
     await vi.waitFor(async () => expect((await fence.real!()).some((c) => c.blocked)).toBe(true))
     // the library holds the block, the app does not show it yet: the send is taken, and the library refuses it
     const early = w.A.port.trust.send(`c:${id}`, 'before the app knew', 'after-1')
     expect(await early.journaled).toBe(true)
-    release()
+    after()
     expect(await early.done).toMatchObject({ ok: false, error: { kind: 'refused', code: 'contact-blocked' } })
     await w.settle()
     await w.settle()
@@ -200,36 +229,89 @@ describe('a block ends the wait of a held message, whenever it falls', () => {
   })
 })
 
-describe('a block ends the wait under every id of the person', () => {
-  it('a message held under the fresh contact of a second meeting is held as blocked once the person it joined is blocked', async () => {
-    fence.holder = null
-    // the second meeting over the back-code, both offline: A's fresh contact opens from the code and cannot be
-    // written to yet; the library joins it into the known contact once they are online
-    const w = await twoMeetings()
-    await meetAgain(w.A, w.B, w.settle)
-    await w.pass(60_000)
-    const known = onlyContact(w.A)
-    w.online(false)
-    await w.settle()
-    await meetAgain(w.A, w.B, w.settle)
-    const fresh = secondCeremony(w.A)?.contactId as ContactId
-    expect(fresh).not.toBe(known)
-    const sent = await w.A.port.trust.send(`c:${fresh}`, 'Held for now', 'd-held').done
-    expect(sent).toMatchObject({ ok: false, error: { kind: 'refused', code: 'not-ready' } })
-    expect((await w.A.port.trust.block({ kind: 'contact', contactId: known }).done).ok).toBe(true)
-    await w.settle()
+/** A and B met once, then again over the back-code while both were offline: A's fresh contact F of the second
+ *  meeting exists apart from the known contact K and cannot be written to yet; a message to F waits, K is blocked.
+ *  The library joins F into K (6a.4) only after the recognition over the carrier, once both are online */
+async function secondMeeting() {
+  fence.holder = null
+  fence.real = null
+  fence.before = null
+  fence.beforeReached = false
+  fence.afterReceive = null
+  const w = await twoMeetings()
+  await meetAgain(w.A, w.B, w.settle)
+  await w.pass(60_000)
+  const known = onlyContact(w.A)
+  w.online(false)
+  await w.settle()
+  await meetAgain(w.A, w.B, w.settle)
+  const fresh = secondCeremony(w.A)?.contactId as ContactId
+  expect(fresh).not.toBe(known)
+  const sent = await w.A.port.trust.send(`c:${fresh}`, 'Held for now', 'd-held').done
+  expect(sent).toMatchObject({ ok: false, error: { kind: 'refused', code: 'not-ready' } })
+  expect((await w.A.port.trust.block({ kind: 'contact', contactId: known }).done).ok).toBe(true)
+  await w.settle()
+  const messagesOf = (id: ContactId) => (conversationOf(w.A, id)?.items ?? []).filter((i): i is MessageItem => i.kind === 'message').map((m) => [m.text, m.delivery])
+  const atB = () => (conversationOf(w.B, onlyContact(w.B))?.items ?? []).filter((i): i is MessageItem => i.kind === 'message').map((i) => i.text)
+  /** device time for the carrier and B, while A's sync is held (A's rest waits for it) */
+  const passHeld = async (until: () => Promise<boolean>) => {
+    for (let t = 0; t < 5 * 60_000 && !(await until()); t += CARRIER_TICK_MS) await w.passHeld(CARRIER_TICK_MS)
+  }
+  return { w, known, fresh, messagesOf, atB, passHeld }
+}
+
+describe('a block ends the wait under every id the app knows of the person', () => {
+  it('the fresh contact of a second meeting is already an alias of the blocked contact: its waiting message is held as blocked, also after the unblock', async () => {
+    const { w, known, fresh, messagesOf, atB, passHeld } = await secondMeeting()
+    // from the receive that makes F writable on, A's next sync waits before it reads anything: nothing is taken
+    // over or sent until the library joined F into K (the syncs before carried F's relationship, so the
+    // recognition travels meanwhile)
+    let release!: () => void
+    fence.afterReceive = async () => {
+      if (fence.before || !(await fence.real!()).some((c) => c.id === fresh && c.canMessage)) return
+      fence.before = new Promise<void>((r) => (release = r))
+    }
     w.online(true)
+    const joined = async () => (await fence.real!()).some((c) => c.id === known && c.aliases.includes(fresh))
+    await passHeld(joined)
+    expect(fence.beforeReached).toBe(true)
+    expect(await joined()).toBe(true)
+    // the app has not taken the join over yet: the message still waits under F
+    expect(messagesOf(fresh)).toEqual([['Held for now', { phase: 'held', reason: 'not-ready' }]])
+    release()
     await w.settle()
-    await w.pass(3 * 60_000)
-    // joined: the message is filed under the alias and shown in the person's conversation, held by the block
+    await w.pass(60_000)
     expect(contactsOf(w.A).map((c) => [c.id, c.aliases])).toEqual([[known, [fresh]]])
-    const held = () => (conversationOf(w.A, known)?.items ?? []).filter((i): i is MessageItem => i.kind === 'message').map((m) => [m.text, m.delivery])
-    expect(held()).toEqual([['Held for now', HELD_BLOCKED]])
+    expect(messagesOf(known)).toEqual([['Held for now', HELD_BLOCKED]])
     expect((await w.A.port.trust.unblock({ kind: 'contact', contactId: known }).done).ok).toBe(true)
     await w.settle()
     await w.pass(3 * 60_000)
-    expect(held()).toEqual([['Held for now', HELD_BLOCKED]])
-    const atB = (conversationOf(w.B, onlyContact(w.B))?.items ?? []).filter((i): i is MessageItem => i.kind === 'message').map((i) => i.text)
-    expect(atB).not.toContain('Held for now')
+    expect(messagesOf(known)).toEqual([['Held for now', HELD_BLOCKED]])
+    expect(atB()).not.toContain('Held for now')
+  }, 120_000)
+
+  it('the limit of the rule: before the recognition the second meeting is a relationship of its own (RLTP-TRU-6820), so a message waiting for it goes out although the person is blocked under the known id', async () => {
+    const { w, fresh, messagesOf } = await secondMeeting()
+    // the first document of B that makes F writable is the last one A receives: both phones lose the network in
+    // that receive, before anything of the recognition can arrive
+    let cut = false
+    fence.afterReceive = async () => {
+      if (cut || !(await fence.real!()).some((c) => c.id === fresh && c.canMessage)) return
+      cut = true
+      w.online(false)
+    }
+    w.online(true)
+    for (let i = 0; i < 24 && !cut; i++) {
+      w.clock.advance(CARRIER_TICK_MS)
+      await w.settle()
+    }
+    expect(cut).toBe(true)
+    await w.settle()
+    await w.settle()
+    // F stands on its own and can be written to; K is blocked
+    expect(contactsOf(w.A).find((c) => c.id === fresh)?.aliases ?? null).toEqual([])
+    expect((await fence.real!()).find((c) => c.id === fresh)).toMatchObject({ canMessage: true, blocked: false })
+    // the waiting message's act is taken: it is on its way (queued while offline), not held
+    expect(messagesOf(fresh).map(([text, d]) => [text, (d as { phase: string }).phase])).toEqual([['Held for now', 'queued']])
   }, 120_000)
 })

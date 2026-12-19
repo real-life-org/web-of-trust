@@ -17,7 +17,7 @@ import { idbAppDb, type AppDb, type AppWrite } from './app-db'
 import { decodeCardLink } from './card-link'
 import { mapActError, TRANSIENT_REFUSALS } from './errors'
 import { createGate, GateClosedError, type Gate } from './gate'
-import { applyEncounterEvents, connectedContact, ingest, statusFinal } from './ingest'
+import { applyEncounterEvents, connectedContact, heldByBlock, ingest, statusFinal } from './ingest'
 import { DONE_RETENTION_MS, isOpen, RETRY_HORIZON_MS, type IntentRecord } from './journal'
 import { project, relayCache, type ReadModels } from './projection'
 import { inSpan, type PerfProbe } from './perf'
@@ -1080,36 +1080,47 @@ async function build(deps: SessionDeps, r: { store: HolderStore; app: AppDb; sea
     let ahead: IntentRecord[]
     try {
       await deps.faults?.probe?.('dedupe:before', actId)
-      // every open record of the person, for the place in the queue; and of those the ones the gesture saw:
-      // the records whose own gesture was for a contact the screen showed as this one (`tappedOf`: a record
-      // is kept under the id the session read its contact as, which may be the joined person already while
-      // the screen showed two). A record of another contact, as shown, was not seen: it is not replaced by
-      // this gesture, not reused, and not run by it; its own recovery runs it
-      const known = openOrdered((await app.readAll()).intents.values(), seen.targets)
-      const open = known.filter((r) => seen.replaces.includes(tappedOf(r)))
-      await deps.faults?.probe?.('dedupe:after', actId)
-      const lanes = spec.lanes?.(input) ?? [command]
-      // the same gesture at the end of the queue (a failure, a restart): that record and its actId;
-      // its act answers from the library's journal, never a second act (§3.4 step 1). The same gesture
-      // on the person as it stands after a join is another: the older one saw less
-      const last = open.at(-1)
-      const same = last && last.dedupe !== undefined && keyNow(last.dedupe, last.input) === dedupe && sameInput(last.input, input) && last.joined === seen.joined ? last : null
-      rec = same ?? {
-        actId, command: command as IntentRecord['command'], target, policy: spec.policyFor?.(input) ?? spec.policy, state: 'journaled', dedupe,
-        input: structuredClone(input), when: when(), createdAt: now(), seq: Math.max(0, ...known.map(place)) + 1, attempts: 0, joined: seen.joined,
+      const journal = async (): Promise<{ rec: IntentRecord; ahead: IntentRecord[] }> => {
+        const snap = await app.readAll()
+        // every open record of the person, for the place in the queue; and of those the ones the gesture saw:
+        // the records whose own gesture was for a contact the screen showed as this one (`tappedOf`: a record
+        // is kept under the id the session read its contact as, which may be the joined person already while
+        // the screen showed two). A record of another contact, as shown, was not seen: it is not replaced by
+        // this gesture, not reused, and not run by it; its own recovery runs it
+        const known = openOrdered(snap.intents.values(), seen.targets)
+        const open = known.filter((r) => seen.replaces.includes(tappedOf(r)))
+        await deps.faults?.probe?.('dedupe:after', actId)
+        const lanes = spec.lanes?.(input) ?? [command]
+        // the same gesture at the end of the queue (a failure, a restart): that record and its actId;
+        // its act answers from the library's journal, never a second act (§3.4 step 1). The same gesture
+        // on the person as it stands after a join is another: the older one saw less
+        const last = open.at(-1)
+        const same = last && last.dedupe !== undefined && keyNow(last.dedupe, last.input) === dedupe && sameInput(last.input, input) && last.joined === seen.joined ? last : null
+        const rec: IntentRecord = same ?? {
+          actId, command: command as IntentRecord['command'], target, policy: spec.policyFor?.(input) ?? spec.policy, state: 'journaled', dedupe,
+          input: structuredClone(input), when: when(), createdAt: now(), seq: Math.max(0, ...known.map(place)) + 1, attempts: 0, joined: seen.joined,
+        }
+        // replaced whole: every older record this gesture covers; the rest stays ahead in the queue
+        const superseded = open.filter((r) => r !== same && covers(lanes, r))
+        // a block taken ends the wait of every message held for the person as the app knows it now (its
+        // ids `seen.targets`), in the journal's own write: taken and held as blocked are one step, also
+        // when the library refuses the block later or an unblock replaces it before it ran
+        const held = command === 'block' ? heldByBlock(snap.log.values(), (id) => seen.targets.includes(`c:${id}`)) : []
+        // journal before the first effect (§3.4 step 2): this gesture, the end of every record it covers
+        // and the messages a block holds, one write
+        if (!same || superseded.length > 0 || held.length > 0) {
+          await app.write([
+            ...superseded.map(supersededWrite),
+            ...(same ? [] : [{ store: 'intents' as const, key: rec.actId, value: rec }]),
+            ...held.map((l) => ({ store: 'log' as const, key: l.id, value: l })),
+            clockWrite(),
+          ])
+        }
+        return { rec, ahead: open.filter((r) => r !== same && !superseded.includes(r)) }
       }
-      // replaced whole: every older record this gesture covers; the rest stays ahead in the queue
-      const superseded = open.filter((r) => r !== same && covers(lanes, r))
-      ahead = open.filter((r) => r !== same && !superseded.includes(r))
-      // journal before the first effect (§3.4 step 2): this gesture and the end of every record it
-      // covers, one write
-      if (!same || superseded.length > 0) {
-        await app.write([
-          ...superseded.map(supersededWrite),
-          ...(same ? [] : [{ store: 'intents' as const, key: rec.actId, value: rec }]),
-          clockWrite(),
-        ])
-      }
+      // a block's journal reads and writes the history in the serial queue, where every other writer of a
+      // message line writes (the take-over, an act's result, a held send's start): no write in between
+      ;({ rec, ahead } = command === 'block' ? await queue(journal) : await journal())
       taken()
     } catch (e) {
       return { ok: false, error: toAppError(e) }
@@ -1344,7 +1355,9 @@ async function build(deps: SessionDeps, r: { store: HolderStore; app: AppDb; sea
     // a known answer not yet written belongs to its writer alone (R12-2, R13-4)
     if (knownAnswer.has(rec.actId)) return Promise.resolve({ ok: false, error: { kind: 'unavailable', reason: 'in-flight' } })
     if (!fresh && !resumed) return Promise.resolve({ ok: false, error: { kind: 'unavailable', reason: 'later' } })
-    const p = executeOnce<T>(rec, spec).finally(() => {
+    // only a fresh gesture of the composer has no line yet (a new draft key): every other send may find its
+    // draft held as blocked when it starts (a held draft released, a record taken before and run again)
+    const p = executeOnce<T>(rec, spec, !fresh || rec.auto === true).finally(() => {
       executions.delete(rec.actId)
       // every record's own deadline (expiry, retention) is planned, also without other holder work (R11-4)
       planJournal()
@@ -1394,7 +1407,7 @@ async function build(deps: SessionDeps, r: { store: HolderStore; app: AppDb; sea
     }
     return { ok: false, error: { kind: 'unavailable', reason: 'later' } }
   }
-  const executeOnce = async <T>(rec: IntentRecord, spec: ActSpec): Promise<Result<T>> => {
+  const executeOnce = async <T>(rec: IntentRecord, spec: ActSpec, mayBeHeld = false): Promise<Result<T>> => {
     const input = rec.input ?? {}
     const running: IntentRecord = { ...rec, state: 'running', attempts: rec.attempts + 1 }
     try {
@@ -1421,7 +1434,21 @@ async function build(deps: SessionDeps, r: { store: HolderStore; app: AppDb; sea
       if (rec.state === 'journaled' || rec.policy !== 'replay') {
         // the act never started, or the human confirms it again (confirm-again, N3): it runs, the same
         // actId (a committed act answers its journaled result)
-        return inSpan(perf, 'act', () => gate.run((h) => spec.run(h, input, { when: rec.when, actId: rec.actId }, actContext)))
+        // inSpan calls the act at once: it is put into the library's queue in this turn
+        const run = () => inSpan(perf, 'act', () => gate.run((h) => spec.run(h, input, { when: rec.when, actId: rec.actId }, actContext)))
+        if (!(mayBeHeld && rec.command === 'send')) return run()
+        // a send whose draft may be held: its line is read and its act put into the library's queue in one
+        // task of the serial queue, where a block's journal holds the line (CONTACT-ORDER.md "A block ends
+        // the wait"). Held as blocked: nothing starts. Otherwise the act stands in the library's queue
+        // before the act of any block whose journal comes after; its result is awaited outside
+        const started = await queue(async () => {
+          const line = await app.get<LogLine>('log', `msg:out:${String(input.draftKey)}`)
+          if (line?.kind === 'message' && line.held === 'blocked') return null
+          const act = run()
+          act.catch(() => undefined)
+          return { act }
+        })
+        return started ? started.act : { ok: false, code: 'blocked' }
       }
       // the act may have committed: the library's journal says, nothing runs blind (R10-1)
       const rp = await gate.run((h) => h.replay(rec.actId, when()))
@@ -1451,7 +1478,9 @@ async function build(deps: SessionDeps, r: { store: HolderStore; app: AppDb; sea
           const lines: LogLine[] = []
           for (const l of spec.lines?.({ ok: false, code }, input, rec.when) ?? []) {
             const old = await app.get<LogLine>('log', l.id)
-            if (!(old?.kind === 'message' && old.digest !== null)) lines.push(l)
+            // a line that went out stays, and one held as blocked keeps its reason (a refusal never
+            // makes a held message sendable again)
+            if (!(old?.kind === 'message' && (old.digest !== null || old.held === 'blocked'))) lines.push(l)
           }
           await app.write([
             { store: 'intents', key: rec.actId, value: { ...running, state: 'done', input: null, outcome: { ok: false, error }, finishedAt: now() } },
@@ -1621,6 +1650,7 @@ async function build(deps: SessionDeps, r: { store: HolderStore; app: AppDb; sea
       createdAt: now(),
       attempts: 0,
       ...(preview ? { preview } : {}),
+      ...(opts.auto ? { auto: true as const } : {}),
     }
     const done = (async (): Promise<Result<T>> => {
       try {
@@ -1754,7 +1784,9 @@ async function build(deps: SessionDeps, r: { store: HolderStore; app: AppDb; sea
     if (r.command === 'send' && r.input) {
       const id = `msg:out:${String(r.input.draftKey)}`
       const line = log.get(id) as LogLine | undefined
-      if (!(line?.kind === 'message' && line.digest !== null)) {
+      // a line that went out stays; one held as blocked keeps the reason it shows (it is no more sent than
+      // an expired one, and the block is why)
+      if (!(line?.kind === 'message' && (line.digest !== null || line.held === 'blocked'))) {
         writes.push({ store: 'log', key: id, value: ownMessageLine(r.input, Math.floor(r.when / 1000) * 1000, { status: { phase: 'expired' } }) })
       }
     }

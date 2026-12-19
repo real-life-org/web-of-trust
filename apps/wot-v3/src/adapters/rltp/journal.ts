@@ -36,6 +36,8 @@ export interface IntentRecord {
    *  A record written without it (journaled before the mark existed) is run with no contact's mark: where
    *  it lifts, it is refused. */
   readonly joined?: string
+  /** a send the app started on its own for a held draft (sendHeld), not a gesture of the composer */
+  readonly auto?: true
   readonly attempts: number
   /** what the human confirms again (needs-confirmation only) */
   readonly preview?: CardPreview

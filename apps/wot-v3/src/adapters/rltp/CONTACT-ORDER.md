@@ -92,6 +92,25 @@ section behind the running one.
 | finish write fails | stays open | recovery planned; the act answers from the library's journal, no second act |
 | gate closed (lock) | unchanged | the next opening completes the queue after its resume (`replayOpen`) |
 
+## A block ends the wait
+
+A `block` gesture, once taken, has one effect of its own on this device: every message the app holds
+unsent because the relationship was not ready (`held: 'not-ready'`, no digest) for the person as the app
+knows it then (the ids of the gesture's section, its aliases included) is held as blocked, in the
+journal's own write (step 2). Such a message is never sent on its own, also not after an `unblock`; the
+human sends the text again as a new message. This holds also when the library refuses the block later, and
+when an `unblock` replaces the block's record before it ran: the `unblock` replaces the obligation toward
+the library, not the decision about the messages. A journal write that fails changes nothing.
+
+The block's journal (read and write) runs in the session's serial queue, where every other writer of a
+message line writes: the take-over (which applies the same rule to what it takes over, `ingest.ts`
+`heldByBlock`), an act's result, a held send's start. A send that may find its draft held (a held draft the
+app releases, a record taken before and run again; not a fresh gesture of the composer, whose draft is new)
+reads its line and puts its act into the library's queue in one task of that queue: a line held as blocked
+starts nothing, and the act ends refused; otherwise the act stands in the library's queue ahead of every
+block whose journal comes later, and its line shows what went out. A refusal written later and an expiry
+keep a line held as blocked as it is.
+
 ## A contact joined meanwhile
 
 After a second meeting the library keeps a fresh contact for a while and then joins it into the
