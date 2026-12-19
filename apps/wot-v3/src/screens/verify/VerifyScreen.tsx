@@ -2,12 +2,12 @@
 // Composition only: the state comes from useVerify, texts from i18n, pieces from ui/components.
 import type { ReactNode } from 'react'
 import { useRef, useState } from 'react'
-import { useBackInFlow, useConnections, useContact, useContacts, useCopy, useFormat, usePlatform, useProfile, useVerify, type VerifyEvent, type VerifyState } from '../../hooks'
+import { useBackInFlow, useConnections, useContact, useContacts, useCopy, useFormat, usePlatform, useProfile, useRename, useVerify, type VerifyEvent, type VerifyState } from '../../hooks'
 import type { ContactId } from '../../port'
 import { TrustSheet } from '../contacts/TrustSheet'
 import { successOffer } from './success-offer'
 import { useI18n } from '../../i18n'
-import { Button, DialogDescription, DialogTitle, Sheet, SheetContent, useToast } from '../../ui/primitives'
+import { Button, DialogDescription, Input, DialogTitle, Sheet, SheetContent, useToast } from '../../ui/primitives'
 import {
   AlertIcon,
   CameraIcon,
@@ -411,6 +411,39 @@ export function VerifyView({ state: s, send, scanTarget }: { state: VerifyState;
 
 /** The success moment's two actions (Anton 30.10., A): trust, green, with the question before it,
  *  then on to the chat; or the chat quietly. Trust already given: only the chat. */
+/** A contact of another app that sent no name: the person names it here before going on; with the name
+ *  saved the contact has one, and the success offers its close. */
+function NameFirst({ contactId }: { contactId: ContactId }) {
+  const { t } = useI18n()
+  const act = useRename(contactId)
+  const [value, setValue] = useState('')
+  const [failed, setFailed] = useState(false)
+  const kept = act.check(value)
+  const save = async () => {
+    if (kept === null) return
+    setFailed(false)
+    if (!(await act.save(kept)).ok) setFailed(true)
+  }
+  return (
+    <form
+      className="flex flex-col gap-2"
+      onSubmit={(e) => {
+        e.preventDefault()
+        void save()
+      }}
+    >
+      <label className="text-sm font-medium" htmlFor={`name-${contactId}`}>
+        {t.verify.nameFirstLabel}
+      </label>
+      <p className="m-0 text-xs text-muted-foreground">{t.verify.nameFirstNote}</p>
+      <Input id={`name-${contactId}`} value={value} maxLength={256} autoFocus onChange={(e) => setValue(e.target.value)} />
+      {value.trim() !== '' && kept === null ? <p className="m-0 text-xs text-destructive">{t.rename.invalid}</p> : null}
+      {failed ? <p className="m-0 text-xs text-destructive" role="alert">{t.rename.failed}</p> : null}
+      <PrimaryAction label={t.rename.save} busy={act.busy} disabled={kept === null} onClick={() => void save()} />
+    </form>
+  )
+}
+
 function SuccessActions({ contactId, name, onChat }: { contactId: ContactId; name: string; onChat: () => void }) {
   const { t, f } = useI18n()
   const offer = successOffer(useContact(contactId))
@@ -418,7 +451,9 @@ function SuccessActions({ contactId, name, onChat }: { contactId: ContactId; nam
   const focus = useRef<HTMLElement | null>(null)
   return (
     <>
-      {offer === 'close' ? (
+      {offer === 'name' ? (
+        <NameFirst contactId={contactId} />
+      ) : offer === 'close' ? (
         <PrimaryAction label={t.common.close} onClick={onChat} />
       ) : offer === 'chat' ? (
         <PrimaryAction label={t.verify.openChat} onClick={onChat} />

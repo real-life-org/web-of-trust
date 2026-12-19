@@ -212,6 +212,8 @@ export function createSimPort(world: SimWorld, opts: { identity?: IdentityRuntim
     setPaused: intent,
     setClass: intent,
     removeContact: intent,
+    renameContact: intent,
+    contactName: (raw) => { const n = raw.normalize('NFC').trim(); return n.length > 0 && [...n].length <= 64 ? n : null },
     decide: intent,
     send: intent,
     retry: intent,

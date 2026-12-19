@@ -5,6 +5,7 @@
 import type { ActError, ActResult, CarrierOffer, Holder, HolderEvent, SharedConnectView } from '@real-life/trust-protocol'
 import { CHALLENGE_MAX_AGE, sharedConnect as sc } from '@real-life/trust-protocol'
 import { encodeCardLink } from './card-link'
+import { FOREIGN } from './projection'
 import type { CommandName, ConnectionId, ContactId, DecisionId, EncounterOutcome, GroupId, MessageId } from '../../port'
 import type { LogLine, MessageLine } from './app-data'
 import type { IntentPolicy } from './journal'
@@ -372,6 +373,17 @@ export const ACTS: Partial<Record<CommandName, ActSpec>> = {
   // The own profile (Trust 6b): one revision for every contact the profile class is on for, by
   // default the trusted ones (2760, 6455); the library delivers it and re-sends the current one when
   // the class turns on toward a contact (2850).
+  // The person's own name for a contact (lib 0.49): the contact's, or, for another app's party that opened
+  // no contact (`connect:<enactment>`), the enactment's. Local state only; the last name of the gesture wins.
+  renameContact: {
+    policy: 'replay',
+    run: (h, i, o) => {
+      const id = str(i, 'contactId')
+      const name = typeof i.name === 'string' ? i.name : null
+      return id.startsWith(FOREIGN) ? h.sharedConnectRename(id.slice(FOREIGN.length), name, o) : h.rename(id, name, o)
+    },
+    outcome: () => undefined,
+  },
   setProfile: {
     policy: 'replay',
     run: (h, i, o) => h.setProfile(typeof i.image === 'string' ? { name: str(i, 'name'), image: i.image } : { name: str(i, 'name') }, o),

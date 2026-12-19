@@ -328,6 +328,8 @@ export const de: Translations = {
     trustPerson: '{name} vertrauen',
     trustNotNow: 'Nicht jetzt',
     openChat: 'Gespräch öffnen',
+    nameFirstLabel: 'Wie heißt die Person?',
+    nameFirstNote: 'Die andere App hat keinen Namen geschickt. Nur auf diesem Gerät; du kannst ihn später ändern.',
     recognized: 'Erneut begegnet · wiedererkannt',
   },
   confirmPerson: {
@@ -347,6 +349,8 @@ export const de: Translations = {
     actions: 'Aktionen',
     sharedGroups: 'Gemeinsame Gruppen',
     sharedContacts: 'Gemeinsame Kontakte',
+    rename: 'Name ändern',
+    callsThemselves: 'nennt sich {name}',
     sharedContactsSub: 'So sagt es {name}; bewiesen ist damit nichts.',
     'ver.mutual': 'Ihr habt euch am {date} gegenseitig bestätigt.',
     'ver.mutualSub': 'Eine Begegnung, beide Bestätigungen.',
@@ -405,6 +409,15 @@ export const de: Translations = {
     offBody: 'Du teilst mit {name} nichts Neues mehr: kein Profil, keine gemeinsamen Gruppen. Was {name} schon kennt, bleibt.',
     offConfirm: 'Zurückziehen',
     failed: 'Das ist nicht durchgegangen. Bitte versuche es noch einmal.',
+  },
+  rename: {
+    title: 'Dein Name für diesen Kontakt',
+    body: 'Nur auf diesem Gerät. Er wird nie verschickt und ändert nicht, wie sich die Person selbst nennt.',
+    field: 'Name',
+    invalid: 'Dieser Name geht nicht: bis zu 64 Zeichen, mindestens eines sichtbar.',
+    failed: 'Der Name konnte nicht gespeichert werden. Bitte versuch es noch einmal.',
+    save: 'Speichern',
+    remove: 'Deinen Namen entfernen',
   },
   block: {
     badge: 'blockiert',
