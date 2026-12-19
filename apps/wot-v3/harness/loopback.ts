@@ -1,8 +1,8 @@
 // Loopback devices (architecture §3.3): the real adapter on the real library, each device with its
 // own fake platform (vault, keystore, prefs), its own in-memory IndexedDB (fake-indexeddb, so every
-// page load starts clean; the gesture measurement may hand one device the browser's own) and one
-// endpoint on a shared in-memory carrier. Identities are set up through the real port steps with
-// public test phrases; states come only from real holder acts.
+// page load starts clean; the gesture measurement hands one device a prefixed scope of the browser's own,
+// harness/measure-scope.ts) and one endpoint on a shared in-memory carrier. Identities are set up
+// through the real port steps with public test phrases; states come only from real holder acts.
 
 import { IDBFactory } from 'fake-indexeddb'
 import { createRltpPort, mediatorTransport, memoryCarrier, type MediatorCarrier, type MemoryCarrier, type PerfProbe, type RltpFaults, type RltpPort } from '../src/adapters/rltp'
