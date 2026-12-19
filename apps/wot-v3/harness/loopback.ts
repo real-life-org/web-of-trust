@@ -142,6 +142,7 @@ export async function meetOverCeremony(A: LoopbackDevice, B: LoopbackDevice, set
   await settle()
   const proposed = await A.port.trust.confirmCard(shown.value.qr, 'camera').done
   if (!proposed.ok || proposed.value.kind !== 'proposed') throw new Error('harness: propose')
+  const connection = proposed.value.connection
   await settle()
   const decisions = B.port.stores.decisions.get()
   const open = decisions.status === 'ready' ? decisions.value.find((d) => d.kind === 'connect-confirm') : undefined
@@ -149,9 +150,11 @@ export async function meetOverCeremony(A: LoopbackDevice, B: LoopbackDevice, set
   const accepted = await B.port.trust.decide(open.id, 'accept').done
   if (!accepted.ok) throw new Error('harness: accept')
   await settle()
+  // this meeting's ceremony, by its id (both sides name it alike), not the device's first complete one: a
+  // phone that met others before holds several
   const contactOf = (d: LoopbackDevice): ContactId => {
     const c = d.port.stores.connections.get()
-    const id = c.status === 'ready' ? c.value.find((x) => x.status === 'complete')?.contactId : null
+    const id = c.status === 'ready' ? c.value.find((x) => x.id === connection && x.status === 'complete')?.contactId : null
     if (!id) throw new Error(`harness: the ceremony did not complete at ${d.id}`)
     return id
   }

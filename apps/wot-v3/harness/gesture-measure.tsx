@@ -13,32 +13,13 @@ import { virtualClock } from '../src/platform/fake'
 import { webClipboard, webClock } from '../src/platform/web'
 import { LOOPBACK_PHRASES, loopbackDevice, meetOverCeremony, type LoopbackDevice } from './loopback'
 import { mediatorDouble, phoneNet } from './mediator-double'
+import { CARRIER_TICK_MS } from '../src/adapters/rltp'
+import { succeeded, timed, untilCalm } from './gesture-timing'
 
 interface Row {
   readonly label: string
   readonly ms: number
   readonly block: number
-}
-
-/** the longest gap between two turns of a zero-delay ticker while `fn` runs: the main thread's longest block */
-async function timed<T>(fn: () => Promise<T>): Promise<{ value: T; ms: number; block: number }> {
-  let running = true
-  let last = performance.now()
-  let block = 0
-  const channel = new MessageChannel()
-  channel.port1.onmessage = () => {
-    const t = performance.now()
-    block = Math.max(block, t - last)
-    last = t
-    if (running) channel.port2.postMessage(null)
-  }
-  channel.port2.postMessage(null)
-  const t0 = performance.now()
-  const value = await fn()
-  const ms = performance.now() - t0
-  running = false
-  channel.port1.close()
-  return { value, ms, block }
 }
 
 async function run(peers: number, msgs: number, progress: (s: string) => void): Promise<{ setupMs: number; rows: Row[] }> {
@@ -57,14 +38,21 @@ async function run(peers: number, msgs: number, progress: (s: string) => void): 
   }
   const settle = async () => {
     let last = ''
-    for (let i = 0, calm = 0; i < 2000 && calm < 2; i++) {
-      await med.settled()
-      for (const p of phones) await p.port.session()?.idle()
-      await new Promise((r) => setTimeout(r, 0))
-      const now = JSON.stringify(phones.map((p) => p.port.session()?.models()?.revision))
-      calm = phones.every((p) => busy(p) === 0) && now === last ? calm + 1 : 0
-      last = now
-    }
+    await untilCalm(
+      async () => {
+        await med.settled()
+        for (const p of phones) await p.port.session()?.idle()
+        await new Promise((r) => setTimeout(r, 0))
+      },
+      () => {
+        const now = JSON.stringify(phones.map((p) => p.port.session()?.models()?.revision))
+        const calm = phones.every((p) => busy(p) === 0) && now === last
+        last = now
+        return calm
+      },
+      2000,
+      'the phones',
+    )
   }
   const t0 = performance.now()
   const A = await make('A', LOOPBACK_PHRASES[0], 31)
@@ -74,17 +62,23 @@ async function run(peers: number, msgs: number, progress: (s: string) => void): 
     const P = await make(`P${i}`, generateMnemonic(wordlist), 100 + i * 7)
     const { bAtA, aAtB } = await meetOverCeremony(A, P, settle)
     ids.push(bAtA)
+    // the relationship carries messages once each side's first document arrived over the carrier, on its ticks
+    for (let t = 0; t < 3; t++) {
+      clock.advance(CARRIER_TICK_MS)
+      await settle()
+    }
     for (let m = 0; m < msgs; m++) {
-      await A.port.trust.send(`c:${bAtA}`, `hello ${m} from A`, `d-${i}-${m}`).done
-      await P.port.trust.send(`c:${aAtB}`, `hello ${m} back`, `e-${i}-${m}`).done
+      succeeded(await A.port.trust.send(`c:${bAtA}`, `hello ${m} from A`, `d-${i}-${m}`).done, `A's message ${m} to P${i}`)
+      succeeded(await P.port.trust.send(`c:${aAtB}`, `hello ${m} back`, `e-${i}-${m}`).done, `P${i}'s message ${m} to A`)
     }
     await settle()
   }
   const setupMs = performance.now() - t0
   const rows: Row[] = []
-  const measure = async (label: string, fn: () => Promise<unknown>) => {
+  const measure = async <T,>(label: string, fn: () => Promise<{ readonly ok: true; readonly value: T } | { readonly ok: false; readonly error: unknown }>) => {
     progress(label)
     const r = await timed(fn)
+    succeeded(r.value, label)
     rows.push({ label, ms: r.ms, block: r.block })
     await settle()
   }
