@@ -167,7 +167,9 @@ export function ingest(input: IngestInput): IngestOutput {
     const before = ledgerContacts[c.id]
     // the profile shown: frozen while blocked (6230); a contact first booked blocked shows none
     const shown = !c.blocked
-      ? { name: c.displayName ?? null, image: c.profile?.image ?? null }
+      // the contact's name apart from the person's own name for it (which stays live over a block, and may be
+      // cleared while it holds): its profile's, else the card's or the introduction's
+      ? { name: c.profileName ?? c.statedName ?? null, image: c.profile?.image ?? null }
       : before && 'name' in before
         ? { name: before.name ?? null, image: before.image ?? null }
         : { name: null, image: null }

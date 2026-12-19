@@ -37,6 +37,10 @@ export const ACT_ERRORS = {
   'threshold-unsupported': r('not-possible-yet'),
   'profile-invalid': r('profile-invalid'),
   'unknown-contact': r('unknown-contact'),
+  'bad-name': r('name-invalid'),
+  // the app renames a contact through the contact and an enactment only once complete
+  'has-contact': BUG,
+  'not-complete': BUG,
   // a lifting gesture whose contact was joined with another since it was taken: overtaken, not run
   'contact-joined': r('superseded'),
   // Message Tasks 0.2 (since lib 0.5.0): the app keeps an unsent message on these (PR messages)

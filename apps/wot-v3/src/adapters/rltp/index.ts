@@ -7,7 +7,7 @@
 // models and 1:1 messages (send with held drafts, inbox take-over, sender status); reporting and
 // blocking follow (TODO.md).
 
-import { sharedConnect as sc } from '@real-life/trust-protocol'
+import { petnameOf, sharedConnect as sc } from '@real-life/trust-protocol'
 import type { RetryPolicy } from '@real-life/trust-protocol'
 import type {
   ActId,
@@ -269,6 +269,9 @@ export function createRltpPort(deps: RltpDeps): RltpPort {
     setPaused: (contactId, paused) => withSession((s) => s.intent('setPaused', `c:${contactId}`, `setPaused|${contactId}|${paused ? 'on' : 'off'}`, { contactId, paused })),
     setClass: (contactId, cls, setting) => withSession((s) => s.intent('setClass', `c:${contactId}`, `setClass|${contactId}|${cls}|${setting}`, { contactId, cls, setting })),
     removeContact: unsupported,
+    // the name as the gesture: the same name again finds the open record, another name is a new act
+    renameContact: (contactId, name) => withSession((s) => s.intent('renameContact', `c:${contactId}`, `renameContact|${contactId}|${name ?? ''}`, { contactId, name })),
+    contactName: (raw) => petnameOf(raw),
     send(key, text, draftKey) {
       return withSession((s) => {
         if (!key.startsWith('c:')) return unsupported()
