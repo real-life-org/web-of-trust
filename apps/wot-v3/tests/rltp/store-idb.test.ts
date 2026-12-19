@@ -94,26 +94,29 @@ describe('idb holder store', () => {
     expect(opened).toBe(1)
   })
 
-  it('a database whose row has no version beside it (written before the key existed) is read from the row', async () => {
+  it('a commit by an earlier release of the app is read at once: the version comes from the row, never from what is held (review of #620)', async () => {
     const idb = new IDBFactory()
-    const s = await make(idb, 'wot-v3-holder-old')
-    const c = await s.commit(null, { b: 2 } as never)
-    if (!c.ok) throw new Error('commit')
-    s.close()
-    await new Promise<void>((resolve) => {
-      const o = idb.open('wot-v3-holder-old', 1)
+    const mine = await make(idb, 'wot-v3-holder-two')
+    const a = await mine.commit(null, { v: 'A' } as never)
+    if (!a.ok) throw new Error('commit A')
+    expect((await mine.read()).state).toEqual({ v: 'A' })
+    // an earlier release of the app commits B over A: it writes the row and nothing beside it
+    const b = { version: crypto.randomUUID() }
+    const blob = await (await createSealer(dek)).sealText('wot-v3-holder-two', JSON.stringify({ v: 'B' }))
+    await new Promise<void>((resolve, reject) => {
+      const o = idb.open('wot-v3-holder-two', 1)
       o.onsuccess = () => {
         const tx = o.result.transaction('holder', 'readwrite')
-        tx.objectStore('holder').delete('version')
+        tx.objectStore('holder').put({ version: b.version, blob }, 'state')
         tx.oncomplete = () => (o.result.close(), resolve())
+        tx.onerror = () => reject(tx.error)
       }
     })
-    const again = await make(idb, 'wot-v3-holder-old')
-    const snap = await again.read()
-    expect([snap.version, snap.state]).toEqual([c.version, { b: 2 }])
-    // the next commit writes the key again; reads after it take the short way
-    const d = await again.commit(c.version, { b: 3 } as never)
-    expect(d.ok && (await again.read()).state).toEqual({ b: 3 })
+    const snap = await mine.read()
+    expect([snap.version, snap.state]).toEqual([b.version, { v: 'B' }])
+    expect(await mine.commit(a.version, { v: 'C' } as never)).toEqual({ ok: false, reason: 'conflict' })
+    const c = await mine.commit(b.version, { v: 'C' } as never)
+    expect(c.ok && (await mine.read()).state).toEqual({ v: 'C' })
   })
 
   it('after the seal no commit starts', async () => {

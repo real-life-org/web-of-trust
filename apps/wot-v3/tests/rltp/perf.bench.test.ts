@@ -14,11 +14,17 @@ import type { ContactId, Loadable, ReadStore } from '../../src/port'
 import { virtualClock } from '../../src/platform/fake'
 import { LOOPBACK_PHRASES, loopbackDevice, meetOverCeremony, type LoopbackDevice } from '../../harness/loopback'
 import { mediatorDouble, phoneNet } from '../../harness/mediator-double'
+import { CARRIER_TICK_MS } from '../../src/adapters/rltp'
 
 const value = <T>(s: ReadStore<Loadable<T>>): T => {
   const v = s.get()
   if (v.status !== 'ready') throw new Error(`store ${v.status}`)
   return v.value
+}
+
+/** a refused or failed command is no measurement */
+const ok = (r: { ok: boolean; error?: unknown }, step: string) => {
+  if (!r.ok) throw new Error(`${step} failed: ${JSON.stringify(r.error)}`)
 }
 
 const PEERS = Number(process.env.WOT_PERF_PEERS ?? 6)
@@ -78,23 +84,28 @@ describe.runIf(process.env.WOT_PERF === '1')('gesture latency', () => {
       const P = await make(`P${i}`, generateMnemonic(wordlist), 100 + i * 7)
       const { bAtA, aAtB } = await meetOverCeremony(A, P, settle)
       ids.push(bAtA)
+      // the relationship carries messages once each side's first document arrived over the carrier, on its ticks
+      for (let t = 0; t < 3; t++) {
+        clock.advance(CARRIER_TICK_MS)
+        await settle()
+      }
       for (let m = 0; m < MSGS; m++) {
-        await A.port.trust.send(`c:${bAtA}`, `hello ${m} from A`, `d-${i}-${m}`).done
-        await P.port.trust.send(`c:${aAtB}`, `hello ${m} back`, `e-${i}-${m}`).done
+        ok(await A.port.trust.send(`c:${bAtA}`, `hello ${m} from A`, `d-${i}-${m}`).done, `A's message ${m} to P${i}`)
+        ok(await P.port.trust.send(`c:${aAtB}`, `hello ${m} back`, `e-${i}-${m}`).done, `P${i}'s message ${m} to A`)
       }
       await settle()
     }
     process.stderr.write(`PERF setup: ${PEERS} contacts, ${MSGS * 2} messages each, ${((performance.now() - t0) / 1000).toFixed(1)} s; contacts at A: ${value(A.port.stores.contacts).length}\n`)
 
     for (let round = 0; round < 3; round++) {
-      await measure(`showCard #${round}`, () => A.port.trust.showCard().done)
+      ok(await measure(`showCard #${round}`, () => A.port.trust.showCard().done), `showCard #${round}`)
       await settle()
     }
     for (let round = 0; round < 3; round++) {
       const id = ids[round]!
-      await measure(`giveTrust #${round}`, () => A.port.trust.giveTrust(id).done)
+      ok(await measure(`giveTrust #${round}`, () => A.port.trust.giveTrust(id).done), `giveTrust #${round}`)
       await measure(`  settle after trust`, settle)
     }
-    await measure('send message', () => A.port.trust.send(`c:${ids[0]}`, 'one more', 'last').done)
+    ok(await measure('send message', () => A.port.trust.send(`c:${ids[0]}`, 'one more', 'last').done), 'send message')
   })
 })
