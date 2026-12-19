@@ -125,6 +125,19 @@ export function applyEncounterEvents(
   return { own, sent, met, capturedBy, counter: { ...(cache.counter ?? {}) }, recorded, chained }
 }
 
+/** The one reading of "a block ends the wait" (Message Tasks 5.1, 6): of `lines`, the own messages the app
+ *  holds unsent as not-ready (never sent: no digest) for a contact `of` names, held as blocked from then
+ *  on. A message held as blocked is never sent on its own, also not after an unblock. Used where the app
+ *  takes a block over (ingest) and where it takes a block gesture (the gesture's journal, session.ts) */
+export function heldByBlock(lines: Iterable<unknown>, of: (contactId: string) => boolean): MessageLine[] {
+  const out: MessageLine[] = []
+  for (const v of lines) {
+    const l = v as LogLine
+    if (l.kind === 'message' && l.dir === 'out' && l.held === 'not-ready' && l.digest === null && of(l.contactId)) out.push({ ...l, held: 'blocked', status: { phase: 'held', reason: 'blocked' } })
+  }
+  return out
+}
+
 export function ingest(input: IngestInput): IngestOutput {
   const { now, events, commitSeq } = input
   const applied = applyEncounterEvents(input.encounters, events, now)
@@ -251,9 +264,7 @@ export function ingest(input: IngestInput): IngestOutput {
   const entry = entryIds(input.contacts)
   const blocked = new Set(input.contacts.filter((c) => c.blocked).map((c) => c.id))
   for (const e of events) if (e.type === 'contact.blocked' && e.blocked) blocked.add(entry(e.contactId))
-  for (const l of input.waiting) {
-    if (l.dir === 'out' && l.held === 'not-ready' && blocked.has(entry(l.contactId))) lines.push({ ...l, held: 'blocked', status: { phase: 'held', reason: 'blocked' } })
-  }
+  lines.push(...heldByBlock(input.waiting, (contactId) => blocked.has(entry(contactId))))
 
   return { encounters: { own, sent, met, capturedBy: applied.capturedBy, counter }, ledger: { contacts: ledgerContacts, prompts: ledgerPrompts }, lines, take }
 }

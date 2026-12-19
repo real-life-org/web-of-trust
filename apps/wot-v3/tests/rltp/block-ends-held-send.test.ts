@@ -2,7 +2,7 @@
 // blocked in the state taken over, or was blocked by a commit taken over with it, is held as blocked; under
 // any id of the person; nobody else's.
 import { describe, expect, it } from 'vitest'
-import { ingest, type IngestInput } from '../../src/adapters/rltp/ingest'
+import { heldByBlock, ingest, type IngestInput } from '../../src/adapters/rltp/ingest'
 import { EMPTY_ENCOUNTERS, EMPTY_LEDGER, type MessageLine } from '../../src/adapters/rltp/app-data'
 
 const T = Date.parse('2026-10-15T13:30:00-07:00')
@@ -50,5 +50,24 @@ describe('the take-over ends the wait of a blocked person’s held messages', ()
       ['msg:out:b1', ...BLOCKED],
       ['msg:out:b2', ...BLOCKED],
     ])
+  })
+})
+
+describe('the one reading of which held messages a block ends (heldByBlock, also the block gesture\'s journal)', () => {
+  it('own messages held as not-ready, never sent, under any id it is given; nothing else', () => {
+    const sent: MessageLine = { ...waiting('bea', 's1'), held: null, digest: 'd1', status: { phase: 'submitted' } }
+    const received = { ...waiting('bea', 'r1'), dir: 'in' as const, held: null }
+    const already = { ...waiting('bea', 'x1'), held: 'blocked' as const, status: { phase: 'held' as const, reason: 'blocked' as const } }
+    const decision = { kind: 'decision', id: 'dec:p', key: 'c:bea', at: T, decision: 'p', of: 'encounter-confirm' }
+    const lines = [waiting('bea', 'b1'), waiting('bea-2', 'b2'), waiting('bea-3', 'b3'), waiting('cem', 'c1'), sent, received, already, decision]
+    const ids = ['bea', 'bea-2', 'bea-3']
+    const out = heldByBlock(lines, (id) => ids.includes(id))
+    expect(out.map((l) => [l.id, l.held, l.status])).toEqual([
+      ['msg:out:b1', ...BLOCKED],
+      ['msg:out:b2', ...BLOCKED],
+      ['msg:out:b3', ...BLOCKED],
+    ])
+    // every other field as it was
+    expect(out[1]).toEqual({ ...waiting('bea-2', 'b2'), held: 'blocked', status: { phase: 'held', reason: 'blocked' } })
   })
 })
