@@ -27,7 +27,7 @@ export interface Draft {
   /** sends the draft; the composer empties once the journal holds it (20.10.), the message shows
    *  from the journal; a send the journal did not take leaves the text in the field */
   send(): void
-  /** a new message with the text of a failed one */
+  /** a new message with the text of one that was not sent or not delivered (failed, expired, held by a block) */
   resend(text: string): void
 }
 

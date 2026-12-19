@@ -135,7 +135,8 @@ export type AuthorLabel =
 export type DeliveryState =
   | { readonly phase: 'committing' }
   /** kept unsent by the app (Message Tasks 5.1): not-ready until a document of the contact arrived on
-   *  the relationship, then sent by the app on its own; blocked / no-own-channel stay held */
+   *  the relationship, then sent by the app on its own; a block of the contact ends the wait (then blocked,
+   *  also after an unblock); blocked / no-own-channel stay held */
   | { readonly phase: 'held'; readonly reason: 'not-ready' | 'blocked' | 'no-own-channel' }
   /** the app cannot tell whether this message went out: its act is unknown to the library's journal
    *  (it never committed, or it left the journal), or its limit passed. It may have reached the

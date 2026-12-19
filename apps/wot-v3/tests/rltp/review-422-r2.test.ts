@@ -105,7 +105,7 @@ it('R1-1: missing ledger, new IDs and null images do not expose a blocked profil
     trust: { given: false, received: false, paused: true, pending: false }, classes: {}, blocked: true, canMessage: false } as never
   for (const shown of [undefined, { name: 'Before', image: null }, { name: 'Before', image: 'before-image' }]) {
     const ledger = shown ? { contacts: { 'blocked-new-id': { verification: 'mutual', given: false, received: false, blocked: true, ...shown } }, prompts: {} } : EMPTY_LEDGER
-    const out = ingest({ commitSeq: '9', now: 1_000, events: [], contacts: [raw], prompts: [], encounters: EMPTY_ENCOUNTERS, ledger, inbox: [], statuses: [] })
+    const out = ingest({ commitSeq: '9', now: 1_000, events: [], contacts: [raw], prompts: [], encounters: EMPTY_ENCOUNTERS, ledger, inbox: [], statuses: [], waiting: [] })
     const input: ProjectionInput = { revision: '1:9:1' as never, now: 1_000, timeZone: 'UTC', anchorShort: 'self', contacts: [raw], prompts: [],
       profile: { commitSeq: '9', revision: '1', name: 'Self' } as never,
       encounters: EMPTY_ENCOUNTERS, displayed: {}, lines: out.lines, intents: [], reads: {}, shown: out.ledger.contacts }

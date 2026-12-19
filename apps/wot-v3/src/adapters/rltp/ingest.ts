@@ -7,6 +7,7 @@ import { CHALLENGE_MAX_AGE } from '@real-life/trust-protocol'
 import type { ConversationKey, DeliveryState, SystemKind } from '../../port'
 import type { EncounterCache, Ledger, LogLine, MessageLine } from './app-data'
 import { encodeCardLink } from './card-link'
+import { entryIds } from './entries'
 
 /** A contact a connection ceremony (shared-connect) opened has no encounter record: the library reads
  *  its edge from the anchor mappings. For the app the complete ceremony in which both sides read the
@@ -29,6 +30,8 @@ export interface IngestInput {
   readonly inbox: readonly InboxMessageView[]
   /** own sent messages whose status is not final, with their sender status at the fence */
   readonly statuses: readonly { readonly line: MessageLine; readonly items: readonly DeliveryItemView[] }[]
+  /** own messages the app holds unsent as not-ready (Message Tasks 5.1) */
+  readonly waiting: readonly MessageLine[]
 }
 
 export interface IngestOutput {
@@ -120,6 +123,19 @@ export function applyEncounterEvents(
   const rec = events.find((e) => e.type === 'encounter.recorded')
   if (captured && rec && rec.type === 'encounter.recorded') capturedBy[captured.anchor] = rec.contactId
   return { own, sent, met, capturedBy, counter: { ...(cache.counter ?? {}) }, recorded, chained }
+}
+
+/** The one reading of "a block ends the wait" (Message Tasks 5.1, 6): of `lines`, the own messages the app
+ *  holds unsent as not-ready (never sent: no digest) for a contact `of` names, held as blocked from then
+ *  on. A message held as blocked is never sent on its own, also not after an unblock. Used where the app
+ *  takes a block over (ingest) and where it takes a block gesture (the gesture's journal, session.ts) */
+export function heldByBlock(lines: Iterable<unknown>, of: (contactId: string) => boolean): MessageLine[] {
+  const out: MessageLine[] = []
+  for (const v of lines) {
+    const l = v as LogLine
+    if (l.kind === 'message' && l.dir === 'out' && l.held === 'not-ready' && l.digest === null && of(l.contactId)) out.push({ ...l, held: 'blocked', status: { phase: 'held', reason: 'blocked' } })
+  }
+  return out
 }
 
 export function ingest(input: IngestInput): IngestOutput {
@@ -241,6 +257,14 @@ export function ingest(input: IngestInput): IngestOutput {
     const sentAt = submitted ? Math.floor(submitted / 1000) * 1000 : line.sentAt
     if ((status && JSON.stringify(status) !== JSON.stringify(line.status)) || sentAt !== line.sentAt) lines.push({ ...line, status: status ?? line.status, sentAt, at: sentAt })
   }
+
+  // A block ends the wait: a message held as not-ready for a person who is blocked now, or was blocked by a
+  // commit taken over here, is held as blocked from then on and never sent on its own, also not after an
+  // unblock. The commit counts too, so a block and an unblock between two syncs end the wait as well
+  const entry = entryIds(input.contacts)
+  const blocked = new Set(input.contacts.filter((c) => c.blocked).map((c) => c.id))
+  for (const e of events) if (e.type === 'contact.blocked' && e.blocked) blocked.add(entry(e.contactId))
+  lines.push(...heldByBlock(input.waiting, (contactId) => blocked.has(entry(contactId))))
 
   return { encounters: { own, sent, met, capturedBy: applied.capturedBy, counter }, ledger: { contacts: ledgerContacts, prompts: ledgerPrompts }, lines, take }
 }
