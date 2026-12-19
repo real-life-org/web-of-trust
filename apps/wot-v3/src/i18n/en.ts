@@ -306,6 +306,7 @@ export const en = {
     connectYes: 'Yes, connect',
     connectNo: 'No, decline',
     connectNameNote: 'The name is self-stated.',
+    connectNoNameNote: 'The other app sends no name.',
     connectWaitTitle: 'Waiting for {name} …',
     connectWaitBody: '{name} is confirming on their own device.',
     connectWaitLong: 'No answer yet. The code is valid for ten minutes; after that please scan again.',

@@ -244,8 +244,8 @@ export function VerifyView({ state: s, send, scanTarget }: { state: VerifyState;
       return page(
         <div className="flex flex-1 flex-col">
           <PersonConfirmBody name={nameOf(s.preview.name)} when="now" />
-          {/* the name is what the code states, a card's as much as a link's */}
-          <p className="m-0 pb-4 text-center text-xs text-muted-foreground">{v.connectNameNote}</p>
+          {/* the name is what the code states, a card's as much as a link's; a code without one says so */}
+          <p className="m-0 pb-4 text-center text-xs text-muted-foreground">{s.preview.name === null ? v.connectNoNameNote : v.connectNameNote}</p>
         </div>,
         <PersonConfirmActions onConfirm={() => send({ type: 'yes' })} onNotNow={() => send({ type: 'notThem' })} />,
       )
@@ -332,7 +332,7 @@ export function VerifyView({ state: s, send, scanTarget }: { state: VerifyState;
       return page(
         <div className="flex flex-1 flex-col">
           <PersonConfirmBody name={nameOf(s.name2)} when="now" scanned failed={s.failed} />
-          <p className="m-0 pb-4 text-center text-xs text-muted-foreground">{v.connectNameNote}</p>
+          <p className="m-0 pb-4 text-center text-xs text-muted-foreground">{s.name2 === null ? v.connectNoNameNote : v.connectNameNote}</p>
         </div>,
         <>
           <PrimaryAction label={v.connectYes} busy={s.busy === 'accept'} disabled={s.busy !== null} onClick={() => send({ type: 'accept' })} />
