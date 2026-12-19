@@ -5,6 +5,7 @@
 import type { ActError, ActResult, CarrierOffer, Holder, HolderEvent, SharedConnectView } from '@real-life/trust-protocol'
 import { CHALLENGE_MAX_AGE, sharedConnect as sc } from '@real-life/trust-protocol'
 import { encodeCardLink } from './card-link'
+import { FOREIGN } from './projection'
 import type { CommandName, ConnectionId, ContactId, DecisionId, EncounterOutcome, GroupId, MessageId } from '../../port'
 import type { LogLine, MessageLine } from './app-data'
 import type { IntentPolicy } from './journal'
@@ -240,9 +241,9 @@ export const ACTS: Partial<Record<CommandName, ActSpec>> = {
       // the link on the app's own host: a camera scan opens the app (an app link), a page explains the code
       // to someone without it; the flow stays the registered URI
       // a smaller code: the messaging identity without the `.A` segment (nothing of this ceremony is signed for
-      // assertionMethod under it; Keyring and Consensual read .V.E, checked 17 Dec 2026), and without the card where
-      // the flow says the carrier is in reach (`i.card === false`; lib: the card then travels in the issue step)
-      return h.sharedConnectShow({ relays: (ctx.relays ?? []).map((r) => ({ ...r })), minutes: CODE_MINUTES, channel: 'displayed', origin: LINK_ORIGIN, assertion: false, ...(i.card === false ? { card: false } : {}), ...(await ownName(h)), ...(carrier ? { carrier } : {}) }, o)
+      // assertionMethod under it; Keyring and Consensual read .V.E, checked 17 Dec 2026). The code carries the card;
+      // the adapter adds the same invitation without it (`compact`) for the flow to show while its wire holds
+      return h.sharedConnectShow({ relays: (ctx.relays ?? []).map((r) => ({ ...r })), minutes: CODE_MINUTES, channel: 'displayed', origin: LINK_ORIGIN, assertion: false, ...(await ownName(h)), ...(carrier ? { carrier } : {}) }, o)
     },
     outcome: (events, i) => {
       const link = ev(events, 'sharedconnect.shown')[0]
@@ -303,7 +304,8 @@ export const ACTS: Partial<Record<CommandName, ActSpec>> = {
       // the reason found here travels unchanged into the act's result (never read again later)
       const why = notShown(v, ctx.now(), ctx.foreground())
       if (why !== null) return { ok: true, outbound: [], events: [], skipped: why }
-      return h.sharedConnectBack({ id: str(i, 'connection'), origin: LINK_ORIGIN }, o)
+      // a full rendering scanned after the smaller one: the core takes its card if it is this invitation's (lib 0.48)
+      return h.sharedConnectBack({ id: str(i, 'connection'), origin: LINK_ORIGIN, ...(typeof i.link === 'string' ? { link: i.link } : {}) }, o)
     },
     outcome: (events) => {
       const shown = ev(events, 'sharedconnect.shown')[0]
@@ -371,6 +373,17 @@ export const ACTS: Partial<Record<CommandName, ActSpec>> = {
   // The own profile (Trust 6b): one revision for every contact the profile class is on for, by
   // default the trusted ones (2760, 6455); the library delivers it and re-sends the current one when
   // the class turns on toward a contact (2850).
+  // The person's own name for a contact (lib 0.49): the contact's, or, for another app's party that opened
+  // no contact (`connect:<enactment>`), the enactment's. Local state only; the last name of the gesture wins.
+  renameContact: {
+    policy: 'replay',
+    run: (h, i, o) => {
+      const id = str(i, 'contactId')
+      const name = typeof i.name === 'string' ? i.name : null
+      return id.startsWith(FOREIGN) ? h.sharedConnectRename(id.slice(FOREIGN.length), name, o) : h.rename(id, name, o)
+    },
+    outcome: () => undefined,
+  },
   setProfile: {
     policy: 'replay',
     run: (h, i, o) => h.setProfile(typeof i.image === 'string' ? { name: str(i, 'name'), image: i.image } : { name: str(i, 'name') }, o),

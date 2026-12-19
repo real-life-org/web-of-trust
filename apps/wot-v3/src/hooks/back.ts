@@ -9,8 +9,10 @@ import { useEffect, useRef } from 'react'
 import type { LifecyclePort } from '../platform/ports'
 import { usePlatform } from './context'
 
-export type BackRank = 'nav' | 'flow'
-const RANK: Record<BackRank, number> = { nav: 0, flow: 1 }
+/** `hold`: a part of a flow's screen that keeps the person where they are (a required field); it outranks the
+ *  flow whatever the order the handlers were added in */
+export type BackRank = 'nav' | 'flow' | 'hold'
+const RANK: Record<BackRank, number> = { nav: 0, flow: 1, hold: 2 }
 
 interface Entry {
   readonly rank: number

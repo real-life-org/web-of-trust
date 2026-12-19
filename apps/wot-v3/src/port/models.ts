@@ -48,11 +48,14 @@ export interface ContactActions {
   readonly block: Availability
   readonly unblock: Availability
   readonly remove: Availability
+  /** the person's own name for the contact (renameContact) */
+  readonly rename: Availability
 }
 
 export interface ContactSummary {
   readonly id: ContactId
-  /** profile name, else card name, else null */
+  /** the person's own name for the contact, else its profile's name, else the name from the card or the
+   *  introduction, else null */
   readonly name: string | null
   /** checked data: URL from profile@1 */
   readonly image: string | null
@@ -114,6 +117,10 @@ export interface ContactDetail extends ContactSummary {
   /** contacts this contact says you share (Trust §5, the contact's star): the claim of the contact,
    *  nothing proven. null = no star of theirs arrived yet, never pretend "empty" */
   readonly sharedContacts: readonly { readonly id: ContactId; readonly name: string | null }[] | null
+  /** the name the person gave the contact on this device (never sent); null without one */
+  readonly ownName: string | null
+  /** the name of the contact's verified profile, as the contact states it; null without a profile */
+  readonly profileName: string | null
   readonly actions: ContactActions
 }
 
@@ -519,6 +526,9 @@ export interface Connectivity {
   /** by contact id: how its relationship is carried; a contact without an entry is not at this carrier */
   readonly carriage: Readonly<Record<string, CarriageMode>>
   readonly lastReceiveAt: number | null
+  /** each open shared-connect invitation's own wire to the carrier, by connection id (absent: none open): whether
+   *  that invitation can be answered through the carrier now */
+  readonly invitations?: Readonly<Record<string, 'connected' | 'connecting' | 'unreachable'>>
   /** the last consistent bundle stays visible (architecture §3.1) */
   readonly projection: 'current' | 'behind'
   /** device clock below the high-water mark (architecture §3.4) */

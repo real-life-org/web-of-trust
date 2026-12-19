@@ -122,10 +122,10 @@ export interface ReportStatus {
 
 export interface TrustCommands {
   // Encounter
-  /** `card`: the card's instance where it is shown with a carrier offer (VTI §1c), else null. Input `card: false`:
-   *  the code leaves this side's card out, a smaller code (the flow decides, `showCardFor`); the scanner then has
-   *  no back-code and the connection completes through the carrier */
-  showCard(input?: { readonly card?: boolean }): IntentHandle<{ qr: string; expiresAt: number; card: CardRef | null }>
+  /** `card`: the card's instance where it is shown with a carrier offer (VTI §1c), else null. `compact`: the same
+   *  invitation without this side's card (a smaller code), where there may be one; the verify flow shows it while
+   *  the invitation's own wire holds, and the full code (the scanner's way back without a network) otherwise */
+  showCard(): IntentHandle<{ qr: string; expiresAt: number; card: CardRef | null; compact?: string | null }>
   /** pure, no commit */
   previewCard(raw: string): Promise<Result<CardPreview>>
   /** `origin`: where the code came in; only a code this device's camera read counts as read in one
@@ -141,7 +141,8 @@ export interface TrustCommands {
    *  preconditions right before the holder and ran nothing: the ceremony is no open one of a responder
    *  (`closed`), the acceptance arrived (`accepted`), its link ended (`expired`), the app is not in front
    *  (`background`) */
-  showBackCode(connection: ConnectionId): IntentHandle<BackShow>
+  /** `link`: the full rendering of the same invitation, scanned after the smaller one; the core takes its card */
+  showBackCode(connection: ConnectionId, link?: string): IntentHandle<BackShow>
   /** the camera of the device that shows a code read the back-code: the proposal is asked like one that
    *  came over the carrier (a `connect-confirm` decision); accepting opens the contact. Not a human act */
   readBackCode(raw: string): Promise<Result<BackRead>>
@@ -154,6 +155,11 @@ export interface TrustCommands {
   /** one class's setting toward the contact (Trust 2780, 2810): the individual switches */
   setClass(contactId: ContactId, cls: TrustClass, setting: ClassSetting): IntentHandle<void>
   removeContact(contactId: ContactId): IntentHandle<void>
+  /** the person's own name for a contact, kept on this device and never sent; null clears it (the name
+   *  shown falls back to the profile's). A name `contactName` does not keep is refused `name-invalid` */
+  renameContact(contactId: ContactId, name: string | null): IntentHandle<void>
+  /** pure: the name as it would be kept (trimmed, normalised), or null where the rule refuses it */
+  contactName(raw: string): string | null
 
   // Decisions
   decide(id: DecisionId, choice: 'accept' | 'decline', options?: { showCandidacy?: boolean }): IntentHandle<void>

@@ -17,6 +17,7 @@ import {
   DetailLine,
   DetailSection,
   MessageIcon,
+  PencilIcon,
   PersonAvatar,
   ReportIcon,
   SendIcon,
@@ -26,6 +27,7 @@ import {
 } from '../../ui/components'
 import { BlockSheet } from './BlockSheet'
 import { CounterSheet } from './CounterSheet'
+import { RenameSheet } from './RenameSheet'
 import { TrustSection } from './TrustSection'
 
 export function ContactDetailScreen({ contactId }: { contactId: ContactId }) {
@@ -45,6 +47,7 @@ export function ContactDetailView({ contact: c, onBack }: { contact: ContactDeta
   const { send } = useNav()
   const [counter, setCounter] = useState(false)
   const [blockSheet, setBlockSheet] = useState<'block' | 'unblock' | null>(null)
+  const [renaming, setRenaming] = useState(false)
   const heading = useRef<HTMLHeadingElement>(null)
   const connectivity = useConnectivity()
   const carriage = connectivity.carriage[c.id]
@@ -84,6 +87,10 @@ export function ContactDetailView({ contact: c, onBack }: { contact: ContactDeta
             <h2 ref={heading} tabIndex={-1} className="m-0 text-xl font-bold tracking-[-0.01em] outline-none">
               {name}
             </h2>
+            {/* the own name differs from what the person calls themselves in their signed profile */}
+            {c.ownName !== null && c.profileName !== null && c.ownName !== c.profileName ? (
+              <p className="m-0 text-sm text-muted-foreground">{f(d.callsThemselves, { name: c.profileName })}</p>
+            ) : null}
             <div className="flex flex-wrap justify-center gap-1.5">
               <VerificationBadge verification={c.verification} size="md" />
               {c.blocked ? <BlockedBadge size="md" /> : <TrustBadge trust={c.trust} withWord />}
@@ -115,6 +122,7 @@ export function ContactDetailView({ contact: c, onBack }: { contact: ContactDeta
             <ActionList
               rows={[
                 ...(c.channel ? [{ icon: <MessageIcon />, label: d.openChat, onClick: () => send({ type: 'open', route: { kind: 'chat', key: `c:${c.id}` } }) }] : []),
+                ...(c.actions.rename.ok ? [{ icon: <PencilIcon />, label: d.rename, onClick: () => setRenaming(true) }] : []),
                 ...(c.actions.verifyAgain.ok && c.verification !== 'incoming' ? [{ icon: <VerifyIcon />, label: d.verifyAgain, onClick: () => send({ type: 'push', route: { kind: 'verify' } }) }] : []),
                 ...(c.actions.unblock.ok ? [{ icon: <BanIcon />, label: t.block.unblockAction, onClick: () => setBlockSheet('unblock') }] : []),
               ]}
@@ -130,6 +138,7 @@ export function ContactDetailView({ contact: c, onBack }: { contact: ContactDeta
           </section>
         </div>
       </div>
+      {renaming ? <RenameSheet contactId={c.id} ownName={c.ownName} shownName={c.name} open onClose={() => setRenaming(false)} fallbackFocus={heading} /> : null}
       {blockSheet ? <BlockSheet contactId={c.id} name={name} mode={blockSheet} open onClose={() => setBlockSheet(null)} fallbackFocus={heading} /> : null}
       {/* mounted while open, whatever the availability does meanwhile (an in-flight counter-step) */}
       {counter || c.actions.counterVerify.ok ? <CounterSheet contactId={c.id} name={name} open={counter} onClose={() => setCounter(false)} fallbackFocus={heading} /> : null}

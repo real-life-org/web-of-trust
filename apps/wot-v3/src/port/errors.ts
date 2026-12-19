@@ -35,6 +35,8 @@ export type RefusalCode =
   // Profile, input, protection
   | 'profile-invalid'
   | 'name-empty'
+  /** a name for a contact the rule does not keep (empty, too long, control characters, nothing visible) */
+  | 'name-invalid'
   | 'mnemonic-invalid'
   | 'mnemonic-checksum'
   | 'passphrase-too-short'
