@@ -2011,16 +2011,28 @@ describe('verify transitions, the connection ceremony without a carrier', () => 
       fb.scanner.source = () => 'BACK'
       fb.send({ type: 'scan' })
       await fb.until('readingBack')
+      let other: Record<string, unknown> | null = null
       if (i === 0) {
+        const D2 = { id: 'd2' as DecisionId, kind: 'connect-confirm', connection: 'e2' as ConnectionId, name: 'Ali', state: 'open', openedAt: 0, expiresAt: null, answers: { card: shownCard!, validUntil: Number.MAX_SAFE_INTEGER } }
+        other = D2
         // the shown code gets another proposal meanwhile: not taken, the read's own ceremony is asked
-        decisions.set(ready([{ id: 'd2' as DecisionId, kind: 'connect-confirm', connection: 'e2' as ConnectionId, name: 'Ali', state: 'open', openedAt: 0, expiresAt: null, answers: { card: shownCard!, validUntil: Number.MAX_SAFE_INTEGER } }] as never, revision(1, 9, 1)))
+        decisions.set(ready([D2] as never, revision(1, 9, 1)))
         await new Promise((r) => setTimeout(r, 0))
         expect(fb.state().name).toBe('readingBack')
       }
+      // the proposal the read opened stands among the decisions, as the port publishes a ceremony and its
+      // decision together; the other proposal stays beside it
+      if (other) decisions.set(ready([other, { ...other, id: 'd1' as DecisionId, connection: 'e1' as ConnectionId, name: 'Bea' }] as never, revision(1, 10, 1)))
       connections.set(ready([conn(state)], revision(1, 3, 1)))
       release()
       await fb.until(to)
-      if (i === 0) expect(fb.state()).toMatchObject({ connection: 'e1', decision: 'd1', name2: 'Bea' })
+      if (i === 0) {
+        expect(fb.state()).toMatchObject({ connection: 'e1', decision: 'd1', name2: 'Bea' })
+        // a bundle published again changes nothing: the read's own ceremony and decision stay asked
+        decisions.set(ready([other, { ...other, id: 'd1' as DecisionId, connection: 'e1' as ConnectionId, name: 'Bea' }] as never, revision(1, 11, 1)))
+        await new Promise((r) => setTimeout(r, 0))
+        expect(fb.state()).toMatchObject({ name: 'connectIncoming', connection: 'e1', decision: 'd1' })
+      }
       if (i === 3 || i === 5) expect(fb.state()).toMatchObject({ code: 'card-invalid' })
       if (i === 4) expect(fb.state()).toMatchObject({ code: 'code-expired' })
       expect(fb.rows()).toContain(rowId)
