@@ -8,7 +8,13 @@ type Holder = Record<string, unknown>
 /** the part of the library's HolderViews these tests read (tests do not import the core library) */
 export interface HolderViews {
   readonly commitSeq: string
-  contacts(): readonly { readonly canMessage: boolean; readonly blocked: boolean }[]
+  contacts(): readonly {
+    readonly id: string
+    readonly canMessage: boolean
+    readonly blocked: boolean
+    readonly aliases: readonly string[]
+    readonly relationships: readonly { readonly id: string; readonly chainedFrom: readonly string[] }[]
+  }[]
   inbox(): readonly { readonly id: string }[]
   groupProvenance(groupId: string): Promise<unknown>
 }
@@ -25,8 +31,8 @@ export const heldViews = {
   receives: new Map<number, number>(),
   /** every takeMessages, with the inbox ids the library still held right after it */
   takes: [] as { who: number; ids: readonly string[]; left: readonly string[] }[],
-  /** every sendMessage and the library's answer */
-  sends: [] as { who: number; ok: boolean; code?: string }[],
+  /** every sendMessage and the library's answer (`digest`: the sent document's, from `message.sent`) */
+  sends: [] as { who: number; ok: boolean; code?: string; digest?: string }[],
   /** runs after the snapshot is made, before the sync gets it: the snapshot is fixed, later commits are not in it */
   afterViews: null as null | ((who: number, v: HolderViews) => Promise<void> | void),
   /** runs at the start of each groupProvenance of a snapshot */
@@ -58,7 +64,7 @@ export function withHeldViews<M extends { createHolder: (...a: never[]) => Promi
       const receive = h.receive as (...a: unknown[]) => Promise<unknown>
       const take = h.takeMessages as (...a: unknown[]) => Promise<unknown>
       const inbox = h.inbox as () => Promise<readonly { id: string }[]>
-      const send = h.sendMessage as (...a: unknown[]) => Promise<{ ok: boolean; code?: string }>
+      const send = h.sendMessage as (...a: unknown[]) => Promise<{ ok: boolean; code?: string; events?: readonly { type: string; digest?: string }[] }>
       // the holder is frozen: a copy of its properties with the wrapped methods
       const ds = Object.getOwnPropertyDescriptors(h)
       for (const d of Object.values(ds)) d.configurable = true
@@ -94,7 +100,8 @@ export function withHeldViews<M extends { createHolder: (...a: never[]) => Promi
       Object.defineProperty(w, 'sendMessage', {
         value: async (...a: unknown[]) => {
           const r = await send(...a)
-          heldViews.sends.push({ who, ok: r.ok, ...(r.code !== undefined ? { code: r.code } : {}) })
+          const digest = r.events?.find((e) => e.type === 'message.sent')?.digest
+          heldViews.sends.push({ who, ok: r.ok, ...(r.code !== undefined ? { code: r.code } : {}), ...(digest !== undefined ? { digest } : {}) })
           return r
         },
       })

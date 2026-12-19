@@ -62,6 +62,10 @@ describe('sync coalescing', () => {
       await hold.pass()
     }
     const received = heldViews.receives.get(1) ?? 0
+    const viewsBefore = heldViews.views.get(1) ?? 0
+    /** B's commits from going online to rest, by their events ('-': none, e.g. a take-over or a hand-over) */
+    const commits: string[] = []
+    ;(heldViews.real.get(1)!.subscribe as (cb: (c: { commitSeq: string; events: readonly { type: string }[] }) => void) => void)((c) => commits.push(c.events.map((e) => e.type).join('+') || '-'))
     w.carrier.setOnline('B', true)
     await vi.waitFor(() => expect(hold.reached).toBe(true))
     await vi.waitFor(() => expect((heldViews.receives.get(1) ?? 0) - received).toBe(N))
@@ -81,5 +85,15 @@ describe('sync coalescing', () => {
     expect(shown).toBe(await seqOf())
     // the library's inbox is empty: every message was taken over and handed back
     expect(await w.B.port.session()?.inboxSize()).toBe(0)
+    // How many builds: the held one; one follow-up that every commit joins until it starts (the burst, the
+    // held build's takeMessages, the hand-overs of B's acks); one more for what commits while that one runs
+    // (its own takeMessages commits again). That one finds nothing to take and commits nothing itself, so a
+    // fourth comes only from a transport report committing while the third runs. Runs here saw two or
+    // three. One build per commit would be as many builds as commits (more than N)
+    const builds = (heldViews.views.get(1) ?? 0) - viewsBefore
+    expect(commits.filter((c) => c === 'message.received')).toHaveLength(N)
+    expect(commits.length).toBeGreaterThan(N)
+    expect(builds).toBeGreaterThanOrEqual(2)
+    expect(builds).toBeLessThanOrEqual(4)
   })
 })

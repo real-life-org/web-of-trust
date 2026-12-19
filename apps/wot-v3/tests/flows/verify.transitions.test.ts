@@ -1158,6 +1158,20 @@ describe('verify transitions, the connection ceremony without a carrier', () => 
     expect(fb.rows()).toEqual(expect.arrayContaining(['previewing.result.back']))
     expect(fb.rows()).toContain('readingBack.result.proposed')
     expect(fb.rows()).toContain('connecting.bundle.complete')
+    // the ceremony itself, apart from the screens, after rest: complete on both sides, each with its contact
+    for (let i = 0; i < 3; i++) {
+      clock.advance(CARRIER_TICK_MS)
+      await settle()
+    }
+    // this meeting's ceremony by the link's id (both sides name it alike); the codes the flows showed meanwhile are others
+    const id = new URLSearchParams(link.slice(link.indexOf('#') + 1)).get('_id')
+    const ceremonyOf = (d: LoopbackDevice) => {
+      const v = d.port.stores.connections.get()
+      return v.status === 'ready' ? v.value.filter((c) => c.id === id).map((c) => ({ role: c.role, status: c.status, contact: c.contactId !== null })) : []
+    }
+    expect(ceremonyOf(A)).toEqual([{ role: 'responder', status: 'complete', contact: true }])
+    expect(ceremonyOf(B)).toEqual([{ role: 'inviter', status: 'complete', contact: true }])
+    expect(fa.state()).toMatchObject({ name: 'success', name2: 'Bea' })
   }, 60_000)
 
   it('one invitation, two renderings: the full code first, the smaller one while its own wire holds, the full one again on a loss or after the grace until the wire holds again, and for good on "connect without internet"', async () => {

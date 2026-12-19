@@ -13,7 +13,8 @@ import { virtualClock } from '../../src/platform/fake'
 import { verify, verifyStart, type VerifyEvent, type VerifyState } from '../../src/flows/verify'
 import { createFlowRunner, type FlowRunner } from '../../src/hooks/flow-runner'
 import { bundleEvent, verifyExecutor, verifyLifetime } from '../../src/hooks/verify'
-import { incomingEntries } from '../../src/hooks/incoming'
+import { flowAsks, incomingEntries, incomingExecutor } from '../../src/hooks/incoming'
+import { incoming, incomingStart, type IncomingEvent, type IncomingState } from '../../src/flows/incoming'
 import { LOOPBACK_PHRASES, loopbackDevice, type LoopbackDevice } from '../../harness/loopback'
 import { mediatorDouble, phoneNet } from '../../harness/mediator-double'
 import { gate, heldViews } from './hold-holder-views'
@@ -104,6 +105,8 @@ function flow(d: LoopbackDevice, port: AppPort = d.port) {
   return {
     state: () => r.get(),
     rows: () => r.rows,
+    subscribe: (cb: () => void) => r.subscribe(cb),
+    send: (e: VerifyEvent) => r.send(e),
     async until(name: VerifyState['name']) {
       for (let i = 0; i < 400; i++) {
         if (r.get().name === name) return r.get()
@@ -119,6 +122,67 @@ const cardOf = (s: VerifyState): Card => {
   const c = (s as { card?: Card | null }).card
   if (!c) throw new Error(`no card in ${s.name}`)
   return c
+}
+
+/** The shell's queue of incoming questions beside the verify flow, as `useIncoming` (hooks/incoming.ts) and
+ *  Shell.tsx run it: the incoming machine over the device's decisions, the card the flow shows (only in
+ *  `ready`/`showing`) left out, held while the flow asks itself (`flowAsks`). A change of the flow is applied
+ *  after a turn, as a render would: the decisions with the new card first, then the hold, in the order of the
+ *  hook's effects. `shownStates`: the queue's state after each such step, what the shell would show. Within
+ *  the step at which the flow leaves `ready`, the machine passes through `asking` (the decisions without the
+ *  card come before the hold) and is held again in the same step. */
+function shellQueue(d: LoopbackDevice, f: ReturnType<typeof flow>) {
+  const r: FlowRunner<IncomingState, IncomingEvent> = createFlowRunner(incoming, incomingStart(d.platform.clock.now()), incomingExecutor(d.port, d.platform), d.platform)
+  const shownBy = (v: VerifyState | null): CardRef | null => (v && (v.name === 'ready' || v.name === 'showing') ? ((v as { card?: { card?: CardRef | null } | null }).card?.card ?? null) : null)
+  let verify: VerifyState | null = f.state()
+  let shown = shownBy(verify)
+  let held: boolean | null = null
+  const states: string[] = []
+  const push = () => {
+    const entries = incomingEntries(d.port, shown)
+    if (entries) r.send({ type: 'decisions', entries, now: d.platform.clock.now() })
+  }
+  const render = () => {
+    const next = shownBy(verify)
+    if (next !== shown) {
+      shown = next
+      push()
+    }
+    const h = flowAsks(verify)
+    if (h !== held) {
+      held = h
+      r.send({ type: 'hold', on: h })
+    }
+    states.push(r.get().name)
+  }
+  d.port.stores.decisions.subscribe(() => {
+    push()
+    states.push(r.get().name)
+  })
+  d.port.stores.contacts.subscribe(push)
+  let due = false
+  f.subscribe(() => {
+    verify = f.state()
+    if (due) return
+    due = true
+    setTimeout(() => {
+      due = false
+      render()
+    }, 0)
+  })
+  push()
+  render()
+  return {
+    state: () => r.get(),
+    rows: () => r.rows,
+    shown: () => shown,
+    shownStates: () => states,
+    /** the verify screen closes */
+    close() {
+      verify = null
+      render()
+    },
+  }
 }
 
 describe('a shown code returns before the sync after its done', () => {
@@ -144,16 +208,14 @@ describe('a shown code returns before the sync after its done', () => {
     expect(cardOf(fb.state()).card).toBe(card.card)
   }, 60_000)
 
-  it('(13) an answer to the new code while the read model is still old: asked once, in the flow that shows the code', async () => {
+  it('(13) an answer to the new code while the read model is still old: asked once, in the verify flow; the shell\'s queue of incoming questions never asks it', async () => {
     const w = await world('shared-connect')
     const hold = w.holdClosing()
     const fb = flow(w.B)
     await fb.until('ready')
     await vi.waitFor(() => expect(hold.reached).toBe(true))
     const card = cardOf(fb.state())
-    // what the shell's queue of incoming questions would hold at every publication, beside the flow showing the code
-    const queue: number[] = []
-    w.B.port.stores.decisions.subscribe(() => queue.push((incomingEntries(w.B.port, card.card) ?? []).length))
+    const queue = shellQueue(w.B, fb)
     const real = heldViews.real.get(w.b)!
     const ceremony = async () => JSON.stringify(((await (real.sharedConnect as () => Promise<readonly { id: string }[]>)()).find((v) => v.id === card.card)) ?? null)
     const before = await ceremony()
@@ -168,11 +230,22 @@ describe('a shown code returns before the sync after its done', () => {
     await fb.until('connectIncoming')
     await w.settle()
     expect(fb.state()).toMatchObject({ name: 'connectIncoming', name2: 'Al' })
-    // asked once, by the flow; the queue beside it never held it
+    // the verify flow left `ready`: the shell no longer leaves the card out, the queue is held instead
+    expect(queue.shown()).toBeNull()
+    expect(queue.state().name).toBe('idle')
+    // accepted in the flow; then the flow closes and the queue is released
+    fb.send({ type: 'accept' })
+    await fb.until('success')
+    await w.settle()
+    queue.close()
+    await w.settle()
+    // asked once, by the flow; the queue beside it never showed a question and confirmed nothing
     expect(fb.rows().filter((r) => r === 'ready.bundle.proposed')).toHaveLength(1)
-    expect(decisionsOf(w.B).filter((d) => d.kind === 'connect-confirm')).toHaveLength(1)
-    expect(queue.length).toBeGreaterThan(0)
-    expect(queue.every((n) => n === 0)).toBe(true)
+    expect(queue.shownStates().length).toBeGreaterThan(2)
+    expect(queue.shownStates().filter((n) => n === 'asking')).toEqual([])
+    expect(queue.rows().filter((r) => r === 'asking.confirm')).toEqual([])
+    expect(queue.state().name).toBe('idle')
+    expect(decisionsOf(w.B).filter((d) => d.kind === 'connect-confirm' && d.state === 'open')).toEqual([])
   }, 60_000)
 
   it('(14, offline) a phone without a carrier: the full code of the same invitation, while that sync is held and after it', async () => {

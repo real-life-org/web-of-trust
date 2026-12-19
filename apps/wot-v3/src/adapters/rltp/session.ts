@@ -430,8 +430,11 @@ async function build(deps: SessionDeps, r: { store: HolderStore; app: AppDb; sea
       // Every view from one read of the store (`holder.views()`), all at the commit `a`: views and the events
       // taken over (`pending` up to `a`) are one state, so no second read checks for a commit in between. A
       // later commit is not lost: the subscriber keeps its events in `pending` and asks for a sync, which
-      // runs after this one (`nextSync` is cleared before this run reads). The bundle may be outdated once
-      // published; what it starts (carry, sendHeld) is decided again by the library at the act.
+      // runs after this one (`nextSync` is cleared before this run reads). The serial take-over keeps the
+      // published bundles from running backwards; it does not keep a bundle current with the holder, which
+      // may have committed meanwhile. What the bundle starts works on that state: sendHeld starts acts the
+      // library decides again, carry hands its contacts to the carrier, which plans from them (instances,
+      // chained relationships and their ack states); the follow-up sync brings the newer state.
       // The whole computation, provenance included, runs in one gate call: the end of the opening waits for
       // it, and the snapshot is dropped with it (only the derived views are kept, `lastViews`).
       const { a, contacts, prompts, inbox, statusViews, profile, connections, relayed, groups, pendingJoins, provenance } = await gate.run(async (h) => {
