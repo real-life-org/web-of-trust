@@ -7,9 +7,11 @@
 // models and 1:1 messages (send with held drafts, inbox take-over, sender status); reporting and
 // blocking follow (TODO.md).
 
+import { sharedConnect as sc } from '@real-life/trust-protocol'
 import type { RetryPolicy } from '@real-life/trust-protocol'
 import type {
   ActId,
+  CardRef,
   AppEvent,
   AppPort,
   AppStores,
@@ -174,10 +176,10 @@ export function createRltpPort(deps: RltpDeps): RltpPort {
       if (s) {
         const sync = () => {
           const c = s.carriage.get()
-          connectivity.set({ ...connectivity.get(), ...deps.transport.status.get(), queued: s.queued.get(), open: c.open, carriage: c.contacts, lastReceiveAt: c.lastReceiveAt })
+          connectivity.set({ ...connectivity.get(), ...deps.transport.status.get(), queued: s.queued.get(), open: c.open, carriage: c.contacts, lastReceiveAt: c.lastReceiveAt, invitations: s.invitations.get() })
         }
         sync()
-        const offs = [deps.transport.status.subscribe(sync), s.queued.subscribe(sync), s.carriage.subscribe(sync)]
+        const offs = [deps.transport.status.subscribe(sync), s.queued.subscribe(sync), s.carriage.subscribe(sync), s.invitations.subscribe(sync)]
         unwatchTransport = () => {
           for (const off of offs) off()
         }
@@ -221,7 +223,13 @@ export function createRltpPort(deps: RltpDeps): RltpPort {
   const later = <T>(): Promise<Result<T>> => Promise.resolve(NOT_SUPPORTED as Result<T>)
 
   const trust: TrustCommands = {
-    showCard: (input) => withSession((s) => s.intent('showCard', 'encounter', 'showCard', input?.card === false ? { card: false } : {})),
+    showCard: () =>
+      withSession((s) => {
+        const h = s.intent<{ qr: string; expiresAt: number; card: CardRef | null }>('showCard', 'encounter', 'showCard', {})
+        // the same invitation without the card, as the library renders it (null where there may be none)
+        const done = h.done.then(async (r) => (r.ok ? { ...r, value: { ...r.value, compact: await sc.compactLink(r.value.qr) } } : r))
+        return { ...h, done }
+      }),
     previewCard: async (raw) => (session ? session.previewCard(raw) : (LOCKED as Result<never>)),
     confirmCard(raw, origin) {
       return withSession((s) => {
@@ -236,7 +244,7 @@ export function createRltpPort(deps: RltpDeps): RltpPort {
         return s.intent('confirmCard', 'encounter', `confirmCard|${raw.trim()}`, { card, role }, { role, name, knownContact: null, self: false })
       })
     },
-    showBackCode: (connection) => withSession((s) => s.intent('showBackCode', 'encounter', `showBackCode|${connection}`, { connection })),
+    showBackCode: (connection, link) => withSession((s) => s.intent('showBackCode', 'encounter', `showBackCode|${connection}${typeof link === 'string' ? '|card' : ''}`, { connection, ...(typeof link === 'string' ? { link } : {}) })),
     readBackCode: async (raw) => (session ? session.readBackCode(raw) : (LOCKED as Result<never>)),
     async sentCardFor(contactId) {
       const qr = session ? await session.sentCard(contactId) : null

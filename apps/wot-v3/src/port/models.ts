@@ -519,6 +519,9 @@ export interface Connectivity {
   /** by contact id: how its relationship is carried; a contact without an entry is not at this carrier */
   readonly carriage: Readonly<Record<string, CarriageMode>>
   readonly lastReceiveAt: number | null
+  /** each open shared-connect invitation's own wire to the carrier, by connection id (absent: none open): whether
+   *  that invitation can be answered through the carrier now */
+  readonly invitations?: Readonly<Record<string, 'connected' | 'connecting' | 'unreachable'>>
   /** the last consistent bundle stays visible (architecture §3.1) */
   readonly projection: 'current' | 'behind'
   /** device clock below the high-water mark (architecture §3.4) */
