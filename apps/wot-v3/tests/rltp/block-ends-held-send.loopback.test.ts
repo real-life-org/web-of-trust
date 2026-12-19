@@ -9,71 +9,46 @@ import type { ContactId, Conversation, ConversationItem, Loadable, MessageItem, 
 import { virtualClock } from '../../src/platform/fake'
 import { LOOPBACK_PHRASES, loopbackDevice, memoryCarrier, type LoopbackDevice } from '../../harness/loopback'
 import { conversationOf, contactsOf, meetAgain, onlyContact, secondCeremony, world as twoMeetings } from './re-meet.world'
+import { heldViews } from './hold-holder-views'
 
-/** a hold point in A's sync: armed by a contacts() read that shows a contact who can be written to, it holds
- *  the next profile() read (the sync's fence) after its value is read, so a commit there is not in the sync */
-const fence = vi.hoisted(() => ({
-  holder: null as null | Record<string, unknown>,
-  armed: false,
+vi.mock('@real-life/trust-protocol', async (orig) => (await import('./hold-holder-views')).withHeldViews(await orig()))
+
+type Contact = { readonly id: string; readonly aliases: readonly string[]; readonly blocked: boolean; readonly canMessage: boolean }
+/** Hold points in A's sync, over its one read of the holder (`holder.views()`): `hold` after a read that shows a
+ *  contact who can be written to (the state is read, nothing of it taken over or sent yet), `before` before the
+ *  next read, `afterReceive` after each receive of A. A is the first holder made after `reset()`; `real` its own
+ *  contacts(), unwrapped */
+const fence = {
+  who: -1,
   hold: null as null | Promise<void>,
   reached: false,
-  /** the holder's own contacts(), unwrapped */
-  real: null as null | (() => Promise<readonly Contact[]>),
-  /** holds the holder's next sync before it reads anything (its first profile() read), until it resolves */
   before: null as null | Promise<void>,
   beforeReached: false,
-  /** runs after each receive of the holder, before its result returns */
   afterReceive: null as null | (() => Promise<void>),
-}))
-type Contact = { readonly id: string; readonly aliases: readonly string[]; readonly blocked: boolean; readonly canMessage: boolean }
-
-vi.mock('@real-life/trust-protocol', async (orig) => {
-  const real = (await orig()) as { createHolder: (...a: never[]) => Promise<unknown> }
-  return {
-    ...real,
-    createHolder: async (...args: never[]) => {
-      const h = (await real.createHolder(...args)) as Record<string, unknown>
-      const contacts = h.contacts as () => Promise<readonly Contact[]>
-      const profile = h.profile as () => Promise<unknown>
-      const receive = h.receive as (...a: unknown[]) => Promise<unknown>
-      // the holder is frozen: a copy of its properties with the wrapped methods
-      const ds = Object.getOwnPropertyDescriptors(h)
-      for (const d of Object.values(ds)) d.configurable = true
-      const w = Object.defineProperties({}, ds) as Record<string, unknown>
-      Object.defineProperty(w, 'contacts', {
-        value: async () => {
-          const v = await contacts()
-          if (fence.holder === w && fence.hold && v.some((c) => c.canMessage && !c.blocked)) fence.armed = true
-          return v
-        },
-      })
-      Object.defineProperty(w, 'receive', {
-        value: async (...a: unknown[]) => {
-          const r = await receive(...a)
-          if (fence.holder === w) await fence.afterReceive?.()
-          return r
-        },
-      })
-      Object.defineProperty(w, 'profile', {
-        value: async () => {
-          if (fence.holder === w && fence.before && !fence.beforeReached) {
-            fence.beforeReached = true
-            await fence.before
-          }
-          const v = await profile()
-          if (fence.holder === w && fence.armed && fence.hold && !fence.reached) {
-            fence.reached = true
-            await fence.hold
-          }
-          return v
-        },
-      })
-      fence.holder ??= w
-      fence.real ??= contacts
-      return Object.freeze(w)
-    },
-  }
-})
+  real: () => (heldViews.real.get(fence.who)!.contacts as () => Promise<readonly Contact[]>)(),
+  reset() {
+    heldViews.keepOut = null
+    fence.who = heldViews.created
+    fence.hold = null
+    fence.reached = false
+    fence.before = null
+    fence.beforeReached = false
+    fence.afterReceive = null
+  },
+}
+heldViews.beforeViews = async (who) => {
+  if (who !== fence.who || !fence.before || fence.beforeReached) return
+  fence.beforeReached = true
+  await fence.before
+}
+heldViews.afterViews = async (who, v) => {
+  if (who !== fence.who || !fence.hold || fence.reached || !v.contacts().some((c) => c.canMessage && !c.blocked)) return
+  fence.reached = true
+  await fence.hold
+}
+heldViews.afterReceive = async (who) => {
+  if (who === fence.who) await fence.afterReceive?.()
+}
 
 const T0 = Date.parse('2026-10-15T13:30:00-07:00')
 
@@ -87,14 +62,7 @@ const messages = (d: LoopbackDevice, id: ContactId): MessageItem[] =>
 
 /** A and B, and with `third` C, on the in-memory carrier; A's holder is the one the fence holds */
 async function world(third = false) {
-  fence.holder = null
-  fence.real = null
-  fence.armed = false
-  fence.hold = null
-  fence.reached = false
-  fence.before = null
-  fence.beforeReached = false
-  fence.afterReceive = null
+  fence.reset()
   const carrier = memoryCarrier()
   const clock = virtualClock(T0, 'America/Los_Angeles')
   const A = await loopbackDevice({ carrier, id: 'A', name: 'Al', words: LOOPBACK_PHRASES[0], clock, seed: 13 })
@@ -189,7 +157,7 @@ describe('a block ends the wait of a held message, whenever it falls', () => {
     expect(await block.journaled).toBe(true)
     let after!: () => void
     fence.before = new Promise<void>((r) => (after = r))
-    await vi.waitFor(async () => expect((await fence.real!()).some((c) => c.blocked)).toBe(true))
+    await vi.waitFor(async () => expect((await fence.real()).some((c) => c.blocked)).toBe(true))
     // the library holds the block, the app does not show it yet: the send is taken, and the library refuses it
     const early = w.A.port.trust.send(`c:${id}`, 'before the app knew', 'after-1')
     expect(await early.journaled).toBe(true)
@@ -233,11 +201,7 @@ describe('a block ends the wait of a held message, whenever it falls', () => {
  *  meeting exists apart from the known contact K and cannot be written to yet; a message to F waits, K is blocked.
  *  The library joins F into K (6a.4) only after the recognition over the carrier, once both are online */
 async function secondMeeting() {
-  fence.holder = null
-  fence.real = null
-  fence.before = null
-  fence.beforeReached = false
-  fence.afterReceive = null
+  fence.reset()
   const w = await twoMeetings()
   await meetAgain(w.A, w.B, w.settle)
   await w.pass(60_000)
@@ -268,11 +232,11 @@ describe('a block ends the wait under every id the app knows of the person', () 
     // recognition travels meanwhile)
     let release!: () => void
     fence.afterReceive = async () => {
-      if (fence.before || !(await fence.real!()).some((c) => c.id === fresh && c.canMessage)) return
+      if (fence.before || !(await fence.real()).some((c) => c.id === fresh && c.canMessage)) return
       fence.before = new Promise<void>((r) => (release = r))
     }
     w.online(true)
-    const joined = async () => (await fence.real!()).some((c) => c.id === known && c.aliases.includes(fresh))
+    const joined = async () => (await fence.real()).some((c) => c.id === known && c.aliases.includes(fresh))
     await passHeld(joined)
     expect(fence.beforeReached).toBe(true)
     expect(await joined()).toBe(true)
@@ -291,27 +255,35 @@ describe('a block ends the wait under every id the app knows of the person', () 
   }, 120_000)
 
   it('the limit of the rule: before the recognition the second meeting is a relationship of its own (RLTP-TRU-6820), so a message waiting for it goes out although the person is blocked under the known id', async () => {
-    const { w, fresh, messagesOf } = await secondMeeting()
-    // the first document of B that makes F writable is the last one A receives: both phones lose the network in
-    // that receive, before anything of the recognition can arrive
-    let cut = false
-    fence.afterReceive = async () => {
-      if (cut || !(await fence.real!()).some((c) => c.id === fresh && c.canMessage)) return
-      cut = true
-      w.online(false)
-    }
-    w.online(true)
-    for (let i = 0; i < 24 && !cut; i++) {
-      w.clock.advance(CARRIER_TICK_MS)
+    const { w, known, fresh, messagesOf } = await secondMeeting()
+    // the recognition's documents (the continuity probe and mapping, Trust 6a) stay with both holders: whatever
+    // else travels, nothing can join F into K. Not a cut of the network at some moment: documents already on
+    // their way (a collection being taken) would still arrive after it
+    const recognition = (e: { readonly type: string }) => /\/continuity-(probe|mapping)\//.test(e.type)
+    heldViews.keepOut = (who, e) => (who === fence.who || who === fence.who + 1) && recognition(e)
+    const handedBefore = [...heldViews.handed.values()].flat().filter((t) => recognition({ type: t }))
+    const sends = heldViews.sends.length
+    try {
+      w.online(true)
+      const writable = async () => (await fence.real()).some((c) => c.id === fresh && c.canMessage)
+      for (let i = 0; i < 24 && !(await writable()); i++) {
+        w.clock.advance(CARRIER_TICK_MS)
+        await w.settle()
+      }
       await w.settle()
+      // at the holder first: F stands on its own (its own id, no alias), can be written to, is not blocked; K is
+      // blocked and holds nothing of F
+      const atHolder = await fence.real()
+      expect(atHolder.find((c) => c.id === fresh)).toMatchObject({ aliases: [], canMessage: true, blocked: false })
+      expect(atHolder.find((c) => c.id === known)).toMatchObject({ aliases: [], blocked: true })
+      expect([...heldViews.handed.values()].flat().filter((t) => recognition({ type: t }))).toEqual(handedBefore)
+      // the app shows the same
+      expect(contactsOf(w.A).find((c) => c.id === fresh)?.aliases).toEqual([])
+      // the waiting message went out: the library took its send, and the line shows it on its way
+      expect(heldViews.sends.slice(sends).filter((x) => x.who === fence.who)).toEqual([{ who: fence.who, ok: true, digest: expect.any(String) }])
+      expect(messagesOf(fresh).map(([text, d]) => [text, (d as { phase: string }).phase])).toEqual([['Held for now', expect.stringMatching(/^(submitted|accepted|delivered)$/)]])
+    } finally {
+      heldViews.keepOut = null
     }
-    expect(cut).toBe(true)
-    await w.settle()
-    await w.settle()
-    // F stands on its own and can be written to; K is blocked
-    expect(contactsOf(w.A).find((c) => c.id === fresh)?.aliases ?? null).toEqual([])
-    expect((await fence.real!()).find((c) => c.id === fresh)).toMatchObject({ canMessage: true, blocked: false })
-    // the waiting message's act is taken: it is on its way (queued while offline), not held
-    expect(messagesOf(fresh).map(([text, d]) => [text, (d as { phase: string }).phase])).toEqual([['Held for now', 'queued']])
   }, 120_000)
 })

@@ -120,17 +120,16 @@ The result:
   - Counters: `store.read`, `store.read.opened` (the blob decrypted, not served from the kept plain text),
     `store.parse`, `store.commit`, `store.commit.chars`, `app.readAll` (also reads served from memory;
     `app.get` is not counted), `app.write`, `holder.call` (write-gate calls, `gate.run`, not holder
-    methods), `sync`, `sync.attempt`, `sync.retry` (an attempt whose fence moved), `sync.pendingOut` (open
-    messages per attempt), `sync.holderReads` (the holder methods an attempt read its views with: profile
-    twice, contacts, prompts, inbox, sharedConnect, groups, pendingJoins, one deliveryStatus per open
-    message, one groupProvenance per group), `project`, `publish`.
+    methods), `sync`, `sync.attempt` (a sync that read the holder), `sync.pendingOut` (open messages per
+    attempt), `sync.holderReads` (the snapshots an attempt read its views from: one `holder.views()`, all
+    views, delivery statuses and group provenance from it), `project`, `publish`.
   - Spans (count and total time): `store.read`, `store.commit`, `holder.call`, `act`, `sync`, `sync.views`
-    (the view reads up to the fence), `sync.wait` (from a caller asking for a sync until the sync starts:
+    (the snapshot and every view computed from it), `sync.wait` (from a caller asking for a sync until the sync starts:
     the serial queue and the wait for the holder to be quiet; a caller joining a sync already asked for
     has its own), `finish.write` (an act committed in the library waits in the serial queue and writes its
-    projections and `done`), `finish.sync` (the result is durable and waits for the sync before it returns),
-    `finish.after` (what runs after that sync before the result returns; for the code the announcement at
-    the carrier), `card.compact` (the compact link of the code, computed after the act's result),
+    projections and `done`), `finish.sync` (the result is durable and waits for the sync before it returns;
+    not for the code, which starts that sync and returns without waiting for it), `finish.after` (what runs
+    after that before the result returns; for the code the announcement at the carrier), `card.compact` (the compact link of the code, computed after the act's result),
     `project`, `publish`, `app.write`.
   - Counters count what started, spans what ended: at `done` the two can differ.
 

@@ -190,3 +190,18 @@ export function watchVisibility(doc: Pick<Document, 'visibilityState' | 'addEven
   doc.addEventListener('visibilitychange', on)
   return { hidden: () => hidden, stop: () => doc.removeEventListener('visibilitychange', on) }
 }
+
+/** The counts of a measurement from the page's query: whole numbers within their bounds, the defaults where a
+ *  parameter is absent. A value that is no whole number (a fraction, a word, Infinity) or out of bounds is
+ *  refused with the parameter's name: a run sized by it would not be the run its result describes. */
+export function measureCounts(q: URLSearchParams): { peers: number; msgs: number; pending: number } {
+  const count = (name: string, fallback: number, min: number, max: number): number => {
+    const raw = q.get(name)
+    if (raw === null) return fallback
+    const n = /^\d+$/.test(raw) ? Number(raw) : NaN
+    if (!Number.isSafeInteger(n) || n < min || n > max) throw new Error(`${name}=${raw}: a whole number from ${min} to ${max} is expected`)
+    return n
+  }
+  const peers = count('peers', 8, 1, 500)
+  return { peers, msgs: count('msgs', 10, 0, 1000), pending: count('pending', 0, 0, peers) }
+}
