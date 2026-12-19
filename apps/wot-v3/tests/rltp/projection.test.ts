@@ -90,6 +90,25 @@ describe('rltp projection: contacts of the connection ceremony', () => {
     expect(cem).toMatchObject({ verification: 'mutual', channel: true, metAt: T - 42, actions: { giveTrust: { ok: true } } })
   })
 
+  it('names: the own name first, the profile and the own name named apart; another app\'s party by its own name; a blocked contact keeps the own name', () => {
+    const m = project(input([], {
+      contacts: [
+        contact('bea', { displayName: 'Mama', petname: 'Mama', profileName: 'Maria' }),
+        contact('cem', { displayName: 'Cem', profileName: 'Cem' }),
+      ],
+      connections: [connection('e-7', { name: null, petname: 'Kim' }), connection('e-8', { name: null })],
+    }))
+    expect(m.contactDetails.get('bea')).toMatchObject({ name: 'Mama', ownName: 'Mama', profileName: 'Maria', actions: { rename: { ok: true } } })
+    expect(m.contactDetails.get('cem')).toMatchObject({ name: 'Cem', ownName: null, profileName: 'Cem' })
+    expect(m.contactDetails.get('connect:e-7')).toMatchObject({ name: 'Kim', ownName: 'Kim', profileName: null, channel: false, actions: { rename: { ok: true } } })
+    expect(m.contacts.find((c) => c.id === 'connect:e-7')?.name).toBe('Kim')
+    // another app's party without any name: none, so the success asks for one
+    expect(m.contactDetails.get('connect:e-8')).toMatchObject({ name: null, ownName: null })
+    // blocked: the profile shown is the one booked before the block, the own name stays first
+    const b = project(input([], { contacts: [contact('bea', { displayName: 'Mama', petname: 'Mama', profileName: 'Maria', blocked: true, canMessage: false })], shown: { bea: { name: 'Maria (before)' } } as never }))
+    expect(b.contactDetails.get('bea')).toMatchObject({ name: 'Mama', ownName: 'Mama', profileName: null })
+  })
+
   it('a complete ceremony whose counterpart gave no card (another app) is a contact without a channel: listed with its class, no conversation, no trust', () => {
     const m = project(input([], { connections: [connection('e-3'), connection('e-4', { met: false, theirChannel: null, name: 'Kay', status: 'complete' }), connection('e-5', { status: 'declined' })] }))
     const ids = m.contacts.map((c) => c.id)

@@ -14,6 +14,7 @@ export { useIntents, useInterruptedEncounters, useCounterVerify, useDecline, use
 export { useDraft, codePoints, clipText, MAX_MESSAGE_CODE_POINTS } from './messages'
 export type { Draft } from './messages'
 export { useReport, useReportMail, useBlock, reportExecutor, MAX_REPORT_MESSAGES, REPORT_ADDRESS } from './report'
+export { useRename } from './rename'
 export type { ReportFlow, ReportState, ReportEvent } from './report'
 export { useLogin, useLogins, createLoginRunner, loginCanRetry, loginShared } from './login'
 export type { LoginFlow, LoginState, LoginEvent, LoginGive, LoginChoice, LoginUnopened } from './login'

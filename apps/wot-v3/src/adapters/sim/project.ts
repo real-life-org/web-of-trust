@@ -256,6 +256,7 @@ const ACTIONS: ContactActions = {
   block: NOT_SUPPORTED,
   unblock: NOT_SUPPORTED,
   remove: NOT_SUPPORTED,
+  rename: NOT_SUPPORTED,
 }
 
 /** Sort: most recent activity first; stable by name. */
@@ -317,6 +318,8 @@ export function project(state: WorldState, rev: Revision, timeZone: string): Bun
       lastMetAt: metAt,
       sharedGroups: null,
       sharedContacts: null,
+      ownName: null,
+      profileName: null,
       // the sim gives trust (port.ts `giveTrust`): offered as the real adapter offers it, not to a blocked
       // contact and not twice
       actions: { ...ACTIONS, giveTrust: summary.blocked ? { ok: false, reason: 'blocked' } : given ? { ok: false, reason: 'already-done' } : { ok: true } },

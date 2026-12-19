@@ -329,6 +329,8 @@ export const en = {
     trustPerson: 'Trust {name}',
     trustNotNow: 'Not now',
     openChat: 'Open chat',
+    nameFirstLabel: 'What is this person\'s name?',
+    nameFirstNote: 'The other app sent no name. Only on this device; you can change it later.',
     recognized: 'Met again · recognized',
   },
   // one confirmation of a person for both roles (handshake UX 2.5, E4, E10)
@@ -349,6 +351,8 @@ export const en = {
     actions: 'Actions',
     sharedGroups: 'Shared groups',
     sharedContacts: 'Contacts in common',
+    rename: 'Change name',
+    callsThemselves: 'calls themselves {name}',
     sharedContactsSub: 'As {name} states it; nothing is proven by it.',
     'ver.mutual': 'You confirmed each other on {date}.',
     'ver.mutualSub': 'One encounter, both confirmations.',
@@ -407,6 +411,15 @@ export const en = {
     offBody: 'You share nothing new with {name} any more: no profile, no shared groups. What {name} already knows stays.',
     offConfirm: 'Withdraw',
     failed: 'That did not go through. Please try again.',
+  },
+  rename: {
+    title: 'Your name for this contact',
+    body: 'Only on this device. It is never sent, and it does not change what the person calls themselves.',
+    field: 'Name',
+    invalid: 'This name cannot be used: up to 64 characters, at least one visible.',
+    failed: 'The name could not be saved. Please try again.',
+    save: 'Save',
+    remove: 'Remove your name',
   },
   block: {
     badge: 'blocked',
