@@ -88,11 +88,40 @@ context, so over the LAN address use `adb reverse tcp:5273 tcp:5273` and open
 ### Gesture measurement on a device
 
 `harness.html?measure=gestures` runs the scenario of `tests/rltp/perf.bench.test.ts` in the browser it is
-opened in: phone A meets `peers` people (default 8) over the connection ceremony and the mediator double,
-`msgs` messages (default 10) each way per contact, then shows its code, gives trust and sends a message three
-times each, and shows per gesture the time to its result and the longest block of the main thread. The
-loopback devices (in-memory IndexedDB), real WebCrypto and the real library. On a phone as for the unlock
-measurement: `pnpm dev`, `adb reverse tcp:5273 tcp:5273`, open
+opened in, with the real adapter, the real library and real WebCrypto: phone A meets `peers` people
+(default 8) over the connection ceremony and the mediator double, `msgs` messages (default 10) each way per
+contact. Then the first `pending` people (default 0) go offline and A writes each of them 3 more messages,
+which the mediator takes and nobody delivers. Before anything is measured the page checks the stock of A
+from its read models (contact count; per conversation the messages received, sent and not delivered) and
+stops with an error if it differs from what the run built. Then A shows its code, gives trust and sends a
+message, five times each (trust and message go to different contacts, the online ones first; a run marked
+`(offline)` went to an offline one).
+
+`idb=real` (the default) runs A on the browser's IndexedDB and deletes the databases A created after the
+run, also after a failure; the result says what the deletion did. `idb=fake` runs A in memory
+(fake-indexeddb). The other phones are always in memory.
+
+The result:
+
+- the stock check, the number of A's own messages not delivered before measuring (by delivery phase), and
+  the size of A's state (the JSON text of the last holder commit before measuring)
+- per gesture median, minimum, maximum and each value of `done` (time to the command's result), the longest
+  block of the main thread, and for the code `visible`: until the real `QrCode` component rendered the code
+  and two animation frames passed. Trust and message have no screen here: they are measured until `done`
+- per run what the adapter of A did (probe `src/adapters/rltp/perf.ts`), once until `done` and once until all
+  phones came to rest (`done` included; `nothing more` when nothing followed). Counters: `store.read`,
+  `store.read.opened` (the blob decrypted, not served from the kept plain text), `store.parse`,
+  `store.commit`, `store.commit.bytes`, `app.readAll`, `app.write`, `holder.call`, `sync`, `sync.retry`,
+  `project`, `publish`. Spans (count and total time): `store.read`, `store.commit`, `holder.call`, `act`,
+  `sync`, `sync.views`, `project`, `publish`, `app.write`. Spans overlap and run side by side: a sync
+  contains its view reads, its projection and its publish, a holder call contains the store reads it awaits,
+  and several holder calls run at once, so their totals can exceed the time of the gesture.
+
+All phones run on one main thread: the time of a gesture includes the work of the other phones meanwhile
+(delivery, receipt). Not measured: the app's screens for trust and message, and a real mediator over a
+real network.
+
+On a phone as for the unlock measurement: `pnpm dev`, `adb reverse tcp:5273 tcp:5273`, open
 `http://localhost:5273/harness.html?measure=gestures`.
 
 ### Scenario player

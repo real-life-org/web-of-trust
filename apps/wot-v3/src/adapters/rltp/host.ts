@@ -12,6 +12,7 @@ import { appDbName, holderDbName, HolderCloseTimeout, openSession, UnclosedOpeni
 import type { SingleWriter } from './single-writer'
 import { shareTransport, type Transport } from './transport'
 import type { MediatorCarrier } from './carrier-mediator'
+import type { PerfProbe } from './perf'
 
 /** a refused stored state's cause, by the library's code: only codec-type-uri and codec-newer name a
  *  version; codec-unknown is a format this version does not know; shape and not-json are damage */
@@ -38,6 +39,8 @@ export interface RltpHostDeps {
   /** where the adapter records what it met (codes only, architecture §2.6) */
   readonly diagnostics?: Pick<DiagnosticStore, 'record'>
   readonly lifecycle?: { onState(cb: (s: 'active' | 'background') => void): () => void; current?(): 'active' | 'background' }
+  /** the measuring probe of the harness (perf.ts), handed to every session */
+  readonly perf?: PerfProbe
   /** the current session's models, null when no session is current (stores to LOADING, S5) */
   publish(models: ReadModels | null): void
   emit(e: AppEvent): void
@@ -219,6 +222,7 @@ export function rltpHolderHost(deps: RltpHostDeps): HolderHost & { current(): Se
         else diagnosed.push(e)
       },
       ...(deps.lifecycle ? { lifecycle: deps.lifecycle } : {}),
+      ...(deps.perf ? { perf: deps.perf } : {}),
       publish: (m) => {
         if (self && current === self) deps.publish(m)
       },

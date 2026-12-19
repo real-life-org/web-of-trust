@@ -3,6 +3,8 @@
 // resolves when none runs. Results reach transport and ingest only if their generation still holds
 // when they return.
 
+import type { PerfProbe } from './perf'
+
 export class GateClosedError extends Error {
   constructor() {
     super('write gate closed')
@@ -23,7 +25,8 @@ export interface Gate<H> {
   drain(ms: number, timer: (ms: number) => Promise<void>): Promise<void>
 }
 
-export function createGate<H>(holder: H, generation: number): Gate<H> {
+/** `perf`: counts each call taken (`holder.call`) and times it, what it awaits included */
+export function createGate<H>(holder: H, generation: number, perf?: PerfProbe): Gate<H> {
   let open = true
   let running = 0
   let waiters: (() => void)[] = []
@@ -40,9 +43,12 @@ export function createGate<H>(holder: H, generation: number): Gate<H> {
     async run(fn) {
       if (!open) throw new GateClosedError()
       running++
+      perf?.count('holder.call')
+      const end = perf?.span('holder.call')
       try {
         return await fn(holder)
       } finally {
+        end?.()
         running--
         settle()
       }

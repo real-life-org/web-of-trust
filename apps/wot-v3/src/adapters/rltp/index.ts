@@ -41,12 +41,14 @@ import type { RltpFaults, Session } from './session'
 import { webLockWriter, type SingleWriter } from './single-writer'
 import type { Transport } from './transport'
 import type { MediatorCarrier } from './carrier-mediator'
+import type { PerfProbe } from './perf'
 
 export { memoryCarrier, unconfiguredTransport, type MemoryCarrier, type Transport } from './transport'
 export { mediatorTransport, CARRIER_TICK_MS, type MediatorCarrier, type MediatorCarrierConfig } from './carrier-mediator'
 export { webLockWriter, type SingleWriter } from './single-writer'
 export { CARD_LINK_PREFIX } from './card-link'
 export type { RltpFaults } from './session'
+export { createPerfProbe, type MemoryPerfProbe, type PerfProbe, type PerfSnapshot } from './perf'
 
 export interface RltpDeps {
   readonly identity: IdentityPlatform
@@ -69,6 +71,8 @@ export interface RltpDeps {
   readonly lifecycle?: { onState(cb: (s: 'active' | 'background') => void): () => void; current?(): 'active' | 'background' }
   /** the interop probe of the developer area (interop-probe.ts): only a build that enables it passes one */
   readonly interop?: InteropProbe
+  /** the measuring probe of the harness (perf.ts); no build passes one */
+  readonly perf?: PerfProbe
 }
 
 export interface RltpPort extends AppPort {
@@ -163,6 +167,7 @@ export function createRltpPort(deps: RltpDeps): RltpPort {
     ...(deps.ceremony ? { ceremony: deps.ceremony } : {}),
     diagnostics,
     ...(deps.lifecycle ? { lifecycle: deps.lifecycle } : {}),
+    ...(deps.perf ? { perf: deps.perf } : {}),
     publish,
     emit: (e) => {
       for (const l of [...listeners]) l(e)
