@@ -1158,7 +1158,7 @@ describe('verify transitions, the connection ceremony without a carrier', () => 
     expect(fb.rows()).toContain('connecting.bundle.complete')
   }, 60_000)
 
-  it('one invitation, two renderings: the full code first, the smaller one while its own wire holds, the full one again for good on a loss, after the grace, or on "connect without internet"', async () => {
+  it('one invitation, two renderings: the full code first, the smaller one while its own wire holds, the full one again on a loss or after the grace until the wire holds again, and for good on "connect without internet"', async () => {
     const { devices } = await world(2)
     const [A] = devices as [LoopbackDevice]
     const clockA = A.platform.clock as unknown as { advance(ms: number): void }
@@ -1208,25 +1208,31 @@ describe('verify transitions, the connection ceremony without a carrier', () => 
     a.set({ invitations: { e1: 'connected' } })
     await settle(() => (a.f.state() as { graceRun?: number }).graceRun === undefined)
     expect(qr(a.f)).toBe('SMALL')
-    // reconnecting beyond the grace: the full code, for good
+    // reconnecting beyond the grace: the full code, until the wire is connected again
     a.set({ invitations: { e1: 'connecting' } })
     await settle(() => (a.f.state() as { graceRun?: number }).graceRun !== undefined)
     clockA.advance(COMPACT_GRACE_MS)
     await settle(() => qr(a.f) === 'FULL')
     expect(a.f.rows()).toContain('ready.compact.grace.over')
-    a.set({ invitations: { e1: 'connected' } })
+    a.set({ invitations: { e1: 'unreachable' } })
     for (let i = 0; i < 10; i++) await tick()
     expect(qr(a.f)).toBe('FULL')
+    a.set({ invitations: { e1: 'connected' } })
+    await settle(() => qr(a.f) === 'SMALL')
+    expect(qr(a.f)).toBe('SMALL')
 
-    // the carrier lost while the smaller code shows: the full code at once, for good
+    // the carrier lost while the smaller code shows: the full code at once, the smaller one again once it is back
     const b = await open({ e1: 'connected' })
     await settle(() => qr(b.f) === 'SMALL')
     b.set({ network: 'offline' })
     await settle(() => qr(b.f) === 'FULL')
     expect(b.f.rows()).toContain('ready.compact.lost')
-    b.set({ network: 'online' })
+    b.set({ invitations: { e1: 'connecting' } })
     for (let i = 0; i < 10; i++) await tick()
     expect(qr(b.f)).toBe('FULL')
+    b.set({ network: 'online', invitations: { e1: 'connected' } })
+    await settle(() => qr(b.f) === 'SMALL')
+    expect(qr(b.f)).toBe('SMALL')
 
     // "connect without internet": the full code of the same invitation, no new code, for good
     const c = await open({ e1: 'connected' })
