@@ -468,9 +468,19 @@ export function createSharedConnectCarriage(deps: SharedConnectCarriageDeps): Sh
       const last = attempts[v.id]
       if (since !== null && last !== undefined && !wanted.has(v.id)) next = Math.min(next, nextAttempt(since, last))
     }
+    // a deadline beyond TIMER_MAX_MS gets a wake at that limit, which looks again and sets the next one
     if (wake?.at !== next) {
       wake?.cancel()
-      wake = next - now <= TIMER_MAX_MS ? { at: next, cancel: deps.setTimer(next, () => reconcile()) } : null
+      wake = null
+      if (next !== Infinity) {
+        wake = {
+          at: next,
+          cancel: deps.setTimer(Math.min(next, now + TIMER_MAX_MS), () => {
+            wake = null
+            reconcile()
+          }),
+        }
+      }
     }
     // documents of an enactment the view gives no wire leave with it
     for (const id of [...owed.keys()]) if (!wanted.has(id)) owed.delete(id)

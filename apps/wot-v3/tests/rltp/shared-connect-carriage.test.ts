@@ -416,6 +416,38 @@ describe('shared-connect carriage', () => {
     B.carriage.stop()
   })
 
+  it('an awaited proposal two days past its code: the next attempt, more than a day away, still comes by itself', async () => {
+    const x = await setup()
+    const { med, clock, A, B } = x
+    await untilPending(x)
+    const [vB] = await B.h.sharedConnect()
+    med.faults.refuseSockets = true
+    med.sockets.get(String(vB?.did))?.close()
+    await flush(med, A, B)
+    clock.advance(48 * 3_600_000)
+    await flush(med, A, B)
+    med.faults.refuseSockets = false
+    B.carriage.poke()
+    for (let i = 0; i < 40 && !med.sockets.has(String(vB?.did)); i++) {
+      clock.advance(1000)
+      await flush(med, A, B)
+    }
+    clock.advance(SC_LINGER_MS + 5000)
+    await flush(med, A, B)
+    await B.restart()
+    await flush(med, A, B)
+    const opened = B.opened
+    // the pace is the age of the obligation, about two days: no attempt after one day, one after the second
+    clock.advance(24 * 3_600_000)
+    await flush(med, A, B)
+    expect(B.opened).toBe(opened)
+    clock.advance(25 * 3_600_000)
+    await flush(med, A, B)
+    expect(B.opened).toBe(opened + 1)
+    A.carriage.stop()
+    B.carriage.stop()
+  })
+
   it('an attempt whose answer the holder could not take: the answer stays at the relay and the next paced attempt completes', async () => {
     const x = await setup()
     const { med, clock, A, B } = x
