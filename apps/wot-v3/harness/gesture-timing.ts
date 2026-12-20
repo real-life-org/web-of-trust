@@ -205,3 +205,80 @@ export function measureCounts(q: URLSearchParams): { peers: number; msgs: number
   const peers = count('peers', 8, 1, 500)
   return { peers, msgs: count('msgs', 10, 0, 1000), pending: count('pending', 0, 0, peers) }
 }
+
+/** One event of a probe's timeline (perf.ts `TimelineEvent`). */
+export interface TimelineLine {
+  readonly at: number
+  readonly name: string
+  readonly detail: string
+}
+
+/** The timeline as lines `+<ms> <name> <detail>`, up to and including the first event named `until` (all
+ *  when absent). Events while holder calls are open are indented by the number of open calls: calls through
+ *  the gate run side by side, so the depth says how many are open, not which one an event belongs to (a
+ *  store read or commit names its call itself). `dropped`: events beyond the probe's cap. */
+export function timelineText(timeline: readonly TimelineLine[], dropped = 0, until?: string): string[] {
+  const out: string[] = []
+  let depth = 0
+  for (const e of timeline) {
+    if (e.name === 'call.end') depth = Math.max(0, depth - 1)
+    out.push(`${'  '.repeat(depth)}+${Math.round(e.at)} ${e.name}${e.detail ? ` ${e.detail}` : ''}`)
+    if (e.name === 'call.start') depth++
+    if (until !== undefined && e.name === until) break
+  }
+  if (dropped > 0) out.push(`(${dropped} more events not kept: the probe's cap)`)
+  return out
+}
+
+/** A store commit of a run: the holder call it ran in (from `store.commit.start`, the gate's `inHolder`),
+ *  its start and duration in ms from the start of the run, what it wrote, and whether it started before
+ *  the event `done` (null when the run has no such event). */
+export interface CommitRow {
+  readonly owner: string
+  readonly at: number
+  readonly ms: number | null
+  readonly result: string
+  readonly beforeDone: boolean | null
+}
+
+/** The store commits of a timeline. The library commits one at a time (its queue), so each
+ *  `store.commit.start` pairs with the next `store.commit.end`. */
+export function commitRows(timeline: readonly TimelineLine[], done = 'gesture.done'): CommitRow[] {
+  const doneAt = timeline.find((e) => e.name === done)?.at
+  const rows: CommitRow[] = []
+  let open: { owner: string; at: number; result: string } | null = null
+  const close = (end: number | null) => {
+    if (!open) return
+    rows.push({ owner: open.owner, at: open.at, ms: end === null ? null : end - open.at, result: open.result || 'no result', beforeDone: doneAt === undefined ? null : open.at < doneAt })
+    open = null
+  }
+  for (const e of timeline) {
+    if (e.name === 'store.commit.start') {
+      close(null)
+      open = { owner: e.detail.replace(/^in /, ''), at: e.at, result: '' }
+    } else if (e.name === 'store.commit.result' && open) open.result = e.detail
+    else if (e.name === 'store.commit.end') close(e.at)
+  }
+  close(null)
+  return rows
+}
+
+/** the commit rows as text lines */
+export function commitTableText(rows: readonly CommitRow[]): string[] {
+  if (rows.length === 0) return ['store commits: none']
+  return [
+    'store commits (holder call | start | duration | written | before or after done):',
+    ...rows.map(
+      (r, i) =>
+        `  ${i + 1}. ${r.owner} | +${Math.round(r.at)} ms | ${r.ms === null ? 'not ended' : `${Math.round(r.ms)} ms`} | ${r.result} | ${r.beforeDone === null ? 'no done' : r.beforeDone ? 'before done' : 'after done'}`,
+    ),
+  ]
+}
+
+/** how often each phase was shown at `visible`, most frequent first: `committing 4, submitted 1`; null for none */
+export function phaseTally(phases: readonly string[]): string | null {
+  if (phases.length === 0) return null
+  const n = new Map<string, number>()
+  for (const p of phases) n.set(p, (n.get(p) ?? 0) + 1)
+  return [...n].sort((a, b) => b[1] - a[1]).map(([p, k]) => `${p} ${k}`).join(', ')
+}

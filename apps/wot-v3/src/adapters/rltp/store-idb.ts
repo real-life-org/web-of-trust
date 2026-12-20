@@ -28,7 +28,7 @@
 
 import type { CommitResult, HolderState, Store, StoreSnapshot } from '@real-life/trust-protocol'
 import { done, openDb, req, StoreSealedError, type Seal } from './idb'
-import { inSpan, type PerfProbe } from './perf'
+import { inSpan, mark, type PerfProbe } from './perf'
 import type { SealedBlob, Sealer } from './sealed'
 
 const OS = 'holder'
@@ -72,9 +72,12 @@ function snapshotOf(held: Held, perf: PerfProbe | undefined): StoreSnapshot {
  *  `perf`: reads (`store.read`; `store.read.row` when the read took the row, not the held text;
  *  `store.read.opened` when the blob was opened; `store.parse` for each parse) and commits
  *  (`store.commit`; `store.commit.chars`, the length of the JSON text a commit wrote, in UTF-16 code
- *  units, not bytes) */
-export function idbHolderStore(opts: { idb: IDBFactory; name: string; sealer: Sealer; uuid: () => string; seal: Seal; exclusive?: boolean; perf?: PerfProbe }): HolderStore {
+ *  units, not bytes). On its timeline each read and commit starts and ends, with the holder call it
+ *  runs in (`owner`, the gate's `inHolder`); a read says where its answer came from, a commit what
+ *  it wrote */
+export function idbHolderStore(opts: { idb: IDBFactory; name: string; sealer: Sealer; uuid: () => string; seal: Seal; exclusive?: boolean; perf?: PerfProbe; owner?: () => string | null }): HolderStore {
   const perf = opts.perf
+  const owner = () => `in ${opts.owner?.() ?? 'no holder call'}`
   const exclusive = opts.exclusive === true
   let db: Promise<IDBDatabase> | null = null
   /** closed for good: a closed store never opens its database again (a late writer must not recreate
@@ -123,19 +126,28 @@ export function idbHolderStore(opts: { idb: IDBFactory; name: string; sealer: Se
   }
   const read = async (): Promise<StoreSnapshot> => {
     guard(false)
-    if (exclusive && held) return snapshotOf(held, perf)
+    if (exclusive && held) {
+      mark(perf, 'store.read.result', 'from memory, no row read')
+      return snapshotOf(held, perf)
+    }
     const at = epoch
     const d = await open()
     const tx = d.transaction(OS, 'readonly')
     const row = (await req(tx.objectStore(OS).get(KEY))) as Row | undefined
     perf?.count('store.read.row')
-    if (!row) return { state: null, version: null }
+    if (!row) {
+      mark(perf, 'store.read.result', 'row read, empty')
+      return { state: null, version: null }
+    }
     let mine: Held
-    if (held?.version === row.version) mine = held
-    else {
+    if (held?.version === row.version) {
+      mine = held
+      mark(perf, 'store.read.result', 'row read, kept plain text (not opened)')
+    } else {
       perf?.count('store.read.opened')
       mine = { version: row.version, text: await opts.sealer.openText(opts.name, row.blob) }
       install(at, mine)
+      mark(perf, 'store.read.result', 'row read, blob opened')
     }
     return snapshotOf(mine, perf)
   }
@@ -156,6 +168,7 @@ export function idbHolderStore(opts: { idb: IDBFactory; name: string; sealer: Se
       tx.abort()
       await done(tx).catch(() => undefined)
       drop()
+      mark(perf, 'store.commit.result', () => `conflict, ${text.length} chars not written`)
       return { ok: false, reason: 'conflict' }
     }
     const fresh = opts.uuid()
@@ -165,24 +178,30 @@ export function idbHolderStore(opts: { idb: IDBFactory; name: string; sealer: Se
     // a store closed meanwhile holds nothing again
     install(++epoch, { version: fresh, text })
     perf?.count('store.commit.chars', text.length)
+    mark(perf, 'store.commit.result', () => `${text.length} chars written`)
     return { ok: true, version: fresh }
   }
   return {
     read() {
       perf?.count('store.read')
-      return inSpan(perf, 'store.read', read)
+      return inSpan(perf, 'store.read', read, owner)
     },
     commit(version, next) {
       perf?.count('store.commit')
-      return inSpan(perf, 'store.commit', async () => {
-        try {
-          return await commit(version, next)
-        } catch (e) {
-          // the outcome is unknown (or nothing was written): the next read takes the row
-          drop()
-          throw e
-        }
-      })
+      return inSpan(
+        perf,
+        'store.commit',
+        async () => {
+          try {
+            return await commit(version, next)
+          } catch (e) {
+            // the outcome is unknown (or nothing was written): the next read takes the row
+            drop()
+            throw e
+          }
+        },
+        owner,
+      )
     },
     close,
   }
