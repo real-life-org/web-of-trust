@@ -37,6 +37,10 @@ export const heldViews = {
   sends: [] as { who: number; ok: boolean; code?: string; digest?: string }[],
   /** runs after the snapshot is made, before the sync gets it: the snapshot is fixed, later commits are not in it */
   afterViews: null as null | ((who: number, v: HolderViews) => Promise<void> | void),
+  /** runs on each snapshot before `afterViews`: answering true drops it, and the sync gets a snapshot made
+   *  after the hook (asked again of that one); a hook that waits for an event first makes the sync read the
+   *  state after it */
+  retakeViews: null as null | ((who: number, v: HolderViews) => Promise<boolean> | boolean),
   /** runs before the snapshot is made: the state it reads is the one after the hook */
   beforeViews: null as null | ((who: number) => Promise<void> | void),
   /** runs after each receive of a holder, before its result returns */
@@ -87,7 +91,8 @@ export function withHeldViews<M extends { createHolder: (...a: never[]) => Promi
         value: async () => {
           heldViews.viewsBegun.set(who, (heldViews.viewsBegun.get(who) ?? 0) + 1)
           await heldViews.beforeViews?.(who)
-          const v = await views()
+          let v = await views()
+          while (await heldViews.retakeViews?.(who, v)) v = await views()
           heldViews.views.set(who, (heldViews.views.get(who) ?? 0) + 1)
           await heldViews.afterViews?.(who, v)
           return Object.freeze({
