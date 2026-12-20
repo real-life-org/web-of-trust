@@ -11,6 +11,7 @@
 
 import { done, openDb, req, StoreSealedError, type Seal } from './idb'
 import { inSpan, type PerfProbe } from './perf'
+import { KV } from './app-data'
 import type { SealedBlob, Sealer } from './sealed'
 
 export const APP_STORES = ['kv', 'intents', 'log'] as const
@@ -46,7 +47,33 @@ function frozen<T>(v: T): T {
   return v
 }
 
-/** `perf`: counts `app.readAll` and `app.write`, and times each write (`app.write`) */
+/** What a write holds, by kind only (the probe's timeline): per store the records, an intent by its state, a
+ *  line by its kind, a kv entry by its fixed key (`ack/<id>` as `ack`); no contents, no ids */
+export function writeKinds(writes: readonly AppWrite[]): string {
+  const known = new Set<string>(Object.values(KV))
+  const kinds = new Map<string, number>()
+  for (const w of writes) {
+    const v = w.value as { state?: unknown; kind?: unknown } | null
+    const sub =
+      w.value === null
+        ? 'deleted'
+        : w.store === 'kv'
+          ? known.has(w.key)
+            ? w.key
+            : w.key.startsWith(KV.acks)
+              ? 'ack'
+              : 'other'
+          : w.store === 'intents'
+            ? typeof v?.state === 'string' ? v.state : 'other'
+            : typeof v?.kind === 'string' ? v.kind : 'other'
+    const k = `${w.store}:${sub}`
+    kinds.set(k, (kinds.get(k) ?? 0) + 1)
+  }
+  return [...kinds].map(([k, n]) => (n > 1 ? `${k}×${n}` : k)).join(' ')
+}
+
+/** `perf`: counts `app.readAll` and `app.write`, and times each write (`app.write`; on the timeline with
+ *  the kinds it writes, `writeKinds`) */
 export function idbAppDb(opts: { idb: IDBFactory; name: string; sealer: Sealer; seal: Seal; perf?: PerfProbe }): AppDb {
   const perf = opts.perf
   let db: Promise<IDBDatabase> | null = null
@@ -139,7 +166,7 @@ export function idbAppDb(opts: { idb: IDBFactory; name: string; sealer: Sealer; 
     },
     write(writes) {
       perf?.count('app.write')
-      return inSpan(perf, 'app.write', () => write(writes))
+      return inSpan(perf, 'app.write', () => write(writes), () => writeKinds(writes))
     },
     close() {
       closed = true
