@@ -1688,9 +1688,12 @@ describe('verify transitions, the connection ceremony without a carrier', () => 
     // read ceremony is kept; the bundle with the confirmation opens it; and back is a way out meanwhile
     for (const leave of [false, true]) {
       const connections = writableStore<Loadable<readonly Connection[]>>(ready([conn({ status: 'open', role: 'inviter' })], revision(1, 2, 1)))
+      // the decisions are the double's too: the device's own list never names d1, and a bundle of the
+      // device without it would end the open request again
+      const decisions = writableStore(A.port.stores.decisions.get())
       const port: AppPort = {
         ...A.port,
-        stores: { ...A.port.stores, connections },
+        stores: { ...A.port.stores, decisions, connections },
         trust: { ...A.port.trust, previewCard: async () => ({ ok: true, value: { role: 'back', name: 'Bea', knownContact: null, self: false } }), readBackCode: async () => ({ ok: true, value: { kind: 'taken', connection: 'e1' as ConnectionId } }) },
       }
       const fb = flow(A, port)
@@ -1704,6 +1707,8 @@ describe('verify transitions, the connection ceremony without a carrier', () => 
         await fb.until('ready')
         expect(fb.rows()).toContain('readingBack.back')
       } else {
+        // the ceremony and its decision, as the port publishes them together
+        decisions.set(ready([{ id: 'd1' as DecisionId, kind: 'connect-confirm', connection: 'e1' as ConnectionId, name: 'Bea', state: 'open', openedAt: 0, expiresAt: null, answers: { card: 'card-of-e1', validUntil: Number.MAX_SAFE_INTEGER } }] as never, revision(99, 99, 99)))
         connections.set(ready([conn({ status: 'open', role: 'inviter', decision: 'd1' as DecisionId })], revision(1, 3, 1)))
         expect(await fb.until('connectIncoming')).toMatchObject({ connection: 'e1', decision: 'd1' })
       }
@@ -1714,9 +1719,11 @@ describe('verify transitions, the connection ceremony without a carrier', () => 
     const { devices } = await world(2)
     const [A] = devices as [LoopbackDevice]
     const connections = writableStore<Loadable<readonly Connection[]>>(ready([], revision(1, 1, 1)))
+    // the decisions are the double's too (the device's own list never names d1)
+    const decisions = writableStore(A.port.stores.decisions.get())
     const port: AppPort = {
       ...A.port,
-      stores: { ...A.port.stores, connections },
+      stores: { ...A.port.stores, decisions, connections },
       trust: { ...A.port.trust, previewCard: async () => ({ ok: true, value: { role: 'back', name: 'Bea', knownContact: null, self: false } }), readBackCode: async () => ({ ok: true, value: { kind: 'taken', connection: 'e1' as ConnectionId } }) },
     }
     const fb = flow(A, port)
@@ -1725,8 +1732,12 @@ describe('verify transitions, the connection ceremony without a carrier', () => 
     fb.send({ type: 'scan' })
     expect(await fb.until('readingBack')).toBeDefined()
     await expect.poll(() => (fb.state() as { connection?: string }).connection).toBe('e1')
+    decisions.set(ready([{ id: 'd1' as DecisionId, kind: 'connect-confirm', connection: 'e1' as ConnectionId, name: 'Bea', state: 'open', openedAt: 0, expiresAt: null, answers: { card: 'card-of-e1', validUntil: Number.MAX_SAFE_INTEGER } }] as never, revision(99, 99, 99)))
     connections.set(ready([conn({ status: 'open', role: 'inviter', decision: 'd1' as DecisionId })], revision(1, 5, 1)))
     expect(await fb.until('connectIncoming')).toMatchObject({ connection: 'e1', decision: 'd1' })
+    // a later bundle of the device leaves the open request standing
+    fb.send(bundleEvent(port)!)
+    expect(fb.state().name).toBe('connectIncoming')
     expect(fb.rows()).toContain('readingBack.result.unknown')
   })
 
