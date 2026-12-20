@@ -4,11 +4,14 @@
 // contact id acts on the entry, whatever id it was given: commands on one person run in one order and two
 // equal gestures are one act; a message held under the
 // alias goes out once the entry can be written to; trust is not given to a blocked person.
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import type { ContactId, IntentHandle, MessageItem } from '../../src/port'
 import { CARRIER_TICK_MS } from '../../src/adapters/rltp'
 import type { LoopbackDevice } from '../../harness/loopback'
 import { contactsOf, conversationOf, detailOf, metTwice, secondCeremony, world, meetAgain, onlyContact } from './re-meet.world'
+import { heldViews } from './hold-holder-views'
+
+vi.mock('@real-life/trust-protocol', async (orig) => (await import('./hold-holder-views')).withHeldViews(await orig()))
 
 type Gesture = 'block' | 'unblock'
 const act = (d: LoopbackDevice, g: Gesture, id: ContactId): IntentHandle<void> => d.port.trust[g]({ kind: 'contact', contactId: id })
@@ -186,6 +189,9 @@ describe('trust is not given to a blocked person, under any id', () => {
 describe('a held message over the alias', () => {
   it('a message held under the fresh id (no channel yet) goes out once the entry it joined can be written to', async () => {
     // the second meeting over the back-code, both offline: the scanner's fresh contact opens from the code
+    heldViews.retakeViews = null
+    heldViews.afterViews = null
+    const a = heldViews.created
     const w = await world()
     await meetAgain(w.A, w.B, w.settle)
     await w.pass(60_000)
@@ -199,9 +205,39 @@ describe('a held message over the alias', () => {
     const line = conversationOf(w.A, fresh)?.items.filter((i): i is MessageItem => i.kind === 'message').find((i) => i.text === 'Held for now')
     // reached only where the fresh contact cannot be written to yet: the line is held
     expect({ sent: sent.ok, delivery: line?.delivery }).toMatchObject({ delivery: { phase: 'held', reason: 'not-ready' } })
-    w.online(true)
-    await w.settle()
-    await w.pass(3 * 60_000)
+    // The path this case is about: the held message goes out once the entry the fresh contact is joined into
+    // can be written to, so it travels on the entry's relationship. The recognition (Trust 6a) makes the fresh
+    // contact writable on its own first (B's continuity probe is a document of it) and joins it a moment
+    // later; a sync of A that read the state in between would send the message on the fresh relationship,
+    // which B may have closed already (RLTP-VTI-1230, re-meet-send-across-chaining.loopback.test.ts). Such a
+    // snapshot is dropped: the sync waits for the join and reads again
+    const alone = (v: { contacts(): readonly { readonly id: string; readonly canMessage: boolean }[] }) => v.contacts().some((c) => c.id === fresh && c.canMessage)
+    let join!: () => void
+    const joinedAtA = new Promise<void>((r) => (join = r))
+    let aloneWritable = 0
+    heldViews.retakeViews = async (who, v) => {
+      if (who !== a || !alone(v)) return false
+      await joinedAtA
+      return true
+    }
+    heldViews.afterViews = (who, v) => {
+      if (who === a && alone(v)) aloneWritable++
+    }
+    const holderJoined = async () => ((await (heldViews.real.get(a)!.contacts as () => Promise<readonly { id: string; aliases: readonly string[] }[]>)()).some((c) => c.id === known && c.aliases.includes(fresh)))
+    try {
+      w.online(true)
+      // device time for the carrier and B while a sync of A may wait for the join (A's rest waits for it)
+      for (let i = 0; i < 36 && !(await holderJoined()); i++) await w.passHeld(CARRIER_TICK_MS)
+      expect(await holderJoined()).toBe(true)
+      join()
+      await w.settle()
+      await w.pass(3 * 60_000)
+    } finally {
+      join()
+      heldViews.retakeViews = null
+      heldViews.afterViews = null
+    }
+    expect(aloneWritable).toBe(0)
     expect(contactsOf(w.A).map((c) => c.id)).toEqual([known])
     const atB = conversationOf(w.B, onlyContact(w.B))?.items.filter((i): i is MessageItem => i.kind === 'message').map((i) => i.text)
     expect(atB).toContain('Held for now')
