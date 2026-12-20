@@ -100,7 +100,14 @@ export function idbHolderStore(opts: { idb: IDBFactory; name: string; sealer: Se
   const close = () => {
     closed = true
     drop()
-    void db?.then((d) => d.close()).catch(() => undefined)
+    // the handler is taken off first: left on the connection it would keep this store, and through
+    // it the whole opening, reachable from the database after the close
+    void db
+      ?.then((d) => {
+        d.onclose = null
+        d.close()
+      })
+      .catch(() => undefined)
     db = null
   }
   const open = () => {
