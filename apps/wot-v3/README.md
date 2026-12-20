@@ -132,6 +132,20 @@ The result:
     after that before the result returns; for the code the announcement at the carrier), `card.compact` (the compact link of the code, computed after the act's result),
     `project`, `publish`, `app.write`.
   - Counters count what started, spans what ended: at `done` the two can differ.
+- for the first and the last run of each gesture the timeline until rest, one line per event
+  `+<ms from the start of the run> <event> <detail>` (details are kinds and counts, never contents or ids;
+  at most 600 events per run): `gesture.start`, `gesture.done`, `gesture.rest`; each holder call through
+  the write gate (`call.start`/`call.end`, numbered, labelled with what is called, the end naming the
+  holder methods; calls run side by side, the indent is the number of calls open); `act`; every store read
+  (whether it opened the blob) and commit (the characters written), each naming the holder call whose step
+  the library's queue runs (the queue runs one step at a time, in the order the methods were called);
+  `holder.events` (a commit's events by kind); the sync (`sync.ask` with who asked and whether it joined
+  one already asked for, `sync.queued.end`, `sync.quiet` while it waits for the holder calls to end,
+  `sync.wait.end`, `sync.views`, `sync.take`); `finish.write`, `finish.sync`, `finish.after`; the
+  transport (`transport.out` a document handed to the carrier, `transport.report` its answer,
+  `transport.in` an envelope or a ceremony document coming in); every app-db write with the kinds it
+  writes (`intents:running`, `log:message`, `kv:clock`, …). Below the timelines of the message, each store
+  commit with its holder call, its start and duration, and whether it started before or after `done`.
 
 Limits:
 

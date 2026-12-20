@@ -10,7 +10,7 @@
 
 import type { CommitResult, HolderState, Store, StoreSnapshot } from '@real-life/trust-protocol'
 import { done, openDb, req, StoreSealedError, type Seal } from './idb'
-import { inSpan, type PerfProbe } from './perf'
+import { inSpan, mark, type PerfProbe } from './perf'
 import type { SealedBlob, Sealer } from './sealed'
 
 const OS = 'holder'
@@ -26,9 +26,12 @@ export interface HolderStore extends Store {
 }
 
 /** `perf`: reads (`store.read`; `store.read.opened` when the blob is opened, `store.parse` for each
- *  parse) and commits (`store.commit`; `store.commit.chars`, the length of the JSON text a commit wrote, in UTF-16 code units, not bytes) */
-export function idbHolderStore(opts: { idb: IDBFactory; name: string; sealer: Sealer; uuid: () => string; seal: Seal; perf?: PerfProbe }): HolderStore {
+ *  parse) and commits (`store.commit`; `store.commit.chars`, the length of the JSON text a commit wrote, in UTF-16 code units, not bytes).
+ *  On its timeline each read and commit starts and ends, with the holder call it runs in (`owner`, the
+ *  gate's `inHolder`); a read says whether it opened the blob, a commit what it wrote */
+export function idbHolderStore(opts: { idb: IDBFactory; name: string; sealer: Sealer; uuid: () => string; seal: Seal; perf?: PerfProbe; owner?: () => string | null }): HolderStore {
   const perf = opts.perf
+  const owner = () => `in ${opts.owner?.() ?? 'no holder call'}`
   let db: Promise<IDBDatabase> | null = null
   /** closed for good: a closed store never opens its database again (a late writer must not recreate
    *  a database the wipe removed, review 420 R1-2) */
@@ -46,11 +49,15 @@ export function idbHolderStore(opts: { idb: IDBFactory; name: string; sealer: Se
     const d = await open()
     const tx = d.transaction(OS, 'readonly')
     const row = (await req(tx.objectStore(OS).get(KEY))) as Row | undefined
-    if (!row) return { state: null, version: null }
+    if (!row) {
+      mark(perf, 'store.read.result', 'row read, empty')
+      return { state: null, version: null }
+    }
     if (plain?.version !== row.version) {
       perf?.count('store.read.opened')
       plain = { version: row.version, text: await opts.sealer.openText(opts.name, row.blob) }
-    }
+      mark(perf, 'store.read.result', 'row read, blob opened')
+    } else mark(perf, 'store.read.result', 'row read, kept plain text (not opened)')
     // the state is parsed when it is read, its own copy per snapshot; the library reads it only for a
     // version it has not decoded, so a read of an unchanged version parses nothing
     const { version, text } = plain
@@ -83,6 +90,7 @@ export function idbHolderStore(opts: { idb: IDBFactory; name: string; sealer: Se
     if ((current?.version ?? null) !== version) {
       tx.abort()
       await done(tx).catch(() => undefined)
+      mark(perf, 'store.commit.result', () => `conflict, ${text.length} chars not written`)
       return { ok: false, reason: 'conflict' }
     }
     const fresh = opts.uuid()
@@ -90,16 +98,17 @@ export function idbHolderStore(opts: { idb: IDBFactory; name: string; sealer: Se
     await done(tx)
     plain = { version: fresh, text }
     perf?.count('store.commit.chars', text.length)
+    mark(perf, 'store.commit.result', () => `${text.length} chars written`)
     return { ok: true, version: fresh }
   }
   return {
     read() {
       perf?.count('store.read')
-      return inSpan(perf, 'store.read', read)
+      return inSpan(perf, 'store.read', read, owner)
     },
     commit(version, next) {
       perf?.count('store.commit')
-      return inSpan(perf, 'store.commit', () => commit(version, next))
+      return inSpan(perf, 'store.commit', () => commit(version, next), owner)
     },
     close() {
       closed = true

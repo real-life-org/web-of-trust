@@ -20,7 +20,7 @@ import { createGate, GateClosedError, type Gate } from './gate'
 import { applyEncounterEvents, connectedContact, heldByBlock, ingest, statusFinal } from './ingest'
 import { DONE_RETENTION_MS, isOpen, RETRY_HORIZON_MS, type IntentRecord } from './journal'
 import { project, relayCache, type ReadModels } from './projection'
-import { inSpan, type PerfProbe } from './perf'
+import { inSpan, mark, startSpan, type PerfProbe } from './perf'
 import { createSealer } from './sealed'
 import { createSharedConnectCarriage, type SharedConnectCarriage } from './shared-connect-carriage'
 import { keysFromRootIkm } from './keys'
@@ -32,6 +32,18 @@ import { challengeEnd, challengeOpen, depositKey, DRAIN_LIMIT_MS, type AnyLease,
 
 export const holderDbName = (ns: string) => `wot-v3-holder-${ns}`
 export const appDbName = (ns: string) => `wot-v3-app-${ns}`
+
+/** a commit's events by kind for the probe's timeline (`delivery.status` with its status): no contents, no ids */
+export function eventKinds(events: readonly HolderEvent[]): string {
+  if (events.length === 0) return 'no events'
+  const kinds = new Map<string, number>()
+  for (const e of events) {
+    const status = (e as { status?: unknown }).status
+    const k = e.type === 'delivery.status' && typeof status === 'string' ? `${e.type}:${status}` : e.type
+    kinds.set(k, (kinds.get(k) ?? 0) + 1)
+  }
+  return [...kinds].map(([k, n]) => (n > 1 ? `${k}×${n}` : k)).join(' ')
+}
 
 export interface SessionDeps {
   readonly ns: string
@@ -179,7 +191,9 @@ export async function openSession(deps: SessionDeps): Promise<Session> {
   const sealer = await createSealer(deps.dek, deps.subtle ? { subtle: deps.subtle } : {})
   const seal = { sealed: false }
   const probe = deps.perf ? { perf: deps.perf } : {}
-  const store: HolderStore = idbHolderStore({ idb: deps.idb, name: holderDbName(deps.ns), sealer, uuid: () => deps.entropy.uuid(), seal, ...probe })
+  /** with a probe: the holder call a store read or commit runs in, from the gate once it exists */
+  const owner = { of: (): string | null => null }
+  const store: HolderStore = idbHolderStore({ idb: deps.idb, name: holderDbName(deps.ns), sealer, uuid: () => deps.entropy.uuid(), seal, ...probe, ...(deps.perf ? { owner: () => owner.of() } : {}) })
   const app: AppDb = idbAppDb({ idb: deps.idb, name: appDbName(deps.ns), sealer, seal, ...probe })
   // from the first store on, a failed opening leaves nothing open (review 420 R1-3, R2 R1-3): every
   // later step registers its own undo, run in reverse when the opening fails
@@ -190,7 +204,7 @@ export async function openSession(deps: SessionDeps): Promise<Session> {
       app.close()
     },
   ]
-  const r = { store, app, seal, unclosed: null as null | (() => Promise<void>) }
+  const r = { store, app, seal, owner, unclosed: null as null | (() => Promise<void>) }
   try {
     return await build(deps, r, undo)
   } catch (e) {
@@ -216,7 +230,7 @@ export async function openSession(deps: SessionDeps): Promise<Session> {
   }
 }
 
-async function build(deps: SessionDeps, r: { store: HolderStore; app: AppDb; seal: { sealed: boolean }; unclosed: null | (() => Promise<void>) }, undo: (() => void | Promise<void>)[]): Promise<Session> {
+async function build(deps: SessionDeps, r: { store: HolderStore; app: AppDb; seal: { sealed: boolean }; owner: { of: () => string | null }; unclosed: null | (() => Promise<void>) }, undo: (() => void | Promise<void>)[]): Promise<Session> {
   const { ns, clock, entropy } = deps
   const { store, app, seal } = r
   // effectiveNow (§3.4 N11): never behind a time this device already used, across restarts; the high
@@ -232,6 +246,16 @@ async function build(deps: SessionDeps, r: { store: HolderStore; app: AppDb; sea
   )
   const perf = deps.perf
   const gate: Gate<Holder> = createGate(holder, deps.generation, perf)
+  if (perf) r.owner.of = () => gate.inHolder()
+  /** a hand-over's start on the probe's timeline: whether the document went to the carrier (kinds only) */
+  const outMarked = (entry: { readonly kind: string; readonly type: string; readonly resend?: unknown }, start: () => boolean): (() => boolean) =>
+    perf?.mark
+      ? () => {
+          const ok = start()
+          mark(perf, 'transport.out', `${entry.kind} ${entry.type.split('/').pop() ?? ''}${entry.resend !== undefined ? ' (a duplicate\'s answer)' : ''} ${ok ? 'handed to the carrier' : 'not handed'}`)
+          return ok
+        }
+      : start
   let holderClosed: Promise<void> | null = null
   /** the holder's own close, kept across attempts: a close that outlived the limit is awaited again,
    *  never started twice; a rejected one is forgotten, so the next attempt calls close() again */
@@ -373,7 +397,7 @@ async function build(deps: SessionDeps, r: { store: HolderStore; app: AppDb; sea
     const ledger = (snap.kv.get(KV.ledger) as Ledger | undefined) ?? EMPTY_LEDGER
     appSeq++
     perf?.count('project')
-    const endProject = perf?.span('project')
+    const endProject = startSpan(perf, 'project')
     let next: ReadModels
     try {
       next = project({
@@ -404,7 +428,7 @@ async function build(deps: SessionDeps, r: { store: HolderStore; app: AppDb; sea
     models = next
     shownContacts = used
     perf?.count('publish')
-    const endPublish = perf?.span('publish')
+    const endPublish = startSpan(perf, 'publish')
     try {
       deps.publish(next)
     } finally {
@@ -415,7 +439,7 @@ async function build(deps: SessionDeps, r: { store: HolderStore; app: AppDb; sea
   /** Ingest and publish one consistent bundle (§3.1 steps 1 to 6). */
   const syncOnce = async (): Promise<void> => {
     perf?.count('sync')
-    const endSync = perf?.span('sync')
+    const endSync = startSpan(perf, 'sync')
     /** the open span of the view reads; ended when every view is computed, or by a throw on the way */
     let endViews: (() => void) | undefined
     try {
@@ -427,7 +451,7 @@ async function build(deps: SessionDeps, r: { store: HolderStore; app: AppDb; sea
       const pendingOut = own.filter((l) => l.digest !== null && !statusFinal(l.status))
       const waiting = own.filter((l) => l.held === 'not-ready')
       perf?.count('sync.pendingOut', pendingOut.length)
-      endViews = perf?.span('sync.views')
+      endViews = startSpan(perf, 'sync.views', () => `${pendingOut.length} open messages`)
       // Every view from one read of the store (`holder.views()`), all at the commit `a`: views and the events
       // taken over (`pending` up to `a`) are one state, so no second read checks for a commit in between. A
       // later commit is not lost: the subscriber keeps its events in `pending` and asks for a sync, which
@@ -465,10 +489,11 @@ async function build(deps: SessionDeps, r: { store: HolderStore; app: AppDb; sea
           pendingJoins: v.pendingJoins(),
           provenance,
         }
-      })
+      }, 'sync views')
       endViews?.()
       endViews = undefined
       const take = pending.filter((e) => !bigger(e.commitSeq, a))
+      mark(perf, 'sync.take', () => `${take.length} events taken over`)
       const encounters = (await app.get<EncounterCache>('kv', KV.encounters)) ?? EMPTY_ENCOUNTERS
       const ledger = (await app.get<Ledger>('kv', KV.ledger)) ?? EMPTY_LEDGER
       const statuses = pendingOut.map((line, i) => ({ line, items: statusViews[i]?.items ?? [] }))
@@ -498,7 +523,7 @@ async function build(deps: SessionDeps, r: { store: HolderStore; app: AppDb; sea
           stopped = true
           return
         }
-        await gate.run((h) => h.takeMessages([...out.take], { when: when() }))
+        await gate.run((h) => h.takeMessages([...out.take], { when: when() }), 'sync takeMessages')
       }
       sendHeld(contacts)
     } finally {
@@ -517,24 +542,46 @@ async function build(deps: SessionDeps, r: { store: HolderStore; app: AppDb; sea
       : gate.drain(30, async (turns) => {
           for (let i = 0; i < turns && !stopped; i++) await new Promise((r) => setTimeout(r, 0))
         })
+  /** quiet() on the probe's timeline: how many holder calls the sync waits for, and until when */
+  const quietMarked = async (): Promise<void> => {
+    if (!perf?.mark) return quiet()
+    mark(perf, 'sync.quiet.start', `${gate.running()} holder calls running`)
+    try {
+      await quiet()
+    } finally {
+      mark(perf, 'sync.quiet.end', `${gate.running()} holder calls running`)
+    }
+  }
   /** the sync queued and not started yet: every caller until it starts joins it, so a burst of commits
    *  is built into the model once, plus one follow-up for what came while that build ran */
   let nextSync: Promise<void> | null = null
-  /** with a probe: the open `sync.wait` spans of the callers waiting for the next sync to start */
+  /** with a probe: the open `sync.wait` spans of the callers waiting for the next sync to start, and why
+   *  each asked */
   const waiting: (() => void)[] = []
+  const waitingWhy: string[] = []
   /** Every publication goes through the collector (snapshot, take-over, app read): app data never
    *  shows beside views of another state (review 420 R2-1). A failed sync keeps the last consistent
    *  bundle and tries again after a second. */
-  const sync = (): Promise<void> => {
-    if (perf) waiting.push(perf.span('sync.wait'))
+  /** `why`: who asked, for the probe's timeline only (an act's result, a commit, a timer, a transport event) */
+  const sync = (why = 'other'): Promise<void> => {
+    if (perf) {
+      waiting.push(perf.span('sync.wait'))
+      waitingWhy.push(why)
+      mark(perf, 'sync.ask', () => `${why}, ${nextSync ? 'joins the sync asked for' : 'asks a new sync'}`)
+    }
     if (nextSync) return nextSync
     const p = queue(async () => {
+      mark(perf, 'sync.queued.end')
       // the build starts when the holder calls of the burst returned: its snapshot holds the burst
       // instead of a commit in the middle of it; commits until then still join this run
-      await quiet()
+      await quietMarked()
       // from here on the reads run: a later commit needs a run of its own (the follow-up)
       nextSync = null
-      if (perf) for (const end of waiting.splice(0)) end()
+      if (perf) {
+        mark(perf, 'sync.wait.end', () => `${waiting.length} waiting callers: ${waitingWhy.join('; ')}`)
+        for (const end of waiting.splice(0)) end()
+        waitingWhy.splice(0)
+      }
       await syncOnce()
     }).catch((e: unknown) => {
       retrySoon()
@@ -548,7 +595,7 @@ async function build(deps: SessionDeps, r: { store: HolderStore; app: AppDb; sea
     if (stopped || retryTimer) return
     retryTimer = setTimer(now() + 1000, () => {
       retryTimer = null
-      void sync().catch(() => undefined)
+      void sync('retry timer').catch(() => undefined)
     })
   }
 
@@ -589,7 +636,7 @@ async function build(deps: SessionDeps, r: { store: HolderStore; app: AppDb; sea
   const offerOnce = async (): Promise<void> => {
     const again = resend
     resend = false
-    const view = await gate.run((h) => h.pendingTransport(when()))
+    const view = await gate.run((h) => h.pendingTransport(when()), 'transport pendingTransport')
     if (!view.ok || stopped) return
     // the holder's time never runs back, and the app's neither (review 421 R9-1)
     highWhen = Math.max(highWhen, view.at)
@@ -637,7 +684,7 @@ async function build(deps: SessionDeps, r: { store: HolderStore; app: AppDb; sea
         schedule(now() + 1000)
         return false
       }
-      await gate.run((h) => h.handOver(entry, when(), start)).catch(() => false)
+      await gate.run((h) => h.handOver(entry, when(), outMarked(entry, start)), 'transport handOver').catch(() => false)
     }
   }
   // one pass at a time; a request meanwhile runs one more pass after it
@@ -672,7 +719,7 @@ async function build(deps: SessionDeps, r: { store: HolderStore; app: AppDb; sea
   const catchUpGroups = async (): Promise<void> => {
     if (stopped || !groupsDue) return
     try {
-      const r = await gate.run((h) => h.syncGroups({ when: when() }))
+      const r = await gate.run((h) => h.syncGroups({ when: when() }), 'groups syncGroups')
       groupsDue = false
       groupsFailures = 0
       if (r.ok && r.outbound.length > 0) await offer()
@@ -688,9 +735,9 @@ async function build(deps: SessionDeps, r: { store: HolderStore; app: AppDb; sea
   const due = async () => {
     timer = null
     try {
-      const t = await gate.run((h) => h.tick(when()))
+      const t = await gate.run((h) => h.tick(when()), 'timer tick')
       if (t.ok) schedule(t.nextDueAt)
-      const r = await gate.run((h) => h.resume(when()))
+      const r = await gate.run((h) => h.resume(when()), 'timer resume')
       schedule(r.nextDueAt)
       resumed = true
     } catch {
@@ -724,9 +771,10 @@ async function build(deps: SessionDeps, r: { store: HolderStore; app: AppDb; sea
       ? createSharedConnectCarriage({
           open: (cfg) => lease.sharedConnect(cfg),
           keys,
-          views: () => gate.run((h) => h.sharedConnect()),
+          views: () => gate.run((h) => h.sharedConnect(), 'ceremony sharedConnect view'),
           receive: async (doc, sender) => {
-            const r = await gate.run((h) => h.sharedConnectReceive(doc, sender, when()))
+            mark(perf, 'transport.in', 'ceremony document')
+            const r = await gate.run((h) => h.sharedConnectReceive(doc, sender, when()), 'ceremony sharedConnectReceive')
             if (r.ok) schedule(r.nextDueAt)
             return r
           },
@@ -742,6 +790,8 @@ async function build(deps: SessionDeps, r: { store: HolderStore; app: AppDb; sea
   undo.push(() => sharedConnect?.stop())
   const unsubscribe = holder.subscribe(({ events }) => {
     if (stopped) return
+    // the commit's events, kinds only, and the holder call it ran in (announced inside the library's step)
+    if (perf?.mark) mark(perf, 'holder.events', `${eventKinds(events)} in ${gate.inHolder() ?? 'no holder call'}`)
     // every commit's events, also those of a document the carriage itself handed to the holder
     sharedConnect?.events(events)
     for (const e of events) {
@@ -751,7 +801,7 @@ async function build(deps: SessionDeps, r: { store: HolderStore; app: AppDb; sea
       const app = toAppEvent(e)
       if (app) deps.emit(app)
     }
-    void sync().catch(() => undefined)
+    void sync('a holder commit (subscriber)').catch(() => undefined)
     // every commit may change what the holder keeps for transport (an act, a resume, a report, a
     // receipt and its acknowledgement or a duplicate's answer): the view decides, never a result's copy
     if (!deregOnly) void offer()
@@ -762,7 +812,9 @@ async function build(deps: SessionDeps, r: { store: HolderStore; app: AppDb; sea
   /** the holder's receive of an envelope a carrier delivered, and its answer to the carrier: a failure
    *  (storage, a closed gate) throws and is `later` in the lease (TRANSPORT.md) */
   const receive = async (env: unknown) => {
-    const r = await gate.run((h) => h.receive(env, when()))
+    mark(perf, 'transport.in', 'envelope')
+    const r = await gate.run((h) => h.receive(env, when()), 'transport receive')
+    mark(perf, 'transport.in.taken', () => `${r.disposition}${r.disposition === 'unique' ? `: ${eventKinds(r.events)}` : ''}`)
     // validated answers for own documents (an acknowledgement, a refusal): a custody carrier's open
     // deposits are answered before the collection that carried them is concluded (lib 0.7.0)
     if (r.disposition === 'unique' && deps.transport.kind === 'custody') {
@@ -783,7 +835,7 @@ async function build(deps: SessionDeps, r: { store: HolderStore; app: AppDb; sea
   const receiveAtCard = async (env: unknown, card: DisplayedCard) => {
     const { r, answer } = await receive(env)
     if (r.disposition !== 'unique' && r.disposition !== 'duplicate-known') return { answer, recorded: null }
-    const contacts = await gate.run((h) => h.contacts())
+    const contacts = await gate.run((h) => h.contacts(), 'transport contacts (card)')
     const recorded = contacts.flatMap((c) => c.relationships).find((x) => x.carrierNonce?.nonce === card.nonce) ?? null
     return { answer, recorded }
   }
@@ -792,7 +844,7 @@ async function build(deps: SessionDeps, r: { store: HolderStore; app: AppDb; sea
     rootIkm: deps.rootIkm,
     // one object for the opening: the library binds an adapter instance to the gate of its first reconcile
     gate: {
-      handOver: (entry, at, start) => gate.run((h) => h.handOver(entry, at, start)),
+      handOver: (entry, at, start) => gate.run((h) => h.handOver(entry, at, outMarked(entry, start)), 'transport handOver'),
       get closed() {
         return stopped || !gate.isOpen()
       },
@@ -806,7 +858,7 @@ async function build(deps: SessionDeps, r: { store: HolderStore; app: AppDb; sea
     answered: async (digests) => {
       const out: string[] = []
       for (const d of digests) {
-        const v = await gate.run((h) => h.deliveryStatus(d))
+        const v = await gate.run((h) => h.deliveryStatus(d), 'transport deliveryStatus')
         if (v.items.some((x) => x.digest === d && (x.status === 'delivered' || (x.status === 'failed' && x.reason === 'rejected-by-receiver') || (x.status === 'accepted' && x.held === true)))) out.push(d)
       }
       return out
@@ -815,7 +867,8 @@ async function build(deps: SessionDeps, r: { store: HolderStore; app: AppDb; sea
       // a storage failure or a closed gate throws: the carrier keeps the answer unacknowledged. `ok: false`
       // is only `unknown-digest`, a document the holder has no entry for: nothing to record, so the
       // answer is concluded and acknowledged like one that binds nothing (RLTP-VTI-5080)
-      const x = await gate.run((h) => h.report(r, when()))
+      mark(perf, 'transport.report', () => `carrier answer ${r.status}`)
+      const x = await gate.run((h) => h.report(r, when()), `transport report ${r.status}`)
       if (x.ok) schedule(x.nextDueAt)
     },
     receiveAtCard,
@@ -831,8 +884,9 @@ async function build(deps: SessionDeps, r: { store: HolderStore; app: AppDb; sea
         parked.add(r.digest)
         for (const k of [...filed]) if (k.split('#')[0] === r.digest) filed.delete(k)
       }
+      mark(perf, 'transport.report', () => `lease report ${r.status}`)
       void gate
-        .run((h) => h.report(r, when()))
+        .run((h) => h.report(r, when()), `transport report ${r.status}`)
         .then((x) => {
           if (x.ok) schedule(x.nextDueAt)
         })
@@ -975,7 +1029,7 @@ async function build(deps: SessionDeps, r: { store: HolderStore; app: AppDb; sea
   const markOpen = async (rec: IntentRecord): Promise<void> => {
     const again: IntentRecord = { ...rec, state: 'outcome-unknown', attempts: rec.attempts + 1 }
     await putIntent(again).catch(() => undefined)
-    void sync().catch(() => undefined)
+    void sync('intent kept open').catch(() => undefined)
     planOrdered(rec.target)
   }
   /** one attempt's answer: the result for the handle, and whether the record is finished (`done`)
@@ -1000,7 +1054,7 @@ async function build(deps: SessionDeps, r: { store: HolderStore; app: AppDb; sea
     let r: ActOutcome
     try {
       // a record journaled before the mark existed carries none: a lifting act of it runs on no contact
-      r = await inSpan(perf, 'act', () => gate.run((h) => spec.run(h, input, { when: rec.when, actId: rec.actId, ifJoined: rec.joined ?? NO_MARK }, actContext)))
+      r = await inSpan(perf, 'act', () => gate.run((h) => spec.run(h, input, { when: rec.when, actId: rec.actId, ifJoined: rec.joined ?? NO_MARK }, actContext), `act ${rec.command}`), rec.command)
     } catch (e) {
       const error = toAppError(e)
       // locked: the opening ended, the next one completes the record (replayOpen)
@@ -1045,9 +1099,9 @@ async function build(deps: SessionDeps, r: { store: HolderStore; app: AppDb; sea
       planOrdered(rec.target)
       return stillOpen(UNKNOWN)
     }
-    const endSync = perf?.span('finish.sync')
+    const endSync = startSpan(perf, 'finish.sync')
     try {
-      await sync().catch(() => undefined)
+      await sync('act finished (ordered)').catch(() => undefined)
     } finally {
       endSync?.()
     }
@@ -1125,7 +1179,7 @@ async function build(deps: SessionDeps, r: { store: HolderStore; app: AppDb; sea
     } catch (e) {
       return { ok: false, error: toAppError(e) }
     }
-    void sync().catch(() => undefined)
+    void sync('intent journaled (ordered)').catch(() => undefined)
     const { last: held } = await runQueue(ahead)
     // a record ahead stays open: this gesture is taken and waits behind it, with the planned recovery
     if (held && !held.settled) return !held.result.ok && held.result.error.kind === 'locked' ? LOCKED : UNKNOWN
@@ -1166,7 +1220,7 @@ async function build(deps: SessionDeps, r: { store: HolderStore; app: AppDb; sea
   const recoverOrdered = async (given: string, asked?: ActId): Promise<Result<unknown>> => {
     // the queue is the person's: without the contacts of this opening the ids of a person are not known,
     // and two of its queues would run beside each other
-    if (lastViews === null) await sync().catch(() => undefined)
+    if (lastViews === null) await sync('recovery needs contacts').catch(() => undefined)
     if (stopped || !gate.isOpen()) return LOCKED
     if (lastViews === null) {
       planOrdered(given)
@@ -1208,7 +1262,7 @@ async function build(deps: SessionDeps, r: { store: HolderStore; app: AppDb; sea
   const unknownOutcome = async (rec: IntentRecord): Promise<void> => {
     const state = rec.policy === 'confirm-again' ? 'needs-confirmation' : rec.policy === 'discard' ? 'expired' : 'outcome-unknown'
     await putIntent({ ...rec, state, ...(state === 'expired' ? { input: null } : {}) }).catch(() => undefined)
-    void sync().catch(() => undefined)
+    void sync('intent outcome unknown').catch(() => undefined)
     if (state === 'outcome-unknown') scheduleReplay({ ...rec, state })
   }
 
@@ -1217,7 +1271,7 @@ async function build(deps: SessionDeps, r: { store: HolderStore; app: AppDb; sea
   const notStarted = async (rec: IntentRecord): Promise<void> => {
     const again: IntentRecord = { ...rec, attempts: rec.attempts + 1 }
     await putIntent(again).catch(() => undefined)
-    void sync().catch(() => undefined)
+    void sync('intent not started').catch(() => undefined)
     if (rec.policy === 'replay') scheduleReplay(again)
     planJournal()
   }
@@ -1331,7 +1385,7 @@ async function build(deps: SessionDeps, r: { store: HolderStore; app: AppDb; sea
     // says why with the reason the act itself found, never one read again now
     if (rec.command === 'showBackCode') {
       if (skipped !== undefined) return { kind: 'not-shown', why: skipped }
-      const v = (await gate.run((h) => h.sharedConnect())).find((x) => x.id === rec.input?.connection)
+      const v = (await gate.run((h) => h.sharedConnect(), 'act result sharedConnect view')).find((x) => x.id === rec.input?.connection)
       if (typeof (value as { qr?: unknown } | null)?.qr === 'string') return { kind: 'shown', qr: (value as { qr: string }).qr, validUntil: (v?.link.exp ?? 0) * 1000 }
       // committed without a code (an act the journal settles): the ceremony's state tells the flow the rest
       return { kind: 'not-shown', why: 'closed' }
@@ -1386,7 +1440,7 @@ async function build(deps: SessionDeps, r: { store: HolderStore; app: AppDb; sea
     if (rec.state === 'journaled') return expire(rec)
     let known: Awaited<ReturnType<Holder['replay']>>
     try {
-      known = await gate.run((h) => h.replay(rec.actId, when()))
+      known = await gate.run((h) => h.replay(rec.actId, when()), 'intent replay (at limit)')
     } catch {
       schedule(now() + 1000)
       return { ok: false, error: { kind: 'infra', code: 'unknown-outcome', retryable: true } }
@@ -1405,7 +1459,7 @@ async function build(deps: SessionDeps, r: { store: HolderStore; app: AppDb; sea
         if (cur && !isOpen(cur)) return
         await app.write(expireWrites(cur ?? rec, (await app.readAll()).log))
       })
-      await sync().catch(() => undefined)
+      await sync('intent expired').catch(() => undefined)
     } catch {
       schedule(now() + 1000)
     }
@@ -1424,7 +1478,7 @@ async function build(deps: SessionDeps, r: { store: HolderStore; app: AppDb; sea
       if (error.kind !== 'locked') await notStarted(rec)
       return { ok: false, error: error.kind === 'locked' ? error : { kind: 'infra', code: 'unknown-outcome', retryable: true } }
     }
-    void sync().catch(() => undefined)
+    void sync('intent running').catch(() => undefined)
     if (deps.faults?.hold) await deps.faults.hold('act:before', rec.actId)
     if (deps.faults?.killAt === 'after-journal') {
       // the process dies here: nothing after this point runs, the record stays `running`
@@ -1439,7 +1493,7 @@ async function build(deps: SessionDeps, r: { store: HolderStore; app: AppDb; sea
         // the act never started, or the human confirms it again (confirm-again, N3): it runs, the same
         // actId (a committed act answers its journaled result)
         // inSpan calls the act at once: it is put into the library's queue in this turn
-        const run = () => inSpan(perf, 'act', () => gate.run((h) => spec.run(h, input, { when: rec.when, actId: rec.actId }, actContext)))
+        const run = () => inSpan(perf, 'act', () => gate.run((h) => spec.run(h, input, { when: rec.when, actId: rec.actId }, actContext), `act ${rec.command}`), rec.command)
         if (!(mayBeHeld && rec.command === 'send')) return run()
         // a send whose draft may be held: its line is read and its act put into the library's queue in one
         // task of the serial queue, where a block's journal holds the line (CONTACT-ORDER.md "A block ends
@@ -1455,7 +1509,7 @@ async function build(deps: SessionDeps, r: { store: HolderStore; app: AppDb; sea
         return started ? started.act : { ok: false, code: 'blocked' }
       }
       // the act may have committed: the library's journal says, nothing runs blind (R10-1)
-      const rp = await gate.run((h) => h.replay(rec.actId, when()))
+      const rp = await gate.run((h) => h.replay(rec.actId, when()), 'intent replay')
       return rp.ok ? ({ ok: true, events: rp.result.events } as ActResult) : 'unknown'
     }
     let r: ActOutcome
@@ -1498,7 +1552,7 @@ async function build(deps: SessionDeps, r: { store: HolderStore; app: AppDb; sea
       const written = () => {
         knownAnswer.delete(rec.actId)
         planJournal()
-        return sync().catch(() => undefined)
+        return sync('act refused, written').catch(() => undefined)
       }
       await finish().then(written, () => {
         knownAnswer.add(rec.actId)
@@ -1520,7 +1574,7 @@ async function build(deps: SessionDeps, r: { store: HolderStore; app: AppDb; sea
     try {
       const value = (await enrich(rec, spec.outcome(events, input), skipped)) as T
       // the act's own projections and `done` in one transaction (§3.4 step 4, N4, review 420 R1-1)
-      const endWrite = perf?.span('finish.write')
+      const endWrite = startSpan(perf, 'finish.write')
       try {
         await queue(async () => {
           const writes = await finishWrites(rec, value, events)
@@ -1543,16 +1597,16 @@ async function build(deps: SessionDeps, r: { store: HolderStore; app: AppDb; sea
         // subscriber hands to the carriage whatever the sync does. The card of encounter-scan
         // (`encounter.shown`) has its N in `displayed`, written with `done` above, and is announced at
         // the carrier below, before the result returns.
-        void sync().catch(() => undefined)
+        void sync('act finished (code)').catch(() => undefined)
       } else {
-        const endSync = perf?.span('finish.sync')
+        const endSync = startSpan(perf, 'finish.sync')
         try {
-          await sync().catch(() => undefined)
+          await sync('act finished').catch(() => undefined)
         } finally {
           endSync?.()
         }
       }
-      const endAfter = perf?.span('finish.after')
+      const endAfter = startSpan(perf, 'finish.after')
       try {
         // a card on display listens at the carrier from now on
         if (rec.command === 'showCard') await announceDisplayed().catch(() => undefined)
@@ -1775,7 +1829,7 @@ async function build(deps: SessionDeps, r: { store: HolderStore; app: AppDb; sea
     // a record of the contact order is completed, never dropped: a partial state would stay (CONTACT-ORDER.md)
     if (ordered(rec)) return { ok: false, error: { kind: 'unavailable', reason: 'not-supported' } }
     await queue(() => putIntent({ ...rec, state: 'expired', input: null, finishedAt: now() }))
-    await sync().catch(() => undefined)
+    await sync('intent discarded').catch(() => undefined)
     return { ok: true, value: undefined }
   }
 
@@ -1820,7 +1874,7 @@ async function build(deps: SessionDeps, r: { store: HolderStore; app: AppDb; sea
     const purge = finished.filter((r) => doneUntil(r) < timeNow())
     if (purge.length > 0) {
       await queue(async () => app.write(purge.map((r) => ({ store: 'intents' as const, key: r.actId, value: null }))))
-      await sync().catch(() => undefined)
+      await sync('journal purged').catch(() => undefined)
     }
     const next = Math.min(...open.filter((r) => !due.includes(r)).map((r) => expiresAt(r) + 1), ...finished.filter((r) => !purge.includes(r)).map((r) => doneUntil(r) + 1))
     if (Number.isFinite(next)) schedule(next)
@@ -1892,7 +1946,7 @@ async function build(deps: SessionDeps, r: { store: HolderStore; app: AppDb; sea
       await app.write([{ store: 'kv', key: KV.reads, value: next }])
       return true
     })
-      .then((changed) => (changed ? sync() : undefined))
+      .then((changed) => (changed ? sync('read marks') : undefined))
       .catch(() => undefined)
   }
 
@@ -1908,7 +1962,7 @@ async function build(deps: SessionDeps, r: { store: HolderStore; app: AppDb; sea
     if (!read?.ok) return { ok: false, error: { kind: 'refused', code: read?.reason === 'expired' ? 'code-expired' : 'card-invalid' } }
     let mine: SharedConnectView | undefined
     try {
-      mine = (await gate.run((h) => h.sharedConnect())).find((v) => v.id === read.link.id)
+      mine = (await gate.run((h) => h.sharedConnect(), 'ceremony sharedConnect view')).find((v) => v.id === read.link.id)
     } catch (e) {
       return { ok: false, error: toAppError(e) }
     }
@@ -1949,16 +2003,16 @@ async function build(deps: SessionDeps, r: { store: HolderStore; app: AppDb; sea
       const back = await backCodeOf(raw)
       if (!back || typeof back.propose.issuer !== 'string') return { ok: true, value: { kind: 'no-match' } }
       const connection = back.id as ConnectionId
-      const before = (await gate.run((h) => h.sharedConnect())).find((x) => x.id === back.id)
+      const before = (await gate.run((h) => h.sharedConnect(), 'ceremony sharedConnect view')).find((x) => x.id === back.id)
       if (!before) return { ok: true, value: { kind: 'no-match' } }
       if (timeNow() > proposalValidUntil(before.link)) return { ok: true, value: { kind: 'expired', connection } }
-      const r = await gate.run((h) => h.sharedConnectReadBack(back.id, raw.trim(), when()))
+      const r = await gate.run((h) => h.sharedConnectReadBack(back.id, raw.trim(), when()), 'ceremony sharedConnectReadBack')
       if (!r.ok) return { ok: false, error: mapActError(r.code) }
       schedule(r.nextDueAt)
       const no = r.events.find((e): e is Extract<HolderEvent, { type: 'sharedconnect.refused' }> => e.type === 'sharedconnect.refused')
       const taken = r.events.some((e) => e.type === 'sharedconnect.pending' && e.id === back.id)
       // published before the answer: the flow judges the ceremony's newest state
-      await sync()
+      await sync('ceremony read back')
       if (no) return { ok: true, value: { kind: 'refused', connection, reason: no.reason } }
       return { ok: true, value: { kind: taken ? 'taken' : 'again', connection } }
     } catch (e) {
@@ -1992,7 +2046,7 @@ async function build(deps: SessionDeps, r: { store: HolderStore; app: AppDb; sea
     lookedUp.add(rec.actId)
     // the whole lookup holds the record: nothing else (recovery, a confirmation) touches it meanwhile
     const p = (async (): Promise<Result<unknown>> => {
-      const rp = await gate.run((h) => h.replay(rec.actId, when()))
+      const rp = await gate.run((h) => h.replay(rec.actId, when()), 'intent replay (lookup)')
       if (!rp.ok) {
         // the library never committed it: the record waits for the human (N3). The lookup holds the record,
         // so recovery leaves it alone meanwhile and the lookup marks it itself
@@ -2001,7 +2055,7 @@ async function build(deps: SessionDeps, r: { store: HolderStore; app: AppDb; sea
             const cur = await app.get<IntentRecord>('intents', rec.actId)
             if (cur && cur.state === rec.state && cur.attempts === rec.attempts) await putIntent({ ...cur, state: 'needs-confirmation' })
           })
-          void sync().catch(() => undefined)
+          void sync('intent needs confirmation').catch(() => undefined)
         }
         return { ok: false, error: { kind: 'unavailable', reason: 'later' } }
       }
@@ -2067,7 +2121,7 @@ async function build(deps: SessionDeps, r: { store: HolderStore; app: AppDb; sea
     await dropInvalidJournal()
     await due()
     await recover()
-    await sync()
+    await sync('opening')
     // a card displayed before a restart and still valid gets its instance again
     await announceDisplayed()
   }
@@ -2102,14 +2156,14 @@ async function build(deps: SessionDeps, r: { store: HolderStore; app: AppDb; sea
   // The login at services (login.ts): the acts are the library's own, which keeps a decision in its
   // journal; the table of opened requests lives as long as this opening.
   const desk = loginDesk({
-    run: (fn) => gate.run((h) => (h.login ? fn(h.login) : Promise.reject(new Error('the holder has no login')))),
+    run: (fn) => gate.run((h) => (h.login ? fn(h.login) : Promise.reject(new Error('the holder has no login'))), 'login'),
     id: () => entropy.uuid(),
   })
   /** a decision may have written at the clock's time: the collector runs, as after every act, and keeps the
    *  high mark with what it writes. It is not waited for and reads no clock here: the answer stands as it is */
   const settled = async (answer: Promise<LoginAnswer>): Promise<LoginAnswer> => {
     const a = await answer
-    if (a.kind !== 'undecided') void sync().catch(() => undefined)
+    if (a.kind !== 'undecided') void sync('login decided').catch(() => undefined)
     return a
   }
   const login: LoginDesk = { ...desk, confirm: (id, give) => settled(desk.confirm(id, give)), cancel: (id) => settled(desk.cancel(id)) }
@@ -2128,14 +2182,14 @@ async function build(deps: SessionDeps, r: { store: HolderStore; app: AppDb; sea
     login,
     async logins() {
       try {
-        return { ok: true, value: servicesOf(await gate.run((h) => h.logins())) }
+        return { ok: true, value: servicesOf(await gate.run((h) => h.logins(), 'login logins view')) }
       } catch (e) {
         return { ok: false, error: toAppError(e) }
       }
     },
     markRead,
     async inboxSize() {
-      return (await gate.run((h) => h.inbox())).length
+      return (await gate.run((h) => h.inbox(), 'inbox view')).length
     },
     async sentCard(contactId) {
       const encounters = (await app.get<EncounterCache>('kv', KV.encounters)) ?? EMPTY_ENCOUNTERS
@@ -2143,9 +2197,9 @@ async function build(deps: SessionDeps, r: { store: HolderStore; app: AppDb; sea
       return sentCardOf(encounters, [contactId, ...(person ? [person.id, ...person.aliases] : [])])
     },
     async setProfile(input, actId) {
-      const r = await gate.run((h) => h.setProfile(input.image === undefined ? { name: input.name } : { name: input.name, image: input.image }, { when: when(), actId }))
+      const r = await gate.run((h) => h.setProfile(input.image === undefined ? { name: input.name } : { name: input.name, image: input.image }, { when: when(), actId }), 'act setProfile')
       if (r.ok) schedule(r.nextDueAt)
-      await sync()
+      await sync('act setProfile')
     },
     async idle() {
       for (let i = 0; i < 3; i++) await queue(async () => undefined)

@@ -25,7 +25,7 @@ import { LOOPBACK_PHRASES, loopbackDevice, meetOverCeremony, type LoopbackDevice
 import { mediatorDouble, phoneNet } from './mediator-double'
 import { CARRIER_TICK_MS, createPerfProbe, type PerfSnapshot } from '../src/adapters/rltp'
 import { measureScope } from './measure-scope'
-import { measureCounts, breakdownText, conversationStock, spreadText, stockProblems, succeeded, timed, untilCalm, watchVisibility, type ConversationStock } from './gesture-timing'
+import { measureCounts, breakdownText, commitRows, commitTableText, conversationStock, spreadText, stockProblems, succeeded, timed, timelineText, untilCalm, watchVisibility, type ConversationStock } from './gesture-timing'
 
 /** the times a gesture is measured */
 const RUNS = 5
@@ -189,6 +189,7 @@ async function run(o: Options, idb: IDBFactory | null, view: HTMLElement, progre
     progress(label)
     await settle()
     probe.reset()
+    probe.mark('gesture.start', label)
     const at: { done?: PerfSnapshot; ms?: number; visible?: number; remove?: () => void } = {}
     let r: Awaited<ReturnType<typeof timed<Awaited<ReturnType<typeof fn>>>>>
     try {
@@ -196,6 +197,7 @@ async function run(o: Options, idb: IDBFactory | null, view: HTMLElement, progre
         const start = performance.now()
         const result = await fn()
         at.ms = performance.now() - start
+        probe.mark('gesture.done', result.ok ? 'ok' : 'failed')
         at.done = probe.snapshot()
         if (show && result.ok) {
           at.remove = await show(result.value)
@@ -208,6 +210,7 @@ async function run(o: Options, idb: IDBFactory | null, view: HTMLElement, progre
     }
     succeeded(r.value, label)
     await settle()
+    probe.mark('gesture.rest')
     return { label, where, ms: at.ms!, block: r.block, ...(at.visible === undefined ? {} : { visible: at.visible }), atDone: at.done!, atRest: probe.snapshot() }
   }
   // the real component in a container of the page, then two frames: the code is painted. Returns its
@@ -315,9 +318,24 @@ export function resultText(
     for (const x of g.runs) {
       lines.push(`${x.label}: done ${ms(x.ms)}${x.visible === undefined ? '' : `, visible ${ms(x.visible)}`}, longest block ${ms(x.block)}`)
       for (const l of breakdownText(x.atDone)) lines.push(`  until done ${l}`)
-      if (JSON.stringify(x.atRest) === JSON.stringify(x.atDone)) lines.push('  until rest: nothing more')
+      if (JSON.stringify([x.atRest.counts, x.atRest.spans]) === JSON.stringify([x.atDone.counts, x.atDone.spans])) lines.push('  until rest: nothing more')
       else for (const l of breakdownText(x.atRest)) lines.push(`  until rest ${l}`)
     }
+  lines.push(
+    '',
+    'timelines of the first and the last run of each gesture, until rest: +<ms from the start of the run> <event> <detail>.',
+    'call.start/call.end: a holder call through the write gate (#number, label; the end names the holder methods it called). Calls run side by side; the indent is the number of calls open, not the call an event belongs to.',
+    'store.read/store.commit name the holder call whose step the library runs (its queue runs one step at a time, in the order the methods were called). holder.events: the events of a commit, by kind.',
+    'sync.ask: who asked for a sync and whether it joined one already asked for; sync.queued.end: the serial queue reached it; sync.quiet: it waits until no holder call runs; sync.wait.end: it starts.',
+  )
+  for (const g of outcome.gestures) {
+    const picked = g.runs.length > 1 ? [g.runs[0]!, g.runs[g.runs.length - 1]!] : g.runs
+    for (const x of picked) {
+      lines.push('', `timeline ${x.label}:`)
+      for (const l of timelineText(x.atRest.timeline, x.atRest.dropped, 'gesture.rest')) lines.push(`  ${l}`)
+      if (g.name === 'send message') for (const l of commitTableText(commitRows(x.atRest.timeline))) lines.push(`  ${l}`)
+    }
+  }
   lines.push('', ...r.cleanup, `build: ${env.build}`, `cores (hardwareConcurrency): ${env.cores}`, `user agent: ${env.userAgent}`, `at: ${env.at}`)
   return lines.join('\n')
 }

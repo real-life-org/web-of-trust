@@ -5,7 +5,7 @@
 // that always names the same contact is caught) and the cleanup of databases.
 import { describe, expect, it } from 'vitest'
 import { IDBFactory } from 'fake-indexeddb'
-import { breakdownText, conversationStock, deleteDatabases, spread, spreadText, stockProblems, succeeded, timed, untilCalm, watchVisibility, measureCounts } from '../../harness/gesture-timing'
+import { breakdownText, commitRows, commitTableText, conversationStock, timelineText, deleteDatabases, spread, spreadText, stockProblems, succeeded, timed, untilCalm, watchVisibility, measureCounts } from '../../harness/gesture-timing'
 
 const busyFor = (ms: number) => {
   const end = performance.now() + ms
@@ -181,5 +181,50 @@ describe('gesture statistics and stock', () => {
     for (const bad of ['peers=1.5', 'peers=0', 'peers=Infinity', 'peers=abc', 'peers=-3', 'peers=', 'peers=1e3', 'msgs=2.5', 'msgs=Infinity', 'pending=0.5', 'peers=4&pending=5', 'peers=501']) {
       expect(() => c(bad), bad).toThrow(/a whole number from/)
     }
+  })
+
+  it('the timeline text: offsets, events inside holder calls indented by the open calls, cut at `until`, the cap said', () => {
+    const t = [
+      { at: 0, name: 'gesture.start', detail: 'send message #1' },
+      { at: 1.4, name: 'call.start', detail: '#1 act send' },
+      { at: 2, name: 'store.read.start', detail: 'in #1 act send sendMessage' },
+      { at: 3, name: 'call.start', detail: '#2 sync views' },
+      { at: 5, name: 'call.end', detail: '#2 sync views ok [views]' },
+      { at: 9.6, name: 'call.end', detail: '#1 act send ok [sendMessage]' },
+      { at: 12, name: 'gesture.rest', detail: '' },
+      { at: 13, name: 'after', detail: '' },
+    ]
+    expect(timelineText(t, 2, 'gesture.rest')).toEqual([
+      '+0 gesture.start send message #1',
+      '+1 call.start #1 act send',
+      '  +2 store.read.start in #1 act send sendMessage',
+      '  +3 call.start #2 sync views',
+      '  +5 call.end #2 sync views ok [views]',
+      '+10 call.end #1 act send ok [sendMessage]',
+      '+12 gesture.rest',
+      "(2 more events not kept: the probe's cap)",
+    ])
+    expect(timelineText(t)).toHaveLength(8)
+  })
+
+  it('the commit rows: each commit with its call, start, duration, what it wrote, and before or after done', () => {
+    const t = [
+      { at: 10, name: 'store.commit.start', detail: 'in #1 act send sendMessage' },
+      { at: 30, name: 'store.commit.result', detail: '500 chars written' },
+      { at: 31, name: 'store.commit.end', detail: '' },
+      { at: 40, name: 'gesture.done', detail: 'ok' },
+      { at: 50, name: 'store.commit.start', detail: 'in #4 transport report delivered report' },
+      { at: 70, name: 'store.commit.end', detail: 'failed' },
+      { at: 80, name: 'store.commit.start', detail: 'in no holder call' },
+    ]
+    const rows = commitRows(t)
+    expect(rows).toEqual([
+      { owner: '#1 act send sendMessage', at: 10, ms: 21, result: '500 chars written', beforeDone: true },
+      { owner: '#4 transport report delivered report', at: 50, ms: 20, result: 'no result', beforeDone: false },
+      { owner: 'no holder call', at: 80, ms: null, result: 'no result', beforeDone: false },
+    ])
+    expect(commitTableText(rows)[1]).toBe('  1. #1 act send sendMessage | +10 ms | 21 ms | 500 chars written | before done')
+    expect(commitRows(t.filter((e) => e.name !== 'gesture.done'))[0]!.beforeDone).toBeNull()
+    expect(commitTableText([])).toEqual(['store commits: none'])
   })
 })
