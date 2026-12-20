@@ -233,7 +233,7 @@ it.each(['close', 'forget'] as const)('R11 control: %s waits for holder.close be
   const host = rltpHolderHost({ ceremony: 'card',
     idb: new IDBFactory(), clock: virtualClock(Date.parse('2026-10-20T10:00:00Z'), 'UTC'),
     entropy: fakeEntropy(11421), transport: unconfiguredTransport(),
-    writer: { acquire: async () => releases }, publish: () => {}, emit: () => {}, onCurrent: () => {},
+    writer: { acquire: async () => ({ release: releases, exclusive: false }) }, publish: () => {}, emit: () => {}, onCurrent: () => {},
   })
   const first = await host.open('same', keys)
   if (first.kind !== 'ok') throw Error('open')

@@ -97,6 +97,10 @@ export async function loopbackDevice(opts: {
   idb?: IDBFactory
   /** the measuring probe handed to the adapter (RltpDeps.perf) */
   perf?: PerfProbe
+  /** the device's writer reports a real exclusive lock, so its holder store answers reads from memory
+   *  (store-idb.ts). Only for a device that alone opens its databases (its own IndexedDB, or a scope of
+   *  names no one else opens: the gesture measurement); default false, a row check per read */
+  exclusive?: boolean
 }): Promise<LoopbackDevice> {
   const device = fakeDevice()
   const entropy = fakeEntropy(opts.seed)
@@ -120,7 +124,7 @@ export async function loopbackDevice(opts: {
     idb,
     transport,
     // two phones in one page: each device has its own writer
-    writer: { acquire: async () => () => undefined },
+    writer: { acquire: async () => ({ release: () => undefined, exclusive: opts.exclusive === true }) },
   })
   const rt = port.runtime
   await rt.boot()

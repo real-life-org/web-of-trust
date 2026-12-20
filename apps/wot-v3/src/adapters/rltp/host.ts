@@ -9,7 +9,7 @@ import type { ClockPort, EntropyPort } from '../../platform/ports'
 import { StateCodecError, type RetryPolicy, type StateCodecErrorCode } from '@real-life/trust-protocol'
 import type { ReadModels } from './projection'
 import { appDbName, holderDbName, HolderCloseTimeout, openSession, UnclosedOpeningError, type RltpFaults, type Session } from './session'
-import type { SingleWriter } from './single-writer'
+import type { SingleWriter, WriterLock } from './single-writer'
 import { shareTransport, type Transport } from './transport'
 import type { MediatorCarrier } from './carrier-mediator'
 import type { PerfProbe } from './perf'
@@ -88,20 +88,21 @@ export function rltpHolderHost(deps: RltpHostDeps): HolderHost & { current(): Se
   // One writer per device (§3.1): the Web Lock belongs to the host, not to one opening, so a staged
   // restore can open beside the old holder (review 420 R1-4). It is released when the last opening
   // is closed; after a delete (deregister ran, S3) only once the runtime verified the wipe (after S6).
-  let lock: (() => void) | null = null
+  let lock: WriterLock | null = null
   const deleting = new Set<string>()
   /** openings still being built own the lock as much as registered ones (R2 R1-4) */
   let building = 0
   // one acquisition at a time, shared by every opening asking meanwhile; a failed one never overwrites
   // a lock that is held (review 420 R3-1)
-  let acquiring: Promise<boolean> | null = null
-  const acquire = (): Promise<boolean> => {
-    if (lock) return Promise.resolve(true)
+  let acquiring: Promise<WriterLock | null> | null = null
+  /** the lock held for an opening, or null when another writer holds it */
+  const acquire = (): Promise<WriterLock | null> => {
+    if (lock) return Promise.resolve(lock)
     acquiring ??= deps.writer.acquire().then(
       (r) => {
         acquiring = null
         if (r && !lock) lock = r
-        return lock !== null
+        return lock
       },
       (e: unknown) => {
         acquiring = null
@@ -117,7 +118,7 @@ export function rltpHolderHost(deps: RltpHostDeps): HolderHost & { current(): Se
     if (openings.size > 0 || building > 0 || deleting.size > 0 || !lock) return
     const r = lock
     lock = null
-    r()
+    r.release()
   }
   const drop = (o: Opening): Promise<void> => {
     o.closed = true
@@ -195,7 +196,10 @@ export function rltpHolderHost(deps: RltpHostDeps): HolderHost & { current(): Se
     }
   }
 
-  const build = async (ns: string, keys: HolderKeys, deregOnly: boolean): Promise<{ kind: 'ok'; holder: HolderHandle }> => {
+  /** `exclusive`: the writer lock this opening is built under is a real exclusive lock. It stays held
+   *  until no opening is registered, built or deleting (releaseIfIdle), and an opening stays registered
+   *  until its session closed its stores: the lock covers the store's whole lifetime */
+  const build = async (ns: string, keys: HolderKeys, deregOnly: boolean, exclusive: boolean): Promise<{ kind: 'ok'; holder: HolderHandle }> => {
     const g = ++generation
     const short = await anchorShortOf(keys.rootIkm, subtle)
     shorts.set(ns, short)
@@ -213,6 +217,7 @@ export function rltpHolderHost(deps: RltpHostDeps): HolderHost & { current(): Se
       transport: lease,
       anchorShort: short,
       mode: deregOnly ? 'dereg-only' : 'normal',
+      exclusive,
       ...(deps.retry ? { retry: deps.retry } : {}),
       ...(deps.subtle ? { subtle: deps.subtle } : {}),
       ...(deps.faults ? { faults: deps.faults } : {}),
@@ -257,11 +262,12 @@ export function rltpHolderHost(deps: RltpHostDeps): HolderHost & { current(): Se
     async open(ns, keys, opts) {
       building++
       try {
-        if (!(await acquire())) return { kind: 'other-writer' }
+        const held = await acquire()
+        if (!held) return { kind: 'other-writer' }
         // never two openings over one store: no other of this namespace is built, open or closing
         // checked again right before the claim, with no await between: two callers never both pass
         while (builds.has(ns) || of(ns).length > 0) await alone(ns)
-        const b = build(ns, keys, opts?.mode === 'dereg-only')
+        const b = build(ns, keys, opts?.mode === 'dereg-only', held.exclusive)
         builds.set(ns, b)
         try {
           return await b

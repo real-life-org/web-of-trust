@@ -28,7 +28,7 @@ it.each([false, true])('R7: offline committed submission survives a fresh host=%
   let entropySeed = 700
   const build = () => createRltpPort({ ceremony: 'card',
     identity: fakeIdentityPlatform(device, { clock, entropy: fakeEntropy(entropySeed++) }),
-    idb, transport: carrier.endpoint('A'), writer: { acquire: async () => () => {} },
+    idb, transport: carrier.endpoint('A'), writer: { acquire: async () => ({ release: () => {}, exclusive: false }) },
   })
   let A = build()
   const B = await loopbackDevice({ carrier, clock, id: 'B', name: 'B', words: LOOPBACK_PHRASES[1], seed: 710 })
@@ -63,7 +63,7 @@ it('R7: a submit failure during handOn must not strand the activated session', a
   let fail = false
   const A = createRltpPort({ ceremony: 'card',
     identity: fakeIdentityPlatform(device, { clock, entropy: fakeEntropy(720) }),
-    idb, writer: { acquire: async () => () => {} },
+    idb, writer: { acquire: async () => ({ release: () => {}, exclusive: false }) },
     transport: { ...endpoint, submit(out) { if (fail) { fail = false; throw Error('transport unavailable') }; endpoint.submit(out) } },
   })
   const B = await loopbackDevice({ carrier, clock, id: 'B', name: 'B', words: LOOPBACK_PHRASES[1], seed: 721 })
@@ -91,7 +91,7 @@ it('R7: failed finishRestore marker removal is repaired by a fresh runtime', asy
   let seed = 730
   const build = () => createRltpPort({ ceremony: 'card',
     identity: fakeIdentityPlatform(device, { clock, entropy: fakeEntropy(seed++) }),
-    idb, transport: carrier.endpoint('A'), writer: { acquire: async () => () => {} },
+    idb, transport: carrier.endpoint('A'), writer: { acquire: async () => ({ release: () => {}, exclusive: false }) },
   })
   let A = build()
   try {

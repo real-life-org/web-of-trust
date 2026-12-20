@@ -174,7 +174,7 @@ it('R12-2 a failed transport stop must not let the writer go before holder.close
     idb: new IDBFactory(),
     clock: virtualClock(Date.parse('2026-10-20T10:00:00Z'), 'UTC'),
     entropy: fakeEntropy(12420),
-    writer: { acquire: async () => released },
+    writer: { acquire: async () => ({ release: released, exclusive: false }) },
     transport: {
       status: writableStore({ network: 'online', carrier: 'connected' }),
       start() {}, submit() {},
