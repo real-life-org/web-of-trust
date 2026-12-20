@@ -34,14 +34,10 @@ import { QrCode } from '../src/ui/components'
 import { LOOPBACK_PHRASES, loopbackDevice, meetOverCeremony, type EntropyUsed, type LoopbackDevice } from './loopback'
 import { DOUBLE_DID, mediatorDouble, phoneNet, type MediatorDouble } from './mediator-double'
 import { appDbName, CARRIER_TICK_MS, createPerfProbe, HOLDER_CODEC, holderDbName, type MemoryPerfProbe, type PerfSnapshot } from '../src/adapters/rltp'
-import { snapshotLines, snapshotReader, type Restored } from './stock-snapshot'
+import { countsText, keptIndices, PENDING_MSGS, peerSeed, RUNS, SEED_A, sealedStateBytes, snapshotLines, snapshotReader, targetsOf, type Restored, type StockCounts, type StockMeta, type StockSession } from './stock-snapshot'
 import { measureScope } from './measure-scope'
-import { measureCounts, breakdownText, phaseTally, commitRows, commitTableText, conversationStock, spreadText, stockProblems, succeeded, timed, timelineText, untilCalm, watchVisibility, type ConversationStock } from './gesture-timing'
+import { MAX_PEERS, measureCounts, breakdownText, phaseTally, commitRows, commitTableText, conversationStock, spreadText, stockProblems, succeeded, timed, timelineText, untilCalm, watchVisibility, type ConversationStock } from './gesture-timing'
 
-/** the times a gesture is measured */
-const RUNS = 5
-/** the messages A writes to each offline contact */
-const PENDING_MSGS = 3
 /** the rounds the phones get to come to rest: a gesture, or one meeting of the build (a meeting of a large
  *  stock takes more rounds than a gesture; a run that never rests still ends, after this many) */
 const REST_ROUNDS = 20_000
@@ -75,16 +71,27 @@ export interface Options {
   readonly realIdb: boolean
   /** A's holder store answers reads from memory (exclusive); a row check per read otherwise */
   readonly memoryReads: boolean
-  /** after the build, hand the stock to the driver as a snapshot (stock-snapshot.ts) before measuring */
+  /** after the build (or the growth), hand the stock to the driver as a snapshot (stock-snapshot.ts) */
   readonly save?: boolean
   /** measure on the stock of a snapshot the driver hands over, named so; no build */
   readonly stock?: string | null
   /** with `stock`: A first meets more phones until it has this many contacts (a stock built in several
    *  sessions: each saved, the next grown from it) */
   readonly grow?: number
-  /** the app commit (the page's `build` parameter) and the library version (`lib`), for a snapshot's header */
+  /** the stock only: built, grown or restored, saved when asked, checked and A opened cold; no gestures */
+  readonly only?: boolean
+  /** the app commit and the library version of the served harness build (harness-build.json), for a
+   *  snapshot's header */
   readonly build?: string
   readonly lib?: string
+}
+
+/** The hand-over of a snapshot to and from the page's driver. The page's own goes through `window`
+ *  (`pageStockIo`); tests hand lines over directly. `take` feeds the reader every line and returns what
+ *  it restored; `give` hands out the lines of a snapshot. */
+export interface StockIo {
+  take(reader: ReturnType<typeof snapshotReader>): Promise<Restored>
+  give(lines: AsyncGenerator<string>): Promise<void>
 }
 
 /** A's cold open: from reopening it on its databases to the first published models */
@@ -97,8 +104,8 @@ interface ColdOpen {
   readonly atRest: PerfSnapshot
 }
 
-interface Outcome {
-  /** the counts of the stock measured on (a snapshot's own) */
+export interface Outcome {
+  /** the counts of the stock measured on, as the stock check found them on A */
   readonly counts: { readonly peers: number; readonly msgs: number; readonly pending: number }
   /** how the stock came to be: built in this run, or restored from a snapshot */
   readonly source: string[]
@@ -108,19 +115,9 @@ interface Outcome {
   readonly gestures: readonly Gesture[]
 }
 
-/** what a snapshot keeps of the run beyond the devices */
-export interface StockMeta {
-  /** each contact of A in the order met: its id at A, whether it went offline, its seed */
-  readonly peers: readonly { readonly index: number; readonly id: string; readonly offline: boolean; readonly seed: number }[]
-  /** the ids of the messages A wrote while their recipients were offline */
-  readonly open: readonly string[]
-  /** A's seed */
-  readonly seedA: number
-}
-
 /** The hand-over of a snapshot between the page and its driver (scripts/measure-gestures.mjs), through
  *  `window`. Out: the driver reads the lines with `next()` until it answers null, then calls `done()`.
- *  In: the driver pushes each line with `push()` and then calls `end()`. */
+ *  In: the driver pushes each line with `push()` and then calls `end()`; `fail()` when it cannot go on. */
 export interface StockOut {
   next(): Promise<string | null>
   done(): void
@@ -136,9 +133,6 @@ declare global {
     __wotStockIn?: StockIn
   }
 }
-
-const SEED_A = 31
-const peerSeed = (i: number) => 100 + i * 7
 
 /** The phones of a run on one mediator double and one virtual clock, and their rest. */
 function world(med: MediatorDouble, clock: VirtualClock, probe: MemoryPerfProbe) {
@@ -196,13 +190,23 @@ function world(med: MediatorDouble, clock: VirtualClock, probe: MemoryPerfProbe)
 }
 type World = ReturnType<typeof world>
 
-/** the contacts of A the gestures go to: the online ones first, at most RUNS */
-const targetsOf = <P extends { offline: boolean }>(peers: readonly P[]): P[] => [...peers.filter((p) => !p.offline), ...peers.filter((p) => p.offline)].slice(0, RUNS)
+/** what the stock check found on A */
+export interface Checked {
+  readonly counts: StockCounts
+  /** the counts of the stock as found: contacts, messages each way per conversation, contacts offline */
+  readonly found: { readonly peers: number; readonly msgs: number; readonly pending: number }
+  readonly lines: string[]
+}
 
-/** The stock of A against what the run built (the existing stock check); the counts it found and the
- *  lines for the result. `pendingOut` is read from the probe: the sync's count of its last attempt. */
-export function checkStock(A: LoopbackDevice, o: Pick<Options, 'peers' | 'msgs' | 'pending'>, meta: StockMeta, probe: MemoryPerfProbe) {
+/** The stock of A against what the run built: the contact count; per conversation the messages received and
+ *  sent; the offline contacts exactly `pending`, the first ones; the undelivered messages exactly the open
+ *  ones; the sync's count of open messages (`pendingOut` of its last attempt, read from the probe). Throws
+ *  with what differs. */
+export function checkStock(A: LoopbackDevice, o: Pick<Options, 'peers' | 'msgs' | 'pending'>, meta: StockMeta, probe: MemoryPerfProbe): Checked {
   const offline = new Set(meta.peers.filter((p) => p.offline).map((p) => p.id))
+  const problems: string[] = []
+  if (offline.size !== o.pending || meta.peers.some((p) => p.offline !== p.index < o.pending)) problems.push(`${offline.size} contacts offline, expected the first ${o.pending}`)
+  if (meta.open.length !== o.pending * PENDING_MSGS) problems.push(`${meta.open.length} messages written while offline, expected ${o.pending * PENDING_MSGS}`)
   const contacts = A.port.stores.contacts.get()
   const conversations: ConversationStock[] = meta.peers.map(({ id }) => {
     const c = A.port.stores.conversation(`c:${id as ContactId}`).get()
@@ -211,23 +215,33 @@ export function checkStock(A: LoopbackDevice, o: Pick<Options, 'peers' | 'msgs' 
   })
   // the open messages as the sync of A counts them (`pendingOut` of its last attempt): a digest, not delivered
   const pendingOut = probe.snapshot().last['sync.pendingOut']
-  const problems = stockProblems(
-    // a message to an offline contact is taken by the mediator: `ok`, then `accepted`, never delivered
-    { contacts: o.peers, received: o.msgs, sent: (id) => o.msgs + (offline.has(id) ? PENDING_MSGS : 0), accepted: (id) => (offline.has(id) ? PENDING_MSGS : 0), open: meta.open },
-    { contacts: contacts.status === 'ready' ? contacts.value.length : -1, conversations, pendingOut },
+  problems.push(
+    ...stockProblems(
+      // a message to an offline contact is taken by the mediator: `ok`, then `accepted`, never delivered
+      { contacts: o.peers, received: o.msgs, sent: (id) => o.msgs + (offline.has(id) ? PENDING_MSGS : 0), accepted: (id) => (offline.has(id) ? PENDING_MSGS : 0), open: meta.open },
+      { contacts: contacts.status === 'ready' ? contacts.value.length : -1, conversations, pendingOut },
+    ),
   )
   if (problems.length > 0) throw new Error(`the stock of A is not what the run built: ${problems.join('; ')}`)
   const undelivered: Record<string, number> = {}
   for (const c of conversations) for (const [phase, n] of Object.entries(c.undelivered)) undelivered[phase] = (undelivered[phase] ?? 0) + n
   const openOut = Object.values(undelivered).reduce((a, b) => a + b, 0)
-  const counts = { contacts: contacts.status === 'ready' ? contacts.value.length : -1, conversations: conversations.length, openOut, pendingOut: pendingOut ?? null }
+  const counts: StockCounts = { contacts: contacts.status === 'ready' ? contacts.value.length : -1, conversations: conversations.length, openOut, pendingOut: pendingOut ?? null }
+  // what was found, each checked equal to what was expected above
+  const found = { peers: counts.contacts, msgs: conversations[0]?.received ?? 0, pending: offline.size }
   const lines = [
-    `stock of A checked: ${o.peers} contacts; each conversation ${o.msgs} received and ${o.msgs} sent, delivered` +
-      (o.pending > 0 ? `; to each of the ${o.pending} offline ${PENDING_MSGS} more, accepted by the mediator, not delivered` : ''),
+    `stock of A checked: ${found.peers} contacts; each conversation ${found.msgs} received and ${found.msgs} sent, delivered` +
+      (found.pending > 0 ? `; to each of the ${found.pending} offline ${PENDING_MSGS} more, accepted by the mediator, not delivered` : ''),
     `own messages of A not delivered before measuring: ${openOut}` + (openOut > 0 ? ` (${Object.entries(undelivered).map(([p, n]) => `${p} ${n}`).join(', ')}), exactly the ones written while offline` : ''),
     `open messages the sync of A reads a delivery status for (sync.pendingOut of its last attempt): ${pendingOut ?? 'none counted'}`,
   ]
-  return { counts, lines }
+  return { counts, found, lines }
+}
+
+/** the counts found on a reopened A are the ones `what` names; throws naming both */
+function sameStock(found: StockCounts, expected: StockCounts, what: string): void {
+  if (found.contacts !== expected.contacts || found.conversations !== expected.conversations || found.openOut !== expected.openOut || found.pendingOut !== expected.pendingOut)
+    throw new Error(`the stock of A after reopening (${countsText(found)}) differs from ${what} (${countsText(expected)})`)
 }
 
 type Met = { index: number; id: ContactId; phone: LoopbackDevice | null; offline: boolean; seed: number }
@@ -309,138 +323,180 @@ async function coldOpen(w: World, o: Options, existing: { device: FakeDevice; en
   return { A: r.value, open: { ms: r.ms, block: r.block, restMs: performance.now() - start, atDone, atRest: w.probe.snapshot() } }
 }
 
-/** Waits for the driver to take the snapshot's lines (window.__wotStockOut). */
-async function handOut(lines: AsyncGenerator<string>, progress: (s: string) => void): Promise<void> {
-  let n = 0
-  let release: () => void = () => undefined
-  const taken = new Promise<void>((r) => (release = r))
-  window.__wotStockOut = {
-    async next() {
-      const x = await lines.next()
-      if (x.done) return null
-      n++
-      if (n % 50 === 0) progress(`snapshot: ${n} lines read`)
-      return x.value
+/** The page's hand-over through `window` (scripts/measure-gestures.mjs). Out: waits until the driver took
+ *  every line. In: feeds the reader each line the driver pushes; a refused line, a failed end or the
+ *  driver's `fail` close the reader and end the run with the reason. */
+export function pageStockIo(progress: (s: string) => void): StockIo {
+  return {
+    async give(lines) {
+      let n = 0
+      let release: () => void = () => undefined
+      const taken = new Promise<void>((r) => (release = r))
+      window.__wotStockOut = {
+        async next() {
+          const x = await lines.next()
+          if (x.done) return null
+          n++
+          if (n % 50 === 0) progress(`snapshot: ${n} lines read`)
+          return x.value
+        },
+        done: () => release(),
+      }
+      progress('snapshot ready: waiting for the driver to read it')
+      try {
+        await taken
+      } finally {
+        delete window.__wotStockOut
+      }
     },
-    done: () => release(),
+    async take(reader) {
+      let n = 0
+      const result = new Promise<Restored>((resolve, reject) => {
+        window.__wotStockIn = {
+          async push(line) {
+            try {
+              await reader.push(line)
+            } catch (e) {
+              reject(e)
+              throw e
+            }
+            n++
+            if (n % 50 === 0) progress(`restoring the snapshot: ${n} lines`)
+          },
+          end() {
+            try {
+              resolve(reader.end())
+            } catch (e) {
+              reject(e)
+            }
+          },
+          fail: (reason) => {
+            reader.dispose()
+            reject(new Error(reason))
+          },
+        }
+      })
+      progress('waiting for the driver to hand over the snapshot')
+      try {
+        return await result
+      } finally {
+        reader.dispose()
+        delete window.__wotStockIn
+      }
+    },
   }
-  progress('snapshot ready: waiting for the driver to read it')
-  await taken
-  delete window.__wotStockOut
 }
 
-/** Waits for the driver to hand over the snapshot's lines (window.__wotStockIn) and restores them. */
-async function handIn<M>(reader: ReturnType<typeof snapshotReader<M>>, progress: (s: string) => void): Promise<Restored<M>> {
-  let n = 0
-  const result = new Promise<Restored<M>>((resolve, reject) => {
-    window.__wotStockIn = {
-      async push(line) {
-        try {
-          await reader.push(line)
-        } catch (e) {
-          reject(e)
-          throw e
-        }
-        n++
-        if (n % 50 === 0) progress(`restoring the snapshot: ${n} lines`)
-      },
-      end() {
-        try {
-          resolve(reader.end())
-        } catch (e) {
-          reject(e)
-        }
-      },
-      fail: (reason) => reject(new Error(reason)),
-    }
-  })
-  progress('waiting for the driver to hand over the snapshot')
-  try {
-    return await result
-  } finally {
-    delete window.__wotStockIn
-  }
+/** What the stock comes with into the measurement, however it came to be. */
+interface Ready {
+  readonly source: string[]
+  readonly setupMs: number
+  readonly stateBytes: number
+  readonly checked: Checked
+  readonly open: ColdOpen
 }
+
+/** The one way a snapshot enters a run, for `load` and `grow` alike: the reader checks every line
+ *  (stock-snapshot.ts), its databases are restored, the kept phones reopened, the size of A's restored state
+ *  compared with the header's, A opened cold, and the stock check run on it against the header's counts.
+ *  Only a stock that passed all of it is measured or grown. */
+async function restoreStock(o: Options, idb: IDBFactory | null, probe: MemoryPerfProbe, progress: (s: string) => void, track: (A: LoopbackDevice) => void, io: StockIo) {
+  const t0 = performance.now()
+  // A's databases into the run's scope (or a fresh in-memory IndexedDB), each kept phone's into a fresh
+  // in-memory one; the clock and the mediator double as they were
+  const idbA = idb ?? (new FakeIDBFactory() as unknown as IDBFactory)
+  const restored = await io.take(snapshotReader({ codec: HOLDER_CODEC, idbFor: (owner) => (owner === 'A' ? idbA : (new FakeIDBFactory() as unknown as IDBFactory)) }))
+  const h = restored.header
+  const restoreMs = performance.now() - t0
+  const w = world(mediatorDouble(DOUBLE_DID, () => Date.now(), { restore: restored.mediator, log: false }), virtualClock(restored.clock, 'UTC'), probe)
+  const a = restored.devices.find((d) => d.owner === 'A')!
+  const stateBytes = await sealedStateBytes(idbA, holderDbName(a.device.vault.stores.meta.get('active') as string))
+  if (stateBytes !== h.stateBytes) throw new Error(`the restored state of A has ${stateBytes} bytes, the header says ${h.stateBytes}`)
+  progress('reopening the contacts the gestures go to')
+  const live: { index: number; phone: LoopbackDevice }[] = []
+  for (const d of restored.devices) {
+    if (d.owner === 'A') continue
+    live.push({ index: Number(d.owner.slice(1)), phone: await w.make(d.owner, '', d.seed, { idb: d.idb, existing: { device: d.device, entropyUsed: d.entropy } }) })
+  }
+  await w.settle()
+  progress('cold open of A')
+  const opened = await coldOpen(w, o, { device: a.device, entropyUsed: a.entropy }, idbA)
+  track(opened.A)
+  const counts = { peers: h.peers, msgs: h.msgs, pending: h.pending }
+  const checked = checkStock(opened.A, counts, restored.meta, probe)
+  sameStock(checked.counts, h.check, 'the one the snapshot was taken of')
+  const source = [
+    `stock: from the snapshot ${o.stock}, built ${h.at} in ${sessionsText(h.sessions)} (holder codec ${h.codec}); restored here in ${(restoreMs / 1000).toFixed(1)} s`,
+    ...(restored.note ? [restored.note] : []),
+  ]
+  return { w, A: opened.A, restored, live, counts, ready: { source, setupMs: h.setupMs, stateBytes, checked, open: opened.open } satisfies Ready }
+}
+
+const sessionsText = (sessions: readonly StockSession[]) =>
+  sessions.map((s) => `${s.from}→${s.to} contacts ${(s.ms / 1000).toFixed(1)} s (app ${s.build || 'unknown'}, library ${s.lib || 'unknown'}, ${s.at})`).join('; ')
 
 /** `idb`: the factory of A (the run's scope of the browser's IndexedDB); the in-memory one when null */
-async function run(o: Options, idb: IDBFactory | null, view: HTMLElement, progress: (s: string) => void, track: (A: LoopbackDevice) => void): Promise<Outcome> {
+export async function run(o: Options, idb: IDBFactory | null, view: HTMLElement | null, progress: (s: string) => void, track: (A: LoopbackDevice) => void, io: StockIo): Promise<Outcome> {
   if (!globalThis.crypto?.subtle) throw new Error('no WebCrypto here: open the page over https or as localhost (see README)')
   const probe = createPerfProbe()
   const t0 = performance.now()
   if (o.stock) {
-    // the stock of a snapshot: A's databases into the run's scope (or a fresh in-memory IndexedDB), each
-    // kept phone's into a fresh in-memory one; the clock and the mediator double as they were
-    const idbA = idb ?? (new FakeIDBFactory() as unknown as IDBFactory)
-    const restored = await handIn(
-      snapshotReader<StockMeta>({ codec: HOLDER_CODEC, idbFor: (owner) => (owner === 'A' ? idbA : (new FakeIDBFactory() as unknown as IDBFactory)) }),
-      progress,
-    )
-    const h = restored.header
-    if (o.grow !== undefined && o.grow <= h.peers) throw new Error(`grow=${o.grow}: the snapshot has ${h.peers} contacts already`)
-    // the counts are the snapshot's
-    o = { ...o, peers: h.peers, msgs: h.msgs, pending: h.pending }
-    const restoreMs = performance.now() - t0
-    const w = world(mediatorDouble(DOUBLE_DID, () => Date.now(), { restore: restored.mediator, log: false }), virtualClock(restored.clock, 'UTC'), probe)
-    const source = [
-      `stock: from the snapshot ${o.stock}, built ${h.at} in ${(h.setupMs / 1000).toFixed(1)} s (app ${h.build || 'unknown'}, library ${h.lib || 'unknown'}, holder codec ${h.codec}); restored here in ${(restoreMs / 1000).toFixed(1)} s`,
-      ...(restored.note ? [restored.note] : []),
-    ]
-    progress('reopening the contacts the gestures go to')
-    const live: { index: number; phone: LoopbackDevice }[] = []
-    for (const d of restored.devices) {
-      if (d.owner === 'A') continue
-      const phone = await w.make(d.owner, '', d.seed, { idb: d.idb, existing: { device: d.device, entropyUsed: d.entropy } })
-      live.push({ index: Number(d.owner.slice(1)), phone })
-    }
-    await w.settle()
-    const a = restored.devices.find((d) => d.owner === 'A')
-    if (!a) throw new Error('the snapshot keeps no device A')
-    progress('cold open of A')
-    const opened = await coldOpen(w, o, { device: a.device, entropyUsed: a.entropy }, idbA)
-    track(opened.A)
-    if (o.grow === undefined) return measureOn(w, o, opened.A, restored.meta, live, view, progress, { source, setupMs: h.setupMs, stateChars: h.stateChars, expected: h.check, open: opened.open })
+    const r = await restoreStock(o, idb, probe, progress, track, io)
+    const h = r.restored.header
+    if (o.grow === undefined) return finish(r.w, o, r.A, r.restored.meta, r.live, view, progress, r.ready)
+    if (o.grow <= r.ready.checked.found.peers) throw new Error(`grow=${o.grow}: the stock has ${r.ready.checked.found.peers} contacts already`)
     // the stock grows: A meets more phones, as in a build; the contacts already offline stay so
-    checkStock(opened.A, o, restored.meta, probe)
     const t1 = performance.now()
-    const peersOf: Met[] = restored.meta.peers.map((p) => ({ ...p, id: p.id as ContactId, phone: live.find((l) => l.index === p.index)?.phone ?? null }))
-    for (let i = h.peers; i < o.grow; i++) {
+    const peersOf: Met[] = r.restored.meta.peers.map((p) => ({ ...p, id: p.id as ContactId, phone: r.live.find((l) => l.index === p.index)?.phone ?? null }))
+    for (let i = r.counts.peers; i < o.grow; i++) {
       progress(`meeting ${i + 1} of ${o.grow}`)
-      peersOf.push(await meet(w, opened.A, i, o))
+      peersOf.push(await meet(r.w, r.A, i, { ...o, msgs: r.counts.msgs }))
     }
-    await w.settle()
-    const grownMs = performance.now() - t1
-    o = { ...o, peers: o.grow }
-    const meta: StockMeta = { ...restored.meta, peers: peersOf.map(({ index, id, offline, seed }) => ({ index, id, offline, seed })) }
-    source.push(`stock grown here from ${h.peers} to ${o.peers} contacts in ${(grownMs / 1000).toFixed(1)} s (the ${h.pending} offline ones and their open messages are the snapshot's)`)
-    return closeAndMeasure(w, o, opened.A, peersOf, meta, h.setupMs + grownMs, source, view, progress, track)
+    await r.w.settle()
+    const session: StockSession = { from: r.counts.peers, to: o.grow, at: new Date().toISOString(), build: o.build ?? '', lib: o.lib ?? '', ms: performance.now() - t1 }
+    const meta: StockMeta = { ...r.restored.meta, peers: peersOf.map(({ index, id, offline, seed }) => ({ index, id, offline, seed })) }
+    return closeAndMeasure(r.w, { ...o, ...r.counts, peers: o.grow }, r.A, peersOf, meta, [...h.sessions, session], [...r.ready.source, `stock grown here from ${r.counts.peers} to ${o.grow} contacts in ${(session.ms / 1000).toFixed(1)} s`], view, progress, track, io)
   }
   // the stock built in this run
   // no logs of every frame: a build of hundreds of contacts would keep a copy of each in memory
   const w = world(mediatorDouble(DOUBLE_DID, () => Date.now(), { log: false }), virtualClock(Date.now(), 'UTC'), probe)
   const built = await build(w, o, idb, progress, track)
-  const setupMs = performance.now() - t0
-  return closeAndMeasure(w, o, built.A, built.peersOf, built.meta, setupMs, [`stock: built in this run, setup ${(setupMs / 1000).toFixed(1)} s`], view, progress, track)
+  const session: StockSession = { from: 0, to: o.peers, at: new Date().toISOString(), build: o.build ?? '', lib: o.lib ?? '', ms: performance.now() - t0 }
+  return closeAndMeasure(w, o, built.A, built.peersOf, built.meta, [session], [`stock: built in this run, setup ${(session.ms / 1000).toFixed(1)} s`], view, progress, track, io)
 }
 
-/** After a build: the stock check on A as it built; every phone closes (locked, as when the app is closed);
- *  only the contacts the gestures go to that are online stay in the run, reopened; A is reopened cold. A
- *  snapshot (`save`) keeps exactly these, taken while all are closed: the measurement from here on is the
- *  same whether the stock was built now or restored. */
-async function closeAndMeasure(w: World, o: Options, builtA: LoopbackDevice, peersOf: readonly Met[], meta: StockMeta, setupMs: number, source: string[], view: HTMLElement, progress: (s: string) => void, track: (A: LoopbackDevice) => void): Promise<Outcome> {
+/** After a build or a growth: the stock check on A as it built; every phone closes (locked, as when the app
+ *  is closed); only the contacts the gestures go to that are online stay in the run, reopened; A is reopened
+ *  cold and checked again against the counts before. A snapshot (`save`) keeps exactly these, taken while
+ *  all are closed: the measurement from here on is the same whether the stock was built now or restored. */
+async function closeAndMeasure(
+  w: World,
+  o: Options,
+  builtA: LoopbackDevice,
+  peersOf: readonly Met[],
+  meta: StockMeta,
+  sessions: readonly StockSession[],
+  source: string[],
+  view: HTMLElement | null,
+  progress: (s: string) => void,
+  track: (A: LoopbackDevice) => void,
+  io: StockIo,
+): Promise<Outcome> {
   const { probe } = w
-  const stateChars = probe.snapshot().last['store.commit.chars'] ?? null
   const before = checkStock(builtA, o, meta, probe)
   progress('closing the phones')
-  const keep = new Set(targetsOf(peersOf).filter((p) => !p.offline).map((p) => p.index))
+  const keep = new Set(keptIndices(meta.peers))
   const phones = peersOf.flatMap((p) => (p.phone ? [p.phone] : []))
   for (const p of [builtA, ...phones]) await p.port.runtime.lock('user')
   await w.settle()
   for (const p of phones) w.retire(p)
   w.retire(builtA)
+  const stateBytes = await sealedStateBytes(builtA.idb, holderDbName(builtA.ns))
   const kept = peersOf.filter((p) => keep.has(p.index)).map((p) => {
     if (!p.phone) throw new Error(`the contact P${p.index} the gestures go to is not in the run`)
     return { ...p, phone: p.phone }
   })
+  const setupMs = sessions.reduce((t, s) => t + s.ms, 0)
   if (o.save) {
     const devices = [builtA, ...kept.map((p) => p.phone)].map((d) => ({
       owner: d.id,
@@ -450,21 +506,23 @@ async function closeAndMeasure(w: World, o: Options, builtA: LoopbackDevice, pee
       idb: d.idb,
       databases: [holderDbName(d.ns), appDbName(d.ns)],
     }))
+    // the header describes the stock as checked now (the counts found), with every session that built it
     const header = {
       build: o.build ?? '',
       lib: o.lib ?? '',
       codec: HOLDER_CODEC,
-      peers: o.peers,
-      msgs: o.msgs,
-      pending: o.pending,
+      peers: before.found.peers,
+      msgs: before.found.msgs,
+      pending: before.found.pending,
       check: before.counts,
-      stateChars,
+      stateBytes,
       setupMs,
+      sessions,
       at: new Date().toISOString(),
       userAgent: navigator.userAgent,
     }
-    await handOut(snapshotLines<StockMeta>(header, { clock: w.clock.now(), mediator: w.med.dump(), meta }, devices), progress)
-    source.push('stock handed to the driver as a snapshot before measuring')
+    await io.give(snapshotLines(header, { clock: w.clock.now(), mediator: w.med.dump(), meta }, devices))
+    source.push('stock handed to the driver as a snapshot')
   }
   progress('reopening the contacts the gestures go to')
   const live: { index: number; phone: LoopbackDevice }[] = []
@@ -473,25 +531,23 @@ async function closeAndMeasure(w: World, o: Options, builtA: LoopbackDevice, pee
   progress('cold open of A')
   const opened = await coldOpen(w, o, { device: builtA.device, entropyUsed: builtA.entropyUsed() }, builtA.idb)
   track(opened.A)
-  return measureOn(w, o, opened.A, meta, live, view, progress, { source, setupMs, stateChars, expected: before.counts, open: opened.open })
+  const checked = checkStock(opened.A, o, meta, probe)
+  sameStock(checked.counts, before.counts, 'the one built')
+  return finish(w, o, opened.A, meta, live, view, progress, { source, setupMs, stateBytes, checked, open: opened.open })
 }
 
-/** The stock check on the reopened A, then the three gestures. */
-async function measureOn(
-  w: World,
-  o: Options,
-  A: LoopbackDevice,
-  meta: StockMeta,
-  live: readonly { index: number; phone: LoopbackDevice }[],
-  view: HTMLElement,
-  progress: (s: string) => void,
-  r: { source: string[]; setupMs: number; stateChars: number | null; expected: { contacts: number; conversations: number; openOut: number; pendingOut: number | null } | null; open: ColdOpen },
-): Promise<Outcome> {
+/** The result's stock lines, then the three gestures (unless only the stock was asked for). The counts in the
+ *  result are the ones the stock check found on the reopened A. */
+async function finish(w: World, o: Options, A: LoopbackDevice, meta: StockMeta, live: readonly { index: number; phone: LoopbackDevice }[], view: HTMLElement | null, progress: (s: string) => void, r: Ready): Promise<Outcome> {
+  const stock = [...r.checked.lines, `state of A: ${r.stateBytes} bytes of JSON text (UTF-8), from its sealed holder row`]
+  const base = { counts: r.checked.found, source: r.source, setupMs: r.setupMs, stock, open: r.open }
+  if (o.only || !view) return { ...base, gestures: [] }
+  return { ...base, gestures: await measureGestures(w, A, meta, live, view, progress) }
+}
+
+/** The three gestures on A: show code, give trust, send message. */
+async function measureGestures(w: World, A: LoopbackDevice, meta: StockMeta, live: readonly { index: number; phone: LoopbackDevice }[], view: HTMLElement, progress: (s: string) => void): Promise<Gesture[]> {
   const { clock, probe, settle } = w
-  const checked = checkStock(A, o, meta, probe)
-  if (r.expected && JSON.stringify(checked.counts) !== JSON.stringify(r.expected))
-    throw new Error(`the stock of A after reopening differs from the one built: ${JSON.stringify(checked.counts)}, built ${JSON.stringify(r.expected)}`)
-  const stock = [...checked.lines, `state of A: last commit before measuring ${r.stateChars === null ? 'unknown' : `${r.stateChars} characters`} (JSON text of the holder state, the last commit of the build)`]
   const offline = new Set(meta.peers.filter((p) => p.offline).map((p) => p.id))
   const targets = targetsOf(meta.peers).map((p) => ({ id: p.id as ContactId, phone: live.find((l) => l.index === p.index)?.phone ?? null }))
   for (const t of targets) if (!offline.has(t.id) && !t.phone) throw new Error(`the contact ${t.id} the gestures go to is online but not in the run`)
@@ -578,18 +634,11 @@ async function measureOn(
       screen.remove()
     }
   }
-  return {
-    counts: { peers: o.peers, msgs: o.msgs, pending: o.pending },
-    source: r.source,
-    setupMs: r.setupMs,
-    stock,
-    open: r.open,
-    gestures: [
-      { name: 'show code', note: 'until the result, and until the real QR component is on screen (visible)', runs: showRuns },
-      { name: 'give trust', note: 'until the result only: no screen of the app is rendered here', runs: trustRuns },
-      { name: 'send message', note: 'until the result, and until the new message shows in the real conversation screen (visible), sent from its composer', runs: sendRuns },
-    ],
-  }
+  return [
+    { name: 'show code', note: 'until the result, and until the real QR component is on screen (visible)', runs: showRuns },
+    { name: 'give trust', note: 'until the result only: no screen of the app is rendered here', runs: trustRuns },
+    { name: 'send message', note: 'until the result, and until the new message shows in the real conversation screen (visible), sent from its composer', runs: sendRuns },
+  ]
 }
 
 /** The run, and after it (also after a failure, also one while A was set up) the cleanup of A's
@@ -616,7 +665,7 @@ async function runAndClean(o: Options, view: HTMLElement, progress: (s: string) 
   }
   let outcome: Outcome
   try {
-    outcome = await run(o, scope?.idb ?? null, view, progress, (d) => (A = d))
+    outcome = await run(o, scope?.idb ?? null, view, progress, (d) => (A = d), pageStockIo(progress))
   } catch (e) {
     const cleanup = await clean().catch((c: unknown) => [`cleanup failed: ${c instanceof Error ? c.message : String(c)}`])
     throw new Error(`${e instanceof Error ? e.message : String(e)}\n${cleanup.join('\n')}`)
@@ -648,6 +697,7 @@ export function resultText(
     ...breakdownText(op.atRest).map((l) => `  until rest ${l}`),
     '',
   ]
+  if (outcome.gestures.length === 0) lines.push('gestures: not measured (only=stock)')
   for (const g of outcome.gestures) {
     lines.push(`${g.name} (${g.runs.length}×; ${g.note})`)
     // online and offline apart: the work after the act differs (delivery and receipt, or none)
@@ -704,6 +754,18 @@ export function resultText(
   return lines.join('\n')
 }
 
+/** the app commit and library version of the harness build this page was served from */
+async function servedBuild(): Promise<{ build: string; lib: string }> {
+  try {
+    const r = await fetch(new URL('harness-build.json', location.href))
+    const j = (await r.json()) as { build?: unknown; lib?: unknown }
+    if (r.ok && typeof j.build === 'string' && typeof j.lib === 'string') return { build: j.build, lib: j.lib }
+  } catch {
+    // a build without it (older than the file): named unknown, never guessed
+  }
+  return { build: 'unknown', lib: 'unknown' }
+}
+
 export function GestureMeasure() {
   const q = new URLSearchParams(location.search)
   const counts = useMemo(() => {
@@ -730,14 +792,22 @@ export function GestureMeasure() {
       return
     }
     let cancelled = false
+    let env: Parameters<typeof resultText>[1] | null = null
     const stock = q.get('stock')
-    const grow = q.get('grow')
-    if (grow !== null && (!/^\d+$/.test(grow) || Number(grow) < 1 || Number(grow) > 2000 || !stock)) {
-      setState({ name: 'failed', reason: `grow=${grow}: a whole number from 1 to 2000 is expected, with stock=<name>` })
+    if (stock === '') {
+      setState({ name: 'failed', reason: 'stock=: a snapshot needs a name' })
       return
     }
-    const o: Options = { peers, msgs, pending, realIdb, memoryReads, save: q.get('save') === '1', stock: stock === null || stock === '' ? null : stock, ...(grow === null ? {} : { grow: Number(grow) }), build: q.get('build') ?? '', lib: q.get('lib') ?? '' }
-    const env = { ...o, userAgent: navigator.userAgent, cores: navigator.hardwareConcurrency, at: new Date().toISOString(), build: q.get('build') ?? '' }
+    const grow = q.get('grow')
+    if (grow !== null && (!/^\d+$/.test(grow) || Number(grow) < 1 || Number(grow) > MAX_PEERS || stock === null)) {
+      setState({ name: 'failed', reason: `grow=${grow}: a whole number from 1 to ${MAX_PEERS} is expected, with stock=<name>` })
+      return
+    }
+    const only = q.get('only')
+    if (only !== null && only !== 'stock') {
+      setState({ name: 'failed', reason: `only=${only}: only=stock is known` })
+      return
+    }
     // a hidden page is throttled: the screen is kept on while the run lasts, and a run during which the
     // page was hidden anyway is reported as not valid instead of showing its numbers
     const seen = watchVisibility(document)
@@ -766,12 +836,19 @@ export function GestureMeasure() {
       void lock?.release().catch(() => undefined)
     }
     const throttled = () => (seen.hidden() > 0 ? `the page was hidden ${seen.hidden()} time(s) during the run (screen off, phone locked or tab in the background): the browser throttles a hidden page, so these numbers are not a measurement. Keep the phone unlocked and this tab in front, then reload.` : null)
-    void runAndClean(o, view, (step) => !cancelled && setState({ name: 'running', step }))
+    // what the served harness build is (harness-build.json, written by vite.config.ts with the bundle, or
+    // by the dev server from the checkout it serves): the snapshot's header and the result name it
+    void servedBuild()
+      .then((served) => {
+        const o: Options = { peers, msgs, pending, realIdb, memoryReads, save: q.get('save') === '1', stock, ...(grow === null ? {} : { grow: Number(grow) }), only: only === 'stock', build: served.build, lib: served.lib }
+        env = { ...o, userAgent: navigator.userAgent, cores: navigator.hardwareConcurrency, at: new Date().toISOString(), build: `${served.build} (library ${served.lib})` }
+        return runAndClean(o, view, (step) => !cancelled && setState({ name: 'running', step }))
+      })
       .then(
         (r) => {
           const why = throttled()
           // a run not valid still reports what its cleanup did
-          if (!cancelled) setState(why ? { name: 'failed', reason: `${why}\n${r.cleanup.join('\n')}` } : { name: 'done', text: resultText(r, env) })
+          if (!cancelled) setState(why ? { name: 'failed', reason: `${why}\n${r.cleanup.join('\n')}` } : { name: 'done', text: resultText(r, env!) })
         },
         (e: unknown) => !cancelled && setState({ name: 'failed', reason: `${e instanceof Error ? e.message : String(e)}${throttled() ? ` (${throttled()})` : ''}` }),
       )

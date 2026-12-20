@@ -2,7 +2,8 @@
 import { defineConfig, type Plugin } from 'vite'
 import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 
 /** The five build targets of architecture §8.2. A missing or unknown target aborts the build. */
@@ -74,13 +75,45 @@ function moduleGraph(target: Target | null): Plugin {
   }
 }
 
+/** The harness build names what it is built from, so a measurement names the build it ran on, not the
+ *  checkout its driver runs from (harness/gesture-measure.tsx reads it): `harness-build.json` with the app
+ *  commit (`+changes` when the checkout differs from it) and the library version, emitted with the bundle
+ *  and served by the dev server from the checkout it serves. Harness target only. */
+function harnessBuildInfo(target: Target | null): Plugin {
+  const info = () => {
+    let build = 'unknown'
+    try {
+      const sha = execFileSync('git', ['rev-parse', '--short', 'HEAD'], { cwd: root }).toString().trim()
+      const changed = execFileSync('git', ['status', '--porcelain', '--', '.'], { cwd: root }).toString().trim() !== ''
+      build = changed ? `${sha}+changes` : sha
+    } catch {
+      // no git here: the build is named unknown
+    }
+    const lib = (JSON.parse(readFileSync(path.join(root, 'node_modules/@real-life/trust-protocol/package.json'), 'utf8')) as { version: string }).version
+    return JSON.stringify({ build, lib }) + '\n'
+  }
+  return {
+    name: 'wot-harness-build-info',
+    configureServer(server) {
+      if (target !== 'harness') return
+      server.middlewares.use('/harness-build.json', (_req, res) => {
+        res.setHeader('content-type', 'application/json')
+        res.end(info())
+      })
+    },
+    generateBundle() {
+      if (target === 'harness') this.emitFile({ type: 'asset', fileName: 'harness-build.json', source: info() })
+    },
+  }
+}
+
 /** the seed files of the VTI mediator matrix (vitest project of their own) */
 const MEDIATOR_MATRIX = 'tests/crash/transport-mediator-*.test.ts'
 
 export default defineConfig(() => {
   const target = resolveTarget()
   return {
-    plugins: [react(), tailwindcss(), moduleGraph(target)],
+    plugins: [react(), tailwindcss(), moduleGraph(target), harnessBuildInfo(target)],
     base: process.env.VITE_BASE_PATH || '/',
     resolve: {
       alias: { '@': path.resolve(root, 'src') },

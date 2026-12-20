@@ -48,9 +48,20 @@ export interface EntropyUsed {
   readonly platform: number
 }
 
+/** the most bytes a device's entropy is taken to have run: far beyond any stock (a few KB per contact),
+ *  and a skip of it still ends within seconds */
+export const ENTROPY_MAX = 1 << 28
+
+/** why `x` is no position of a device's entropy (a whole number of bytes from 0 to ENTROPY_MAX), or null */
+export function entropyPositionProblem(x: unknown): string | null {
+  return typeof x === 'number' && Number.isSafeInteger(x) && x >= 0 && x <= ENTROPY_MAX ? null : `${JSON.stringify(x) ?? String(x)} is no entropy position (a whole number from 0 to ${ENTROPY_MAX})`
+}
+
 /** fakeEntropy(seed) that counts the bytes it hands out and starts after `skip` of them (uuid() takes
  *  16), so a device reopened later continues the sequence where it stood */
 export function countedEntropy(seed: number, skip = 0): EntropyPort & { used(): number } {
+  const problem = entropyPositionProblem(skip)
+  if (problem) throw new Error(`entropy of seed ${seed}: ${problem}`)
   const inner = fakeEntropy(seed)
   // the sequence is byte by byte: skipping n bytes is taking them
   for (let left = skip; left > 0; left -= 65536) inner.bytes(Math.min(left, 65536))
