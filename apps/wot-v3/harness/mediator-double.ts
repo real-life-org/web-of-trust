@@ -97,8 +97,22 @@ export interface DoubleCounts {
   expiredRefused: number
 }
 
+/** What the double holds that its clients rely on later: its keys, the frames it holds per client, the acks
+ *  clients sent (they say which held frames are acked) and the last frame per client. A double restored
+ *  from it serves reopened clients as the one it was taken from would (gesture measurement snapshots,
+ *  harness/stock-snapshot.ts). Logs (`forwarded`, `direct`, `frames`, `opened`, `dropped`) are not in it. */
+export interface MediatorDump {
+  readonly xSecret: Uint8Array
+  readonly oldSecrets: readonly Uint8Array[]
+  readonly held: readonly (readonly [did: string, frames: readonly (readonly [id: string, text: string])[]])[]
+  readonly sent: readonly { readonly did: string; readonly data: string }[]
+  readonly last: readonly (readonly [did: string, text: string])[]
+}
+
 export interface MediatorDouble {
   readonly did: string
+  /** its state as a restored double needs it; only at rest (no turn of its own pending) */
+  dump(): MediatorDump
   readonly faults: DoubleFaults
   readonly counts: DoubleCounts
   readonly net: { fetch: typeof fetch; resolve: (did: string) => Promise<unknown>; WebSocketImpl: unknown }
@@ -148,18 +162,24 @@ export interface FakeWs {
 
 /** `now`: the mediator's own clock for the tokens it issues (default the wall clock); a harness on a
  *  virtual device clock gives it that clock, so tokens expire in device time */
-export function mediatorDouble(mediatorDid = DOUBLE_DID, now: () => number = () => Date.now()): MediatorDouble {
-  let xSecret = rand(32)
+/** `opts.restore`: the state of a double taken with dump(); `opts.log` false keeps none of the logs
+ *  (`forwarded`, `direct`, `frames`, `opened`, `dropped` stay empty): a long build keeps no copy of every
+ *  frame in memory */
+export function mediatorDouble(mediatorDid = DOUBLE_DID, now: () => number = () => Date.now(), opts: { restore?: MediatorDump; log?: boolean } = {}): MediatorDouble {
+  let xSecret = opts.restore ? opts.restore.xSecret.slice() : rand(32)
   let xPublic = x25519.getPublicKey(xSecret)
-  const oldSecrets: Uint8Array[] = []
+  const oldSecrets: Uint8Array[] = opts.restore ? opts.restore.oldSecrets.map((k) => k.slice()) : []
+  const logging = opts.log !== false
   const kid = `${mediatorDid}#key-1`
   const sockets = new Map<string, FakeWs>()
-  const sent: MediatorDouble['sent'] = []
-  const dropped: MediatorDouble['dropped'] = []
-  const forwarded: MediatorDouble['forwarded'] = []
-  const direct: MediatorDouble['direct'] = []
-  const frames: MediatorDouble['frames'] = []
-  const opened: string[] = []
+  const sent: MediatorDouble['sent'] = opts.restore ? opts.restore.sent.map((x) => ({ ...x })) : []
+  /** a log that keeps nothing when logging is off */
+  const logged = <T,>(): T[] => (logging ? [] : Object.assign([] as T[], { push: () => 0 }))
+  const dropped = logged<MediatorDouble['dropped'][number]>()
+  const forwarded = logged<MediatorDouble['forwarded'][number]>()
+  const direct = logged<MediatorDouble['direct'][number]>()
+  const frames = logged<MediatorDouble['frames'][number]>()
+  const opened = logged<string>()
   /** every socket ever opened, held weakly: a locked opening's sockets stay collectible */
   const all: WeakRef<FakeWs>[] = []
   const faults: DoubleFaults = { authDown: false, tokenSeconds: 600, dropRouted: false, refuseSockets: false, closeOnNextText: null, refuseDirect: false, refuseNextDirect: null }
@@ -207,8 +227,8 @@ export function mediatorDouble(mediatorDid = DOUBLE_DID, now: () => number = () 
     return new Response(JSON.stringify({ data: { access_token: `tok:${did}~${at + faults.tokenSeconds}`, access_expires_at: at + faults.tokenSeconds, refresh_token: 'r', refresh_expires_at: at + 86400 } }), { status: 200 })
   }) as typeof fetch
 
-  const held = new Map<string, Map<string, string>>()
-  const last = new Map<string, string>()
+  const held = new Map<string, Map<string, string>>(opts.restore?.held.map(([did, fs]) => [did, new Map(fs)]) ?? [])
+  const last = new Map<string, string>(opts.restore?.last ?? [])
   const toClient = (did: string, qb2: Uint8Array): string => {
     const text = b64u(qb2)
     last.set(did, text)
@@ -377,6 +397,16 @@ export function mediatorDouble(mediatorDid = DOUBLE_DID, now: () => number = () 
 
   return {
     did: mediatorDid,
+    dump() {
+      if (busy > 0) throw new Error('mediator double: dump while busy')
+      return {
+        xSecret: xSecret.slice(),
+        oldSecrets: oldSecrets.map((k) => k.slice()),
+        held: [...held].map(([did, m]) => [did, [...m]] as const),
+        sent: sent.map((x) => ({ ...x })),
+        last: [...last],
+      }
+    },
     faults,
     counts,
     net: { fetch: fetchImpl, resolve, WebSocketImpl: Ws },

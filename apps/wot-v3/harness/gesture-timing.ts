@@ -202,7 +202,7 @@ export function measureCounts(q: URLSearchParams): { peers: number; msgs: number
     if (!Number.isSafeInteger(n) || n < min || n > max) throw new Error(`${name}=${raw}: a whole number from ${min} to ${max} is expected`)
     return n
   }
-  const peers = count('peers', 8, 1, 500)
+  const peers = count('peers', 8, 1, 2000)
   return { peers, msgs: count('msgs', 10, 0, 1000), pending: count('pending', 0, 0, peers) }
 }
 

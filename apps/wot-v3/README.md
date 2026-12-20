@@ -95,7 +95,11 @@ which the mediator takes and nobody delivers. Before anything is measured the pa
 and stops with an error if it differs from what the run built: the contact count; per conversation the
 messages received and sent; the undelivered ones are exactly the messages written while offline (by their
 ids), all in phase `accepted` (not `accepted` with `held`); and the sync of A reads a delivery status for
-exactly as many open messages (`sync.pendingOut` of its last attempt). Then A shows its code, gives trust
+exactly as many open messages (`sync.pendingOut` of its last attempt). Then every phone is locked (as when
+the app is closed); only the contacts the gestures go to that are online stay in the run and are reopened on
+their databases, and A is reopened cold (a new port on its simulated device and databases: the runtime boots,
+the vault opens with the harness passphrase, the holder opens). The cold open is measured, and the stock is
+checked again on the reopened A (its counts must be the ones before). Then A shows its code, gives trust
 and sends a message: the code five times, trust and message each `min(peers, 5)` times (they go to different contacts, the online ones first;
 a run marked `(offline)` went to an offline one).
 
@@ -112,6 +116,10 @@ per read instead (the store's default, and the app's without the Locks API). The
 
 The result:
 
+- where the stock came from (built in this run, with the setup time, or a snapshot with what built it)
+- the cold open of A: until the first published models (`done`), the longest block, until rest, the
+  characters A's holder commits wrote (`store.commit.chars`) and the probe's counters and spans, and its
+  timeline until rest
 - the stock check, A's own messages not delivered before measuring (by delivery phase), the open messages
   the sync reads a status for, and the size of A's state (`store.commit.chars`: the length of the JSON text
   of the last holder commit, in UTF-16 code units, not bytes)
@@ -176,8 +184,60 @@ Limits:
   whether the screen could be used.
 - The message's screen is the conversation alone (no shell, no navigation, no conversation list); its
   phases on the timeline are read from the model at each update of the screen.
-- Not measured: the app's screen for trust, a real mediator over a real network, a cold
-  start of the app.
+- The cold open is that of the port: its vault is the fake one (1000 PBKDF2 rounds, not the app's 600 000;
+  the unlock is measured on its own, `measure=kdf`), and no screen of the app is rendered.
+- Not measured: the app's screen for trust, a real mediator over a real network, the app's shell at a cold
+  start.
+
+#### Large stocks: snapshots and the driver
+
+Building a stock costs more per contact the larger it gets (every commit of A writes its whole state), so a
+stock of hundreds of contacts is built once and kept as a snapshot (`harness/stock-snapshot.ts`): NDJSON, one
+line per part, never one string in the page. It holds a header (format version, app commit, library version,
+holder codec, `peers`/`msgs`/`pending`, the counts of the stock check, the size of A's state, the build time),
+the virtual clock, the contacts and the open messages, the mediator double's keys and held frames, and per
+device kept (A and the contacts the gestures go to that are online; the others are only contacts in A's
+stock and are not kept) its simulated device (vault, keystore, prefs), its seed and how far its
+deterministic entropy ran, and every row of its databases as IndexedDB holds it (sealed rows stay
+ciphertext: the keys are in the vault, under the harness passphrase). Large binary values go in blob lines of
+their own.
+
+- `save=1`: after the build and the stock check (all phones locked) the page offers the snapshot to the driver
+  (`window.__wotStockOut`) and waits until it was read, then measures on it as usual.
+- `stock=<name>`: no build; the page waits for the driver to hand over a snapshot (`window.__wotStockIn`),
+  restores A's databases under the run's prefix and the kept contacts' in memory, reopens them, opens A cold,
+  checks the stock against the header's counts and measures. A snapshot of an older holder codec is fine (the
+  library migrates it when A opens, the result says so); one of a newer codec, of another format version,
+  cut short, or whose stock check differs ends the run with the reason.
+
+The driver `scripts/measure-gestures.mjs` runs one headless Chromium page against a running dev server of the
+harness target and prints a progress line (the page's status and the tab's heap) every 30 s:
+
+```sh
+VITE_TARGET=harness npx vite --port 5391 --strictPort &
+WOT_CHROME_PATH=<chromium> node scripts/measure-gestures.mjs build --url http://localhost:5391 \
+  --peers 100 --msgs 5 --pending 5 --snapshot <dir>/stock-100.ndjson --result <dir>/result-100-direct.txt
+WOT_CHROME_PATH=<chromium> node scripts/measure-gestures.mjs load --url http://localhost:5391 \
+  --snapshot <dir>/stock-100.ndjson --result <dir>/result-100-a.txt
+```
+
+`build` writes the snapshot (to `<file>.part`, renamed when complete) and then the result of measuring on the
+stock it built; `load` measures on a snapshot. Keep snapshots outside the repository (a stock of 100
+contacts is tens of MB). The driver passes the app commit (`+changes` when the checkout differs) and the
+library version to the page. Limits of a long build:
+
+- Do not edit the checkout while a run lasts: the dev server's hot reload restarts the page and the stock is
+  lost (the driver ends the run when the page reloads). For a run of hours, serve a build instead:
+  `pnpm build:harness`, then `npx vite preview --outDir dist-harness --port <port>`.
+- Every phone of the build lives in the one tab until the build ends; the driver raises the tab's heap limit
+  to 8 GB (`WOT_HEAP_MB`), the mediator double keeps no logs during a build, and the progress lines show the
+  heap. A tab that crashes ends the run with that reason.
+- A run holds a Web Lock named by its prefix while it lives: the sweep of stale measurement databases of
+  another run never deletes those of a build still running, however old.
+- The phones get 20 000 rounds to come to rest after each meeting or gesture before the run ends as one that
+  does not rest.
+- Headless Chromium has no screen wake lock (the request fails quietly) and keeps the page visible; the
+  driver turns off Chromium's throttling of background timers.
 
 On a phone as for the unlock measurement: `pnpm dev`, `adb reverse tcp:5273 tcp:5273`, open
 `http://localhost:5273/harness.html?measure=gestures`. Keep the phone unlocked and the tab in front: the page holds a screen wake lock while it runs, and a run during which the page was hidden (a browser throttles a hidden page) ends as failed instead of showing numbers.

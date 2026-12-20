@@ -178,7 +178,8 @@ describe('gesture statistics and stock', () => {
     expect(c('')).toEqual({ peers: 8, msgs: 10, pending: 0 })
     expect(c('peers=30&msgs=5&pending=5')).toEqual({ peers: 30, msgs: 5, pending: 5 })
     expect(c('peers=1&msgs=0&pending=1')).toEqual({ peers: 1, msgs: 0, pending: 1 })
-    for (const bad of ['peers=1.5', 'peers=0', 'peers=Infinity', 'peers=abc', 'peers=-3', 'peers=', 'peers=1e3', 'msgs=2.5', 'msgs=Infinity', 'pending=0.5', 'peers=4&pending=5', 'peers=501']) {
+    expect(c('peers=1000&msgs=5&pending=5')).toEqual({ peers: 1000, msgs: 5, pending: 5 })
+    for (const bad of ['peers=1.5', 'peers=0', 'peers=Infinity', 'peers=abc', 'peers=-3', 'peers=', 'peers=1e3', 'msgs=2.5', 'msgs=Infinity', 'pending=0.5', 'peers=4&pending=5', 'peers=2001']) {
       expect(() => c(bad), bad).toThrow(/a whole number from/)
     }
   })

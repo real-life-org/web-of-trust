@@ -2,7 +2,8 @@
 // device it runs on, and where the time goes. Phone A meets `peers` people over the connection ceremony
 // and the mediator double, writes `msgs` messages with each and gets as many back; the first `pending`
 // people then go offline and A writes each of them 3 more, which stay undelivered. The stock of A is
-// checked before anything is measured. Then A shows its code, gives trust and sends a message, five times
+// checked; then every phone closes, the contacts the gestures go to that are online are reopened and A is
+// reopened cold (its cold open measured), and the stock is checked again. Then A shows its code, gives trust and sends a message, five times
 // each (as far as there are contacts). Per gesture: the time to its result, the longest block of the main
 // thread meanwhile (the largest gap between two turns of a zero-delay ticker), and what the adapter of A
 // did (perf.ts: counters and spans) until the result and until the phones came to rest; for the code also
@@ -14,7 +15,10 @@
 // A is the only owner of its databases in a run, so its holder store answers reads from memory
 // (store-idb.ts, exclusive); `reads=row` measures the row check per read instead.
 // Copies the result as text. Parameters: `peers` (default 8), `msgs` (default 10), `pending` (default 0),
-// `idb` (default real), `reads` (default memory; `row`).
+// `idb` (default real), `reads` (default memory; `row`), `save=1` (hand the built stock to the driver as a
+// snapshot before measuring), `stock=<name>` (measure on a snapshot the driver hands over, no build),
+// `build` and `lib` (the app commit and library version a snapshot's header names). Snapshots:
+// harness/stock-snapshot.ts; the driver: scripts/measure-gestures.mjs.
 import { useEffect, useMemo, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { flushSync } from 'react-dom'
@@ -22,12 +26,14 @@ import { generateMnemonic } from '@scure/bip39'
 import { wordlist } from '@scure/bip39/wordlists/english.js'
 import type { ContactId, ConversationKey } from '../src/port'
 import { conversationScreen, frame } from './send-visible'
-import { virtualClock } from '../src/platform/fake'
+import { virtualClock, type FakeDevice, type VirtualClock } from '../src/platform/fake'
+import { IDBFactory as FakeIDBFactory } from 'fake-indexeddb'
 import { webClipboard, webClock } from '../src/platform/web'
 import { QrCode } from '../src/ui/components'
-import { LOOPBACK_PHRASES, loopbackDevice, meetOverCeremony, type LoopbackDevice } from './loopback'
-import { mediatorDouble, phoneNet } from './mediator-double'
-import { CARRIER_TICK_MS, createPerfProbe, type PerfSnapshot } from '../src/adapters/rltp'
+import { LOOPBACK_PHRASES, loopbackDevice, meetOverCeremony, type EntropyUsed, type LoopbackDevice } from './loopback'
+import { DOUBLE_DID, mediatorDouble, phoneNet, type MediatorDouble } from './mediator-double'
+import { appDbName, CARRIER_TICK_MS, createPerfProbe, HOLDER_CODEC, holderDbName, type MemoryPerfProbe, type PerfSnapshot } from '../src/adapters/rltp'
+import { snapshotLines, snapshotReader, type Restored } from './stock-snapshot'
 import { measureScope } from './measure-scope'
 import { measureCounts, breakdownText, phaseTally, commitRows, commitTableText, conversationStock, spreadText, stockProblems, succeeded, timed, timelineText, untilCalm, watchVisibility, type ConversationStock } from './gesture-timing'
 
@@ -35,6 +41,9 @@ import { measureCounts, breakdownText, phaseTally, commitRows, commitTableText, 
 const RUNS = 5
 /** the messages A writes to each offline contact */
 const PENDING_MSGS = 3
+/** the rounds the phones get to come to rest: a gesture, or one meeting of the build (a meeting of a large
+ *  stock takes more rounds than a gesture; a run that never rests still ends, after this many) */
+const REST_ROUNDS = 20_000
 
 interface Run {
   readonly label: string
@@ -57,7 +66,7 @@ interface Gesture {
   readonly runs: readonly Run[]
 }
 
-interface Options {
+export interface Options {
   readonly peers: number
   readonly msgs: number
   readonly pending: number
@@ -65,24 +74,75 @@ interface Options {
   readonly realIdb: boolean
   /** A's holder store answers reads from memory (exclusive); a row check per read otherwise */
   readonly memoryReads: boolean
+  /** after the build, hand the stock to the driver as a snapshot (stock-snapshot.ts) before measuring */
+  readonly save?: boolean
+  /** measure on the stock of a snapshot the driver hands over, named so; no build */
+  readonly stock?: string | null
+  /** the app commit (the page's `build` parameter) and the library version (`lib`), for a snapshot's header */
+  readonly build?: string
+  readonly lib?: string
+}
+
+/** A's cold open: from reopening it on its databases to the first published models */
+interface ColdOpen {
+  readonly ms: number
+  readonly block: number
+  /** until the phones came to rest after it */
+  readonly restMs: number
+  readonly atDone: PerfSnapshot
+  readonly atRest: PerfSnapshot
 }
 
 interface Outcome {
+  /** the counts of the stock measured on (a snapshot's own) */
+  readonly counts: { readonly peers: number; readonly msgs: number; readonly pending: number }
+  /** how the stock came to be: built in this run, or restored from a snapshot */
+  readonly source: string[]
   readonly setupMs: number
   readonly stock: string[]
+  readonly open: ColdOpen
   readonly gestures: readonly Gesture[]
 }
 
-/** `idb`: the factory of A (the run's scope of the browser's IndexedDB); the in-memory one when null */
-async function run(o: Options, idb: IDBFactory | null, view: HTMLElement, progress: (s: string) => void, track: (A: LoopbackDevice) => void): Promise<Outcome> {
-  if (!globalThis.crypto?.subtle) throw new Error('no WebCrypto here: open the page over https or as localhost (see README)')
-  const med = mediatorDouble()
-  const clock = virtualClock(Date.now(), 'UTC')
-  const probe = createPerfProbe()
+/** what a snapshot keeps of the run beyond the devices */
+export interface StockMeta {
+  /** each contact of A in the order met: its id at A, whether it went offline, its seed */
+  readonly peers: readonly { readonly index: number; readonly id: string; readonly offline: boolean; readonly seed: number }[]
+  /** the ids of the messages A wrote while their recipients were offline */
+  readonly open: readonly string[]
+  /** A's seed */
+  readonly seedA: number
+}
+
+/** The hand-over of a snapshot between the page and its driver (scripts/measure-gestures.mjs), through
+ *  `window`. Out: the driver reads the lines with `next()` until it answers null, then calls `done()`.
+ *  In: the driver pushes each line with `push()` and then calls `end()`. */
+export interface StockOut {
+  next(): Promise<string | null>
+  done(): void
+}
+export interface StockIn {
+  push(line: string): Promise<void>
+  end(): void
+  fail(reason: string): void
+}
+declare global {
+  interface Window {
+    __wotStockOut?: StockOut
+    __wotStockIn?: StockIn
+  }
+}
+
+const SEED_A = 31
+const peerSeed = (i: number) => 100 + i * 7
+
+/** The phones of a run on one mediator double and one virtual clock, and their rest. */
+function world(med: MediatorDouble, clock: VirtualClock, probe: MemoryPerfProbe) {
   const phones: LoopbackDevice[] = []
   const nets = new Map<LoopbackDevice, ReturnType<typeof phoneNet>>()
-  /** `measured`: the phone the probe watches, on `idb` when given */
-  const make = async (id: string, words: string, seed: number, measured?: { idb?: IDBFactory; exclusive: boolean }) => {
+  /** `measured`: the phone the probe watches; `idb`: its databases (a fresh in-memory IndexedDB when
+   *  absent); `existing`: reopened on them, not set up */
+  const make = async (id: string, words: string, seed: number, o: { measured?: { exclusive: boolean }; idb?: IDBFactory; existing?: { device: FakeDevice; entropyUsed: EntropyUsed } } = {}) => {
     const net = phoneNet(med.net)
     const d = await loopbackDevice({
       carrier: { mediator: { did: med.did, net: net.net } },
@@ -92,11 +152,19 @@ async function run(o: Options, idb: IDBFactory | null, view: HTMLElement, progre
       clock,
       seed,
       ceremony: 'shared-connect',
-      ...(measured ? { perf: probe, exclusive: measured.exclusive, ...(measured.idb ? { idb: measured.idb } : {}) } : {}),
+      ...(o.measured ? { perf: probe, exclusive: o.measured.exclusive } : {}),
+      ...(o.idb ? { idb: o.idb } : {}),
+      ...(o.existing ? { existing: o.existing } : {}),
     })
     phones.push(d)
     nets.set(d, net)
     return d
+  }
+  /** a phone leaves the run (its session locked before): no longer waited for */
+  const retire = (d: LoopbackDevice) => {
+    const i = phones.indexOf(d)
+    if (i >= 0) phones.splice(i, 1)
+    nets.delete(d)
   }
   const busy = (d: LoopbackDevice) => {
     const s = d.port.session() as { transportBusy(): number; timerBusy(): number; holderBusy?: () => number } | null
@@ -116,22 +184,64 @@ async function run(o: Options, idb: IDBFactory | null, view: HTMLElement, progre
         last = now
         return calm
       },
-      2000,
+      REST_ROUNDS,
       'the phones',
     )
   }
-  const t0 = performance.now()
+  return { med, clock, probe, phones, nets, make, retire, settle }
+}
+type World = ReturnType<typeof world>
+
+/** the contacts of A the gestures go to: the online ones first, at most RUNS */
+const targetsOf = <P extends { offline: boolean }>(peers: readonly P[]): P[] => [...peers.filter((p) => !p.offline), ...peers.filter((p) => p.offline)].slice(0, RUNS)
+
+/** The stock of A against what the run built (the existing stock check); the counts it found and the
+ *  lines for the result. `pendingOut` is read from the probe: the sync's count of its last attempt. */
+export function checkStock(A: LoopbackDevice, o: Pick<Options, 'peers' | 'msgs' | 'pending'>, meta: StockMeta, probe: MemoryPerfProbe) {
+  const offline = new Set(meta.peers.filter((p) => p.offline).map((p) => p.id))
+  const contacts = A.port.stores.contacts.get()
+  const conversations: ConversationStock[] = meta.peers.map(({ id }) => {
+    const c = A.port.stores.conversation(`c:${id as ContactId}`).get()
+    if (c.status !== 'ready') throw new Error(`stock: the conversation with ${id} is ${c.status}`)
+    return conversationStock(id, c.value.items as Parameters<typeof conversationStock>[1])
+  })
+  // the open messages as the sync of A counts them (`pendingOut` of its last attempt): a digest, not delivered
+  const pendingOut = probe.snapshot().last['sync.pendingOut']
+  const problems = stockProblems(
+    // a message to an offline contact is taken by the mediator: `ok`, then `accepted`, never delivered
+    { contacts: o.peers, received: o.msgs, sent: (id) => o.msgs + (offline.has(id) ? PENDING_MSGS : 0), accepted: (id) => (offline.has(id) ? PENDING_MSGS : 0), open: meta.open },
+    { contacts: contacts.status === 'ready' ? contacts.value.length : -1, conversations, pendingOut },
+  )
+  if (problems.length > 0) throw new Error(`the stock of A is not what the run built: ${problems.join('; ')}`)
+  const undelivered: Record<string, number> = {}
+  for (const c of conversations) for (const [phase, n] of Object.entries(c.undelivered)) undelivered[phase] = (undelivered[phase] ?? 0) + n
+  const openOut = Object.values(undelivered).reduce((a, b) => a + b, 0)
+  const counts = { contacts: contacts.status === 'ready' ? contacts.value.length : -1, conversations: conversations.length, openOut, pendingOut: pendingOut ?? null }
+  const lines = [
+    `stock of A checked: ${o.peers} contacts; each conversation ${o.msgs} received and ${o.msgs} sent, delivered` +
+      (o.pending > 0 ? `; to each of the ${o.pending} offline ${PENDING_MSGS} more, accepted by the mediator, not delivered` : ''),
+    `own messages of A not delivered before measuring: ${openOut}` + (openOut > 0 ? ` (${Object.entries(undelivered).map(([p, n]) => `${p} ${n}`).join(', ')}), exactly the ones written while offline` : ''),
+    `open messages the sync of A reads a delivery status for (sync.pendingOut of its last attempt): ${pendingOut ?? 'none counted'}`,
+  ]
+  return { counts, lines }
+}
+
+/** Builds the stock: A meets `peers` phones over the ceremony, messages go both ways, the first `pending`
+ *  go offline and A writes to them. Returns A, the phones met (all still in the world) and what a snapshot
+ *  keeps. */
+async function build(w: World, o: Options, idb: IDBFactory | null, progress: (s: string) => void, track: (A: LoopbackDevice) => void) {
+  const { clock, settle } = w
   // A is the measured phone: its probe, and with idb=real the run's scope of the browser's IndexedDB.
   // Its databases are its own (a fresh in-memory IndexedDB, or names under the run's prefix that no one
   // else opens), so it may answer reads from memory as the app does under the Web Lock
-  const A = await make('A', LOOPBACK_PHRASES[0], 31, { exclusive: o.memoryReads, ...(idb ? { idb } : {}) })
+  const A = await w.make('A', LOOPBACK_PHRASES[0], SEED_A, { measured: { exclusive: o.memoryReads }, ...(idb ? { idb } : {}) })
   track(A)
-  const peersOf: { id: ContactId; phone: LoopbackDevice }[] = []
+  const peersOf: { index: number; id: ContactId; phone: LoopbackDevice; offline: boolean; seed: number }[] = []
   for (let i = 0; i < o.peers; i++) {
     progress(`meeting ${i + 1} of ${o.peers}`)
-    const P = await make(`P${i}`, generateMnemonic(wordlist), 100 + i * 7)
+    const P = await w.make(`P${i}`, generateMnemonic(wordlist), peerSeed(i))
     const { bAtA, aAtB } = await meetOverCeremony(A, P, settle)
-    peersOf.push({ id: bAtA, phone: P })
+    peersOf.push({ index: i, id: bAtA, phone: P, offline: false, seed: peerSeed(i) })
     // the relationship carries messages once each side's first document arrived over the carrier, on its ticks
     for (let t = 0; t < 3; t++) {
       clock.advance(CARRIER_TICK_MS)
@@ -144,48 +254,230 @@ async function run(o: Options, idb: IDBFactory | null, view: HTMLElement, progre
     await settle()
   }
   // the first `pending` people go offline; A's messages to them stay at the mediator, undelivered
-  const offline = new Set<ContactId>()
-  /** the ids of the messages A wrote while their recipients were offline */
   const open: string[] = []
-  for (const { id, phone } of peersOf.slice(0, o.pending)) {
-    progress(`writing to ${phone.id} offline`)
-    nets.get(phone)!.setOnline(false)
-    phone.platform.network.set('offline')
-    offline.add(id)
-    for (let m = 0; m < PENDING_MSGS; m++) open.push(succeeded(await A.port.trust.send(`c:${id}`, `pending ${m} from A`, `p-${phone.id}-${m}`).done, `A's message ${m} to ${phone.id} (offline)`).messageId)
+  for (const p of peersOf.slice(0, o.pending)) {
+    progress(`writing to ${p.phone.id} offline`)
+    w.nets.get(p.phone)!.setOnline(false)
+    p.phone.platform.network.set('offline')
+    p.offline = true
+    for (let m = 0; m < PENDING_MSGS; m++) open.push(succeeded(await A.port.trust.send(`c:${p.id}`, `pending ${m} from A`, `p-${p.phone.id}-${m}`).done, `A's message ${m} to ${p.phone.id} (offline)`).messageId)
   }
   await settle()
-  const setupMs = performance.now() - t0
+  const meta: StockMeta = { peers: peersOf.map(({ index, id, offline, seed }) => ({ index, id, offline, seed })), open, seedA: SEED_A }
+  return { A, peersOf, meta }
+}
 
-  // the stock of A, from its read models, before anything is measured
-  const contacts = A.port.stores.contacts.get()
-  const conversations: ConversationStock[] = peersOf.map(({ id }) => {
-    const c = A.port.stores.conversation(`c:${id}`).get()
-    if (c.status !== 'ready') throw new Error(`stock: the conversation with ${id} is ${c.status}`)
-    return conversationStock(id, c.value.items as Parameters<typeof conversationStock>[1])
+/** the store's value is published (not loading) */
+const published = (s: { get(): { status: string }; subscribe(cb: () => void): () => void }): Promise<void> =>
+  new Promise((resolve) => {
+    if (s.get().status !== 'loading') return resolve()
+    const off = s.subscribe(() => {
+      if (s.get().status === 'loading') return
+      off()
+      resolve()
+    })
   })
-  // the open messages as the sync of A counts them (`pendingOut` of its last attempt): a digest, not delivered
-  const pendingOut = probe.snapshot().last['sync.pendingOut']
-  const problems = stockProblems(
-    // a message to an offline contact is taken by the mediator: `ok`, then `accepted`, never delivered
-    { contacts: o.peers, received: o.msgs, sent: (id) => o.msgs + (offline.has(id as ContactId) ? PENDING_MSGS : 0), accepted: (id) => (offline.has(id as ContactId) ? PENDING_MSGS : 0), open },
-    { contacts: contacts.status === 'ready' ? contacts.value.length : -1, conversations, pendingOut },
-  )
-  if (problems.length > 0) throw new Error(`the stock of A is not what the run built: ${problems.join('; ')}`)
-  const undelivered: Record<string, number> = {}
-  for (const c of conversations) for (const [phase, n] of Object.entries(c.undelivered)) undelivered[phase] = (undelivered[phase] ?? 0) + n
-  const openOut = Object.values(undelivered).reduce((a, b) => a + b, 0)
-  const lastChars = probe.snapshot().last['store.commit.chars']
-  const stock = [
-    `stock of A checked: ${o.peers} contacts; each conversation ${o.msgs} received and ${o.msgs} sent, delivered` +
-      (o.pending > 0 ? `; to each of the ${o.pending} offline ${PENDING_MSGS} more, accepted by the mediator, not delivered` : ''),
-    `own messages of A not delivered before measuring: ${openOut}` + (openOut > 0 ? ` (${Object.entries(undelivered).map(([p, n]) => `${p} ${n}`).join(', ')}), exactly the ones written while offline` : ''),
-    `open messages the sync of A reads a delivery status for (sync.pendingOut of its last attempt): ${pendingOut ?? 'none counted'}`,
-    `state of A: last commit before measuring ${lastChars === undefined ? 'unknown' : `${lastChars} characters`} (JSON text of the holder state)`,
-  ]
 
-  // online contacts first: their gestures come to rest with delivery and receipt
-  const targets = [...peersOf.filter((p) => !offline.has(p.id)), ...peersOf.filter((p) => offline.has(p.id))].slice(0, RUNS)
+/** A reopened on its databases, as the app starts cold: a new port on its simulated device, the runtime
+ *  booted, the vault opened, the holder opened, until the first published models (`done`); then until the
+ *  phones came to rest (`rest`). The probe counts from the reopening on. */
+async function coldOpen(w: World, o: Options, existing: { device: FakeDevice; entropyUsed: EntropyUsed }, idb: IDBFactory | undefined): Promise<{ A: LoopbackDevice; open: ColdOpen }> {
+  w.probe.reset()
+  w.probe.mark('open.start')
+  const start = performance.now()
+  const r = await timed(async () => {
+    const A = await w.make('A', LOOPBACK_PHRASES[0], SEED_A, { measured: { exclusive: o.memoryReads }, existing, ...(idb ? { idb } : {}) })
+    await published(A.port.stores.contacts)
+    return A
+  })
+  w.probe.mark('open.done')
+  const atDone = w.probe.snapshot()
+  await w.settle()
+  w.probe.mark('open.rest')
+  return { A: r.value, open: { ms: r.ms, block: r.block, restMs: performance.now() - start, atDone, atRest: w.probe.snapshot() } }
+}
+
+/** Waits for the driver to take the snapshot's lines (window.__wotStockOut). */
+async function handOut(lines: AsyncGenerator<string>, progress: (s: string) => void): Promise<void> {
+  let n = 0
+  let release: () => void = () => undefined
+  const taken = new Promise<void>((r) => (release = r))
+  window.__wotStockOut = {
+    async next() {
+      const x = await lines.next()
+      if (x.done) return null
+      n++
+      if (n % 50 === 0) progress(`snapshot: ${n} lines read`)
+      return x.value
+    },
+    done: () => release(),
+  }
+  progress('snapshot ready: waiting for the driver to read it')
+  await taken
+  delete window.__wotStockOut
+}
+
+/** Waits for the driver to hand over the snapshot's lines (window.__wotStockIn) and restores them. */
+async function handIn<M>(reader: ReturnType<typeof snapshotReader<M>>, progress: (s: string) => void): Promise<Restored<M>> {
+  let n = 0
+  const result = new Promise<Restored<M>>((resolve, reject) => {
+    window.__wotStockIn = {
+      async push(line) {
+        try {
+          await reader.push(line)
+        } catch (e) {
+          reject(e)
+          throw e
+        }
+        n++
+        if (n % 50 === 0) progress(`restoring the snapshot: ${n} lines`)
+      },
+      end() {
+        try {
+          resolve(reader.end())
+        } catch (e) {
+          reject(e)
+        }
+      },
+      fail: (reason) => reject(new Error(reason)),
+    }
+  })
+  progress('waiting for the driver to hand over the snapshot')
+  try {
+    return await result
+  } finally {
+    delete window.__wotStockIn
+  }
+}
+
+/** `idb`: the factory of A (the run's scope of the browser's IndexedDB); the in-memory one when null */
+async function run(o: Options, idb: IDBFactory | null, view: HTMLElement, progress: (s: string) => void, track: (A: LoopbackDevice) => void): Promise<Outcome> {
+  if (!globalThis.crypto?.subtle) throw new Error('no WebCrypto here: open the page over https or as localhost (see README)')
+  const probe = createPerfProbe()
+  const t0 = performance.now()
+  let w: World
+  let meta: StockMeta
+  let setupMs: number
+  let source: string[]
+  let expected: { contacts: number; conversations: number; openOut: number; pendingOut: number | null } | null = null
+  let stateChars: number | null
+  let A: LoopbackDevice
+  /** the phones the gestures go to that are online: kept, reopened as A is; the others leave the run */
+  let live: { index: number; phone: LoopbackDevice }[]
+  if (o.stock) {
+    // the stock of a snapshot: A's databases into the run's scope (or a fresh in-memory IndexedDB), each
+    // kept phone's into a fresh in-memory one; the clock and the mediator double as they were
+    const idbA = idb ?? (new FakeIDBFactory() as unknown as IDBFactory)
+    const restored = await handIn(
+      snapshotReader<StockMeta>({ codec: HOLDER_CODEC, idbFor: (owner) => (owner === 'A' ? idbA : (new FakeIDBFactory() as unknown as IDBFactory)) }),
+      progress,
+    )
+    const h = restored.header
+    // the counts are the snapshot's
+    o = { ...o, peers: h.peers, msgs: h.msgs, pending: h.pending }
+    const restoreMs = performance.now() - t0
+    const clock = virtualClock(restored.clock, 'UTC')
+    w = world(mediatorDouble(DOUBLE_DID, () => Date.now(), { restore: restored.mediator, log: false }), clock, probe)
+    meta = restored.meta
+    setupMs = h.setupMs
+    stateChars = h.stateChars
+    expected = h.check
+    source = [
+      `stock: from the snapshot ${o.stock}, built ${h.at} in ${(h.setupMs / 1000).toFixed(1)} s (app ${h.build || 'unknown'}, library ${h.lib || 'unknown'}, holder codec ${h.codec}); restored here in ${(restoreMs / 1000).toFixed(1)} s`,
+      ...(restored.note ? [restored.note] : []),
+    ]
+    progress('reopening the contacts the gestures go to')
+    live = []
+    for (const d of restored.devices) {
+      if (d.owner === 'A') continue
+      const index = Number(d.owner.slice(1))
+      const phone = await w.make(d.owner, '', d.seed, { idb: d.idb, existing: { device: d.device, entropyUsed: d.entropy } })
+      live.push({ index, phone })
+    }
+    await w.settle()
+    const a = restored.devices.find((d) => d.owner === 'A')
+    if (!a) throw new Error('the snapshot keeps no device A')
+    progress('cold open of A')
+    const opened = await coldOpen(w, o, { device: a.device, entropyUsed: a.entropy }, idbA)
+    A = opened.A
+    track(A)
+    return measureOn(w, o, A, meta, live, view, progress, { source, setupMs, stateChars, expected, open: opened.open })
+  }
+  // the stock built in this run
+  const clock = virtualClock(Date.now(), 'UTC')
+  // no logs of every frame: a build of hundreds of contacts would keep a copy of each in memory
+  w = world(mediatorDouble(DOUBLE_DID, () => Date.now(), { log: false }), clock, probe)
+  const built = await build(w, o, idb, progress, track)
+  setupMs = performance.now() - t0
+  meta = built.meta
+  stateChars = probe.snapshot().last['store.commit.chars'] ?? null
+  const before = checkStock(built.A, o, meta, probe)
+  source = [`stock: built in this run, setup ${(setupMs / 1000).toFixed(1)} s`]
+  // Every phone closes (locked, as when the app is closed); only the contacts the gestures go to that are
+  // online stay in the run, reopened; A is reopened cold. A snapshot keeps exactly these: the measurement
+  // from here on is the same whether the stock was built now or restored
+  progress('closing the phones')
+  const keep = new Set(targetsOf(built.peersOf).filter((p) => !p.offline).map((p) => p.index))
+  for (const p of [built.A, ...built.peersOf.map((x) => x.phone)]) await p.port.runtime.lock('user')
+  await w.settle()
+  for (const p of built.peersOf) w.retire(p.phone)
+  w.retire(built.A)
+  const kept = built.peersOf.filter((p) => keep.has(p.index))
+  if (o.save) {
+    const devices = [built.A, ...kept.map((p) => p.phone)].map((d) => ({
+      owner: d.id,
+      seed: d.seed,
+      entropy: d.entropyUsed(),
+      device: d.device,
+      idb: d.idb,
+      databases: [holderDbName(d.ns), appDbName(d.ns)],
+    }))
+    const header = {
+      build: o.build ?? '',
+      lib: o.lib ?? '',
+      codec: HOLDER_CODEC,
+      peers: o.peers,
+      msgs: o.msgs,
+      pending: o.pending,
+      check: before.counts,
+      stateChars,
+      setupMs,
+      at: new Date().toISOString(),
+      userAgent: navigator.userAgent,
+    }
+    await handOut(snapshotLines<StockMeta>(header, { clock: clock.now(), mediator: w.med.dump(), meta }, devices), progress)
+    source.push('stock handed to the driver as a snapshot before measuring')
+  }
+  progress('reopening the contacts the gestures go to')
+  live = []
+  for (const p of kept) live.push({ index: p.index, phone: await w.make(p.phone.id, '', p.seed, { idb: p.phone.idb, existing: { device: p.phone.device, entropyUsed: p.phone.entropyUsed() } }) })
+  await w.settle()
+  progress('cold open of A')
+  const opened = await coldOpen(w, o, { device: built.A.device, entropyUsed: built.A.entropyUsed() }, built.A.idb)
+  A = opened.A
+  track(A)
+  return measureOn(w, o, A, meta, live, view, progress, { source, setupMs, stateChars, expected: before.counts, open: opened.open })
+}
+
+/** The stock check on the reopened A, then the three gestures. */
+async function measureOn(
+  w: World,
+  o: Options,
+  A: LoopbackDevice,
+  meta: StockMeta,
+  live: readonly { index: number; phone: LoopbackDevice }[],
+  view: HTMLElement,
+  progress: (s: string) => void,
+  r: { source: string[]; setupMs: number; stateChars: number | null; expected: { contacts: number; conversations: number; openOut: number; pendingOut: number | null } | null; open: ColdOpen },
+): Promise<Outcome> {
+  const { clock, probe, settle } = w
+  const checked = checkStock(A, o, meta, probe)
+  if (r.expected && JSON.stringify(checked.counts) !== JSON.stringify(r.expected))
+    throw new Error(`the stock of A after reopening differs from the one built: ${JSON.stringify(checked.counts)}, built ${JSON.stringify(r.expected)}`)
+  const stock = [...checked.lines, `state of A: last commit before measuring ${r.stateChars === null ? 'unknown' : `${r.stateChars} characters`} (JSON text of the holder state, the last commit of the build)`]
+  const offline = new Set(meta.peers.filter((p) => p.offline).map((p) => p.id))
+  const targets = targetsOf(meta.peers).map((p) => ({ id: p.id as ContactId, phone: live.find((l) => l.index === p.index)?.phone ?? null }))
+  for (const t of targets) if (!offline.has(t.id) && !t.phone) throw new Error(`the contact ${t.id} the gestures go to is online but not in the run`)
   const measure = async <T,>(
     label: string,
     to: ContactId | null,
@@ -202,9 +494,9 @@ async function run(o: Options, idb: IDBFactory | null, view: HTMLElement, progre
     probe.reset()
     probe.mark('gesture.start', label)
     const at: { done?: PerfSnapshot; ms?: number; visible?: number; start?: number; remove?: () => void } = {}
-    let r: Awaited<ReturnType<typeof timed<Awaited<ReturnType<typeof fn>>>>>
+    let res: Awaited<ReturnType<typeof timed<Awaited<ReturnType<typeof fn>>>>>
     try {
-      r = await timed(async () => {
+      res = await timed(async () => {
         const start = performance.now()
         at.start = start
         const result = await fn(start)
@@ -220,14 +512,14 @@ async function run(o: Options, idb: IDBFactory | null, view: HTMLElement, progre
     } finally {
       at.remove?.()
     }
-    succeeded(r.value, label)
+    succeeded(res.value, label)
     await settle()
     probe.mark('gesture.rest')
     // the screen's two frames may end after the device is at rest: waited for here, after the rest mark
-    const w = await watched?.()
-    if (watched && w?.visible === undefined) throw new Error(`${label}: the message did not show in the conversation in time`)
-    if (w?.visible !== undefined) at.visible = w.visible - at.start!
-    return { label, where, ms: at.ms!, block: r.block, ...(at.visible === undefined ? {} : { visible: at.visible }), ...(w?.phase === undefined ? {} : { visiblePhase: w.phase }), atDone: at.done!, atRest: probe.snapshot() }
+    const seen = await watched?.()
+    if (watched && seen?.visible === undefined) throw new Error(`${label}: the message did not show in the conversation in time`)
+    if (seen?.visible !== undefined) at.visible = seen.visible - at.start!
+    return { label, where, ms: at.ms!, block: res.block, ...(at.visible === undefined ? {} : { visible: at.visible }), ...(seen?.phase === undefined ? {} : { visiblePhase: seen.phase }), atDone: at.done!, atRest: probe.snapshot() }
   }
   // the real component in a container of the page, then two frames: the code is painted. Returns its
   // removal, which the measurement runs after taking the time
@@ -270,8 +562,11 @@ async function run(o: Options, idb: IDBFactory | null, view: HTMLElement, progre
     }
   }
   return {
-    setupMs,
+    counts: { peers: o.peers, msgs: o.msgs, pending: o.pending },
+    source: r.source,
+    setupMs: r.setupMs,
     stock,
+    open: r.open,
     gestures: [
       { name: 'show code', note: 'until the result, and until the real QR component is on screen (visible)', runs: showRuns },
       { name: 'give trust', note: 'until the result only: no screen of the app is rendered here', runs: trustRuns },
@@ -284,8 +579,8 @@ async function run(o: Options, idb: IDBFactory | null, view: HTMLElement, progre
  *  databases in the browser's IndexedDB. With idb=real A works under a prefix of this run (measure-scope.ts),
  *  made before A opens anything: the run never opens, lists or deletes a database outside it. A is locked
  *  when it was set up (its session closes its databases), then every database under the prefix is
- *  deleted, and leftovers of aborted measurement runs (older prefixes). What the cleanup did is part of
- *  the result, a failed deletion included. */
+ *  deleted, and leftovers of aborted measurement runs (older prefixes whose run no longer holds its lock).
+ *  What the cleanup did is part of the result, a failed deletion included. */
 async function runAndClean(o: Options, view: HTMLElement, progress: (s: string) => void): Promise<{ outcome: Outcome; cleanup: string[] }> {
   const scope = o.realIdb ? measureScope(globalThis.indexedDB) : null
   let A: LoopbackDevice | null = null
@@ -294,10 +589,12 @@ async function runAndClean(o: Options, view: HTMLElement, progress: (s: string) 
     const out: string[] = []
     const a: LoopbackDevice | null = A
     if (a) await a.port.runtime.lock('user').catch((e: unknown) => out.push(`locking A failed: ${e instanceof Error ? e.message : String(e)}`))
-    const { own, stale } = await scope.clean(5000)
+    const { own, stale, alive } = await scope.clean(5000)
+    scope.release()
     const list = (ds: typeof own) => ds.map((d) => `${d.name} ${d.result}`).join(', ')
     out.push(`databases of this run (prefix ${scope.prefix}) deleted: ${own.length > 0 ? list(own) : 'none were made'}`)
     if (stale.length > 0) out.push(`databases of aborted measurement runs deleted: ${list(stale)}`)
+    if (alive.length > 0) out.push(`databases of older measurement runs still running, kept: ${alive.join(', ')}`)
     return out
   }
   let outcome: Outcome
@@ -318,11 +615,20 @@ export function resultText(
   env: Options & { userAgent: string; cores: number; at: string; build: string },
 ): string {
   const { outcome } = r
+  const c = outcome.counts
+  const op = outcome.open
   const lines = [
     'WoT v3 gesture measurement',
-    `${env.peers} contacts, ${env.msgs} messages each way per contact, ${env.pending} contacts offline with ${PENDING_MSGS} messages each; IndexedDB of A: ${env.realIdb ? 'the browser\'s' : 'in memory (fake-indexeddb)'}; setup ${(outcome.setupMs / 1000).toFixed(1)} s`,
+    `${c.peers} contacts, ${c.msgs} messages each way per contact, ${c.pending} contacts offline with ${PENDING_MSGS} messages each; IndexedDB of A: ${env.realIdb ? 'the browser\'s' : 'in memory (fake-indexeddb)'}; setup ${(outcome.setupMs / 1000).toFixed(1)} s`,
+    ...outcome.source,
     `store reads of A: ${env.memoryReads ? 'from memory (exclusive)' : 'row check per read'}`,
     ...outcome.stock,
+    '',
+    'cold open of A (a new port on its simulated device and databases: runtime booted, vault opened with the harness passphrase (fake vault, 1000 PBKDF2 rounds, not the app\'s), holder opened, until the first published models; the contacts the gestures go to were reopened before)',
+    `  done     ${ms(op.ms)}, longest block ${ms(op.block)}; until rest ${ms(op.restMs)}`,
+    `  store.commit.chars until done ${op.atDone.counts['store.commit.chars'] ?? 0}, until rest ${op.atRest.counts['store.commit.chars'] ?? 0}`,
+    ...breakdownText(op.atDone).map((l) => `  until done ${l}`),
+    ...breakdownText(op.atRest).map((l) => `  until rest ${l}`),
     '',
   ]
   for (const g of outcome.gestures) {
@@ -338,6 +644,9 @@ export function resultText(
       if (done) lines.push(`  ${head}done     ${done}`)
       if (visible) lines.push(`  ${head}visible  ${visible}`)
       if (block) lines.push(`  ${head}longest block ${block}`)
+      // the characters A's holder commits wrote (store.commit.chars, summed over the commits of a run)
+      const chars = (snap: 'atDone' | 'atRest') => runs.map((x) => x[snap].counts['store.commit.chars'] ?? 0)
+      lines.push(`  ${head}commit chars until done ${chars('atDone').join(', ')}; until rest ${chars('atRest').join(', ')}`)
     }
     const first = g.runs[0]
     const phases = phaseTally(g.runs.flatMap((x) => (x.visiblePhase === undefined ? [] : [x.visiblePhase])))
@@ -364,6 +673,8 @@ export function resultText(
     'sync.ask: who asked for a sync and whether it joined one already asked for; sync.queued.end: the serial queue reached it; sync.quiet: it waits until no holder call runs; sync.wait.end: it starts.',
     'ui.message.shown: the new message is in the conversation screen (with the phase the model gives it); ui.message.visible: two frames later (with the phase shown then); ui.message.phase: each phase shown, from the screen\'s updates.',
   )
+  lines.push('', 'timeline of the cold open of A, until rest:')
+  for (const l of timelineText(op.atRest.timeline, op.atRest.dropped, 'open.rest')) lines.push(`  ${l}`)
   for (const g of outcome.gestures) {
     const picked = g.runs.length > 1 ? [g.runs[0]!, g.runs[g.runs.length - 1]!] : g.runs
     for (const x of picked) {
@@ -402,7 +713,8 @@ export function GestureMeasure() {
       return
     }
     let cancelled = false
-    const o = { peers, msgs, pending, realIdb, memoryReads }
+    const stock = q.get('stock')
+    const o: Options = { peers, msgs, pending, realIdb, memoryReads, save: q.get('save') === '1', stock: stock === null || stock === '' ? null : stock, build: q.get('build') ?? '', lib: q.get('lib') ?? '' }
     const env = { ...o, userAgent: navigator.userAgent, cores: navigator.hardwareConcurrency, at: new Date().toISOString(), build: q.get('build') ?? '' }
     // a hidden page is throttled: the screen is kept on while the run lasts, and a run during which the
     // page was hidden anyway is reported as not valid instead of showing its numbers
