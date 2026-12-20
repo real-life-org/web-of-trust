@@ -279,6 +279,17 @@ const entropyOf = (owner: string, k: string, v: unknown) => (ls: Line[]) =>
   })
 const blobLines = (ls: Line[]) => ls.map((l, i) => (l.kind === 'blob' ? i : -1)).filter((i) => i >= 0)
 
+
+/** the first rows line with at least `n` rows */
+const rowsWith = (ls: Line[], n: number) => at(ls, (l) => l.kind === 'rows' && (l.rows as unknown[]).length >= n)
+/** A's holder database with one more store, `extra` (key path `keyPath`), holding `rows` (encoded as the
+ *  writer encodes them): the adapter reads only its own stores, so the stock loads as long as the rows do */
+const extraStore = (keyPath: string | null, rows: unknown[][]) => (ls: Line[]): Line[] => {
+  const i = at(ls, (l) => l.kind === 'db' && l.owner === 'A')
+  const withStore = ls.map((l, k) => (k === i ? { ...l, stores: [...(l.stores as unknown[]), { name: 'extra', rows: rows.length, keyPath, autoIncrement: false, indexes: [] }] } : l))
+  return [...withStore.slice(0, i + 1), { kind: 'rows', owner: 'A', db: ls[i]!.name, store: 'extra', rows }, ...withStore.slice(i + 1)]
+}
+
 /** [name, the snapshot it starts from, the change, the reason both entrances must give] */
 const CASES: [string, () => string[], (ls: Line[]) => Line[], RegExp, boolean?][] = [
   // the header
@@ -364,12 +375,89 @@ const CASES: [string, () => string[], (ls: Line[]) => Line[], RegExp, boolean?][
     const i = ls.findIndex((l) => l.kind === 'rows' && JSON.stringify(l.rows).includes('"blob":1'))
     return ls.map((l, k) => (k === i ? (JSON.parse(JSON.stringify(l).replace('"blob":1}', '"blob":0}')) as Line) : l))
   }, /blob 0 is used by a row but was not given, or is used twice/],
+  // one identifier, one entry: a second one is refused, never written over the first
+  ['a row repeated over the next one (the same key twice in a store)', () => base, (ls) => {
+    const i = rowsWith(ls, 2)
+    return ls.map((l, k) => (k === i ? { ...l, rows: [(l.rows as unknown[])[0], ...(l.rows as unknown[]).slice(1).map((r, j) => (j === 0 ? (l.rows as unknown[])[0] : r))] } : l))
+  }, /has the key .* twice/],
+  ['a row key twice across two rows lines', () => base, (ls) => {
+    const i = rowsWith(ls, 2)
+    const l = ls[i]!
+    const rows = l.rows as [unknown, unknown][]
+    const half = Math.ceil(rows.length / 2)
+    const second = rows.slice(half).map((r, j) => (j === 0 ? [rows[0]![0], r[1]] : r))
+    return [...ls.slice(0, i), { ...l, rows: rows.slice(0, half) }, { ...l, rows: second }, ...ls.slice(i + 1)]
+  }, /has the key .* twice/],
+  ['keys 0 and -0 in one store (equal for IndexedDB)', () => base, extraStore(null, [[0, 'a'], [{ $: 'number', v: '-0' }, 'b']]), /store extra has the key .* twice/],
+  ['a binary key as Uint8Array and as ArrayBuffer with equal bytes', () => base, extraStore(null, [[{ $: 'Uint8Array', b: toBase64(new Uint8Array([1, 2])) }, 'a'], [{ $: 'ArrayBuffer', b: toBase64(new Uint8Array([1, 2])) }, 'b']]), /store extra has the key .* twice/],
+  ['an array key twice', () => base, extraStore(null, [[['a', 1], 'x'], [['a', 1], 'y']]), /store extra has the key .* twice/],
+  ['an in-line key twice', () => base, extraStore('id', [[1, { id: 1 }], [1, { id: 1, other: true }]]), /store extra has the key .* twice/],
+  ['an in-line key that differs from the exported key', () => base, extraStore('id', [[1, { id: 2 }]]), /its in-line key .* differs from the key it was exported under/],
+  ['an in-line key missing from the value', () => base, extraStore('id', [[1, { other: 1 }]]), /its in-line key .* differs from the key it was exported under|has no in-line key/],
+  ['a database twice', () => base, (ls) => {
+    const [a, b] = sectionOf(ls, 'P1')
+    const app = at(ls.slice(a, b), isKind('db'), 1) + a
+    return [...ls.slice(0, b), ...ls.slice(app, b), ...ls.slice(b)]
+  }, /database .* where none was due/],
+  ['an index named twice in a store', () => base, (ls) => set(ls, isKind('db'), (l) => ({ ...l, stores: (l.stores as Record<string, unknown>[]).map((x, i) => (i === 0 ? { ...x, indexes: [{ name: 'i', keyPath: 'x', unique: false, multiEntry: false }, { name: 'i', keyPath: 'y', unique: false, multiEntry: false }] } : x)) })), /its stores cannot be made/],
+  ['a store named twice in a database', () => base, (ls) => set(ls, isKind('db'), (l) => ({ ...l, stores: [...(l.stores as unknown[]), (l.stores as unknown[])[0]] })), /store .* twice/],
+  ['a device with another device\'s seed', () => base, (ls) => set(ls, device('P2'), (l) => ({ ...l, seed: ls[at(ls, device('P1'))]!.seed })), /device P2 has seed \d+, made with/],
+  ['a device with another device\'s identity', () => base, (ls) => {
+    const a = ls[at(ls, device('A'))]!
+    return set(ls, device('P1'), (l) => ({ ...l, vault: a.vault, databases: a.databases }))
+  }, /device P1 has the identity of device A/],
+  ['a blob id given twice', () => withBlobs, (ls) => {
+    const b = blobLines(ls)
+    const firstOf1 = b.find((i) => ls[i]!.id === 1)!
+    return [...ls.slice(0, firstOf1), ls[b[0]!]!, ...ls.slice(firstOf1)]
+  }, /blob 0 where blob 1 was due/],
+  ['the mediator\'s frames for a client twice', () => base, (ls) => {
+    const i = at(ls, isKind('mediator.held'))
+    return [...ls.slice(0, i + 1), ls[i]!, ...ls.slice(i + 1)]
+  }, /the mediator's frames for .* twice/],
+  ['a held frame named twice', () => base, (ls) => set(ls, (l) => l.kind === 'mediator.held' && (l.frames as unknown[]).length > 0, (l) => ({ ...l, frames: [...(l.frames as unknown[]), (l.frames as unknown[])[0]] })), /name a frame twice/],
+  ['a client named twice in the mediator\'s last frames', () => base, (ls) => set(ls, isKind('mediator'), (l) => ({ ...l, last: [...(l.last as unknown[]), (l.last as unknown[])[0]] })), /last names a client twice/],
+  ['a key named twice in a vault', () => base, (ls) =>
+    set(ls, device('A'), (l) => {
+      const v = structuredClone(l.vault) as { meta: { v: unknown[] } }
+      v.meta.v.push(v.meta.v[0])
+      return { ...l, vault: v }
+    }), /names a key twice/],
 ]
+
+/** [name, the snapshot it starts from, a change of the text itself, the reason]: what an edit through
+ *  JSON.parse cannot express (a key named twice inside one object) */
+const RAW: [string, () => string[], (lines: string[]) => string[], RegExp][] = [
+  ['an entropy source named twice in a device line', () => base, (lines) => lines.map((l) => (l.startsWith('{"kind":"device","owner":"A"') ? l.replace('"entropy":{"identity":', '"entropy":{"identity":0,"identity":') : l)), /line \d+ is not in the form the writer writes/],
+  ['a header field named twice', () => base, (lines) => [lines[0]!.replace('"peers":3', '"peers":3,"peers":4'), ...lines.slice(1)], /line 1 is not in the form the writer writes/],
+]
+
+/** both entrances refuse `lines` alike, within a short time, and hand nothing out */
+async function refusedAlike(lines: string[], reason: RegExp) {
+  const results: string[] = []
+  for (const o of [opts({ stock: 'case' }), opts({ stock: 'case', grow: 4, save: true })]) {
+    const r = runOn(o, lines)
+    const e = await within(r.done.then(() => null), 15_000).catch((x: unknown) => x as Error)
+    expect(e, `${o.grow ? 'grow' : 'load'} took it`).toBeInstanceOf(Error)
+    expect(r.out, 'a snapshot was handed out').toEqual([])
+    results.push((e as Error).message)
+  }
+  expect(results[0]).toMatch(reason)
+  expect(results[1]).toBe(results[0])
+}
 
 describe('a broken snapshot is refused alike by load and by grow, at once, and nothing is handed out', () => {
   it('the cases start from snapshots both entrances take', () => {
     expect(keptIndices((parse(base).find(isKind('world'))!.meta as { peers: never }).peers)).toEqual([1, 2])
   })
+  it('a store of keys IndexedDB tells apart (numbers, dates, strings, binary, arrays; in-line and out-of-line) loads through both entrances, every row standing', async () => {
+    const rows = [[5, 'n'], [{ $: 'Date', v: 5 }, 'd'], ['5', 's'], [{ $: 'Uint8Array', b: toBase64(new Uint8Array([5])) }, 'b'], [[5], 'a']]
+    for (const lines of [edit(base, extraStore(null, rows)), edit(base, extraStore('id', [[1, { id: 1 }], ['x', { id: 'x' }], [[1, 'x'], { id: [1, 'x'] }]]))]) {
+      expect((await runOn(opts({ stock: 'extra' }), lines).done).counts).toEqual(COUNTS)
+      expect((await runOn(opts({ stock: 'extra', grow: 4 }), lines).done).counts).toEqual({ ...COUNTS, peers: 4 })
+    }
+  }, 120_000)
+  for (const [name, from, change, reason] of RAW) it(name, () => refusedAlike(change([...from()]), reason), 40_000)
   for (const [name, from, change, reason, keepCount] of CASES)
     it(name, async () => {
       const lines = edit(from(), change, keepCount)

@@ -111,10 +111,19 @@ export function decodeValue(v: unknown, blob?: (id: number) => Uint8Array): unkn
         return BigInt(o.v as string)
       case 'Date':
         return new Date(o.v as number)
-      case 'Map':
-        return new Map((o.v as [unknown, unknown][]).map(([k, y]) => [dec(k), dec(y)]))
-      case 'Set':
-        return new Set((o.v as unknown[]).map(dec))
+      case 'Map': {
+        // a Map holds each key once: a list naming one twice would lose an entry silently
+        const pairs = o.v as [unknown, unknown][]
+        const m = new Map(pairs.map(([k, y]) => [dec(k), dec(y)]))
+        if (m.size !== pairs.length) throw new Error('a Map names a key twice')
+        return m
+      }
+      case 'Set': {
+        const items = o.v as unknown[]
+        const set = new Set(items.map(dec))
+        if (set.size !== items.length) throw new Error('a Set names a value twice')
+        return set
+      }
       case 'object': {
         const out: Record<string, unknown> = {}
         for (const [k, y] of Object.entries(o.v as Record<string, unknown>)) out[k] = dec(y)
@@ -531,6 +540,23 @@ function checkMeta(x: unknown, h: SnapshotHeader): StockMeta {
 /** a device's owner as the snapshot must name it: A, then the kept phones in the order met */
 const ownersOf = (meta: StockMeta): string[] => ['A', ...keptIndices(meta.peers).map((i) => `P${i}`)]
 
+/** The key a value holds at a key path, as IndexedDB extracts it: the value itself for '', a property chain
+ *  for 'a.b', a list of those for an array key path. */
+function inlineKey(v: unknown, keyPath: string | string[]): { found: boolean; key?: unknown } {
+  const at = (path: string): { found: boolean; key?: unknown } => {
+    let x: unknown = v
+    if (path === '') return { found: true, key: x }
+    for (const part of path.split('.')) {
+      if (x === null || typeof x !== 'object' || !(part in x)) return { found: false }
+      x = (x as Record<string, unknown>)[part]
+    }
+    return { found: true, key: x }
+  }
+  if (!Array.isArray(keyPath)) return at(keyPath)
+  const parts = keyPath.map(at)
+  return parts.every((p) => p.found) ? { found: true, key: parts.map((p) => p.key) } : { found: false }
+}
+
 /** What the reader restored, every part checked. */
 export interface Restored {
   readonly header: SnapshotHeader
@@ -564,26 +590,40 @@ export function snapshotReader(opts: { codec: number; idbFor: (owner: string) =>
   const heldDids = new Set<string>()
   const devices: (SnapshotDevice & { pendingDbs: string[] })[] = []
   /** the database the rows go to now, with the rows each store still owes */
-  let open: { owner: string; name: string; db: IDBDatabase; owed: Map<string, number> } | null = null
+  let open: { owner: string; name: string; db: IDBDatabase; idb: IDBFactory; owed: Map<string, number>; declared: Map<string, number>; keyPaths: Map<string, StoreSchema['keyPath']> } | null = null
   /** blobs: the one being filled, and the complete ones not yet used by a row */
   let filling: { id: number; bytes: Uint8Array; at: number; part: number } | null = null
   const complete = new Map<number, Uint8Array>()
   let nextBlob = 0
 
-  const closeDb = () => {
+  /** a database ends: every store got its declared rows, and the database itself holds exactly that many
+   *  (counted in it, not only in the lines read) */
+  const closeDb = async () => {
     if (!open) return
-    for (const [store, owed] of open.owed) if (owed !== 0) refuse(`${open.owner}'s ${open.name}: store ${store} has ${owed} rows fewer than declared`)
-    open.db.close()
+    const o = open
+    for (const [store, owed] of o.owed) if (owed !== 0) refuse(`${o.owner}'s ${o.name}: store ${store} has ${owed} rows fewer than declared`)
+    const stores = [...o.declared.keys()]
+    if (stores.length > 0) {
+      const tx = o.db.transaction(stores, 'readonly')
+      const counts = stores.map((n) => tx.objectStore(n).count())
+      await new Promise<void>((resolve, reject) => {
+        tx.oncomplete = () => resolve()
+        tx.onerror = () => reject(new SnapshotError(`${o.name}: its rows cannot be counted (${tx.error?.message ?? 'error'})`))
+      })
+      for (const [k, n] of stores.entries())
+        if (counts[k]!.result !== o.declared.get(n)) refuse(`${o.owner}'s ${o.name}: store ${n} holds ${counts[k]!.result} rows after the restore, ${o.declared.get(n)} were declared`)
+    }
+    o.db.close()
     open = null
   }
   /** a section ends: the database it restored is complete, and no blob is unfinished or unused */
-  const closeSection = () => {
+  const closeSection = async () => {
     if (filling) refuse(`blob ${filling.id} is incomplete: ${filling.at} of ${filling.bytes.length} bytes`)
     if (complete.size > 0) refuse(`blob ${[...complete.keys()][0]} is used by no row`)
-    closeDb()
+    await closeDb()
   }
-  const closeDevice = () => {
-    closeSection()
+  const closeDevice = async () => {
+    await closeSection()
     const d = devices[devices.length - 1]
     if (d && d.pendingDbs.length > 0) refuse(`${d.owner}'s database ${d.pendingDbs[0]} is missing`)
   }
@@ -667,6 +707,8 @@ export function snapshotReader(opts: { codec: number; idbFor: (owner: string) =>
     if (!(prefs instanceof Map) || ![...prefs].every(([k, v]) => str(k) && str(v))) return refuse(`device ${owner}: the prefs are malformed`)
     const ns = vault.meta.get('active')
     if (!str(ns) || !/^n[0-9a-f]{16}$/.test(ns) || !vault.vaults.has(ns)) return refuse(`device ${owner}: the vault names no active identity it holds`)
+    const twin = devices.find((d) => d.databases[0] === holderDbName(ns))
+    if (twin) refuse(`device ${owner} has the identity of device ${twin.owner}`)
     for (const [k, v] of vault.vaults) device.vault.stores.vaults.set(k as string, v)
     for (const [k, v] of vault.meta) device.vault.stores.meta.set(k as string, v)
     for (const [k, v] of keystore) device.keystore.set(k, v)
@@ -746,19 +788,27 @@ export function snapshotReader(opts: { codec: number; idbFor: (owner: string) =>
       }
       case 'device': {
         if (stage !== 'mediator.held' && stage !== 'mediator.sent' && stage !== 'devices') refuse('a device before the mediator')
-        if (stage === 'devices') closeDevice()
+        if (stage === 'devices') await closeDevice()
         stage = 'devices'
         devices.push(checkDevice(o))
         return
       }
       case 'db': {
         if (stage !== 'devices') refuse('a database before its device')
-        closeSection()
+        await closeSection()
         const d = devices[devices.length - 1]!
         if (o.owner !== d.owner) refuse(`a database of ${String(o.owner)} under device ${d.owner}`)
         const schema = checkSchema(o, d)
         d.pendingDbs.shift()
-        open = { owner: d.owner, name: schema.name, db: await create(d.idb, schema), owed: new Map(schema.stores.map((s) => [s.name, s.rows])) }
+        open = {
+          owner: d.owner,
+          name: schema.name,
+          db: await create(d.idb, schema),
+          idb: d.idb,
+          owed: new Map(schema.stores.map((s) => [s.name, s.rows])),
+          declared: new Map(schema.stores.map((s) => [s.name, s.rows])),
+          keyPaths: new Map(schema.stores.map((s) => [s.name, s.keyPath])),
+        }
         return
       }
       case 'blob': {
@@ -810,29 +860,53 @@ export function snapshotReader(opts: { codec: number; idbFor: (owner: string) =>
         } catch (x) {
           return refuse(x instanceof SnapshotError ? x.message.replace(/^snapshot: /, '') : `rows of ${store}: ${x instanceof Error ? x.message : String(x)}`)
         }
+        const { db, idb, name: dbName } = open!
+        const keyPath = open!.keyPaths.get(store) ?? null
+        const keyText = (k: unknown) => {
+          const t = JSON.stringify(encodeValue(k))
+          return t.length > 80 ? `${t.slice(0, 77)}...` : t
+        }
+        // an in-line key (key path) must be the key the row was exported under, compared as IndexedDB
+        // compares keys (the target factory's own cmp: binary, arrays, dates, numbers apart from strings, 0
+        // and -0 alike); the row is then written under it
+        if (keyPath !== null)
+          for (const [k, v] of decoded) {
+            const inline = inlineKey(v, keyPath)
+            let same = false
+            try {
+              same = inline.found && idb.cmp(k, inline.key) === 0
+            } catch {
+              same = false
+            }
+            if (!same) refuse(`${dbName}: a row of store ${store} exported under ${keyText(k)}: ${inline.found ? `its in-line key ${keyText(inline.key)} differs from the key it was exported under` : `it has no in-line key at ${JSON.stringify(keyPath)}`}`)
+          }
         open!.owed.set(store, owed - rows.length)
-        const db = open!.db
+        // add, never put: a key already in the store (from this line or an earlier one, as IndexedDB compares
+        // keys) is refused, naming store and key, instead of overwriting a row the counts were taken over
         await new Promise<void>((resolve, reject) => {
           const tx = db.transaction(store, 'readwrite')
           const os = tx.objectStore(store)
+          let why: string | null = null
+          tx.oncomplete = () => resolve()
+          tx.onerror = () => reject(new SnapshotError(why ?? `rows of ${store} cannot be written (${tx.error?.message ?? 'error'})`))
+          tx.onabort = () => reject(new SnapshotError(why ?? `rows of ${store} cannot be written (${tx.error?.message ?? 'aborted'})`))
           try {
             for (const [k, v] of decoded) {
-              if (os.keyPath === null) os.put(v, k as IDBValidKey)
-              else os.put(v)
+              const r = keyPath === null ? os.add(v, k as IDBValidKey) : os.add(v)
+              r.onerror = () => {
+                why ??= r.error?.name === 'ConstraintError' ? `${dbName}: store ${store} has the key ${keyText(k)} twice` : `${dbName}: a row of store ${store} under ${keyText(k)} cannot be written (${r.error?.message ?? 'error'})`
+              }
             }
           } catch (e) {
+            why ??= `rows of ${store} cannot be written (${e instanceof Error ? e.message : String(e)})`
             tx.abort()
-            reject(new SnapshotError(`rows of ${store} cannot be written (${e instanceof Error ? e.message : String(e)})`))
           }
-          tx.oncomplete = () => resolve()
-          tx.onerror = () => reject(new SnapshotError(`rows of ${store} cannot be written (${tx.error?.message ?? 'error'})`))
-          tx.onabort = () => reject(new SnapshotError(`rows of ${store} cannot be written (${tx.error?.message ?? 'aborted'})`))
         })
         return
       }
       case 'end': {
         if (stage !== 'devices') refuse(stage === 'header' ? 'no header' : 'the end before every device')
-        closeDevice()
+        await closeDevice()
         if (devices.length !== owners.length) refuse(`device ${owners[devices.length]} is missing`)
         if (o.lines !== n) refuse(`the end counts ${JSON.stringify(o.lines)} lines, ${n} were read`)
         stage = 'ended'
@@ -854,6 +928,9 @@ export function snapshotReader(opts: { codec: number; idbFor: (owner: string) =>
         return refuse(`line ${n + 1} is no JSON`)
       }
       if (!isObject(o)) return refuse(`line ${n + 1} is no object`)
+      // a line is exactly the text the writer wrote (JSON.stringify of its value): a key named twice in one
+      // object, which JSON.parse would take silently as the last, or any other edit of the text is refused
+      if (JSON.stringify(o) !== line) refuse(`line ${n + 1} is not in the form the writer writes (a key named twice, or the text edited)`)
       if (n === 0 && o.kind !== 'header') refuse('it does not start with a header of a gesture measurement stock')
       await step(o)
       if (o.kind !== 'end') n++

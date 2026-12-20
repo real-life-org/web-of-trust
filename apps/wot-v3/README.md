@@ -209,7 +209,13 @@ contacts and open messages against the header, the mediator's keys, the devices 
 contacts, in order; their seeds; entropy positions whole numbers within a bound; a vault naming the identity
 whose two databases follow), each store with exactly its declared rows, each blob complete (its parts in
 order, each of the size its length gives) and used by exactly one row, no section missing, twice or out of
-order, no unknown line, and the end line's count. Then the size of A's restored state is compared with the
+order, no unknown line, and the end line's count. Every identifier stands once: a line is exactly the text
+the writer writes (so no key is named twice in an object), a Map or Set names each key once, no two devices
+share an identity, and rows are restored with `add`, never `put`: a key a store already holds (as IndexedDB
+compares keys: 0 and -0 alike, binary keys by their bytes) is refused with store and key, and a row with an
+in-line key must hold the key it was exported under. After each database the rows standing in each store are
+counted in the database and must be the declared number. A store's key generator (autoIncrement) is not
+carried: its next key after a restore follows the highest key restored. Then the size of A's restored state is compared with the
 header's, A is opened cold and the stock check runs on it against the header's counts. The counts and the
 state size in the result are the ones found on the restored A. Any difference ends the run with a message
 naming both sides; nothing in a snapshot drives a loop beyond a bound checked first.
