@@ -66,6 +66,10 @@ describe('the conversation screen after Send', () => {
     heldViews.beforeSend = async (who) => {
       if (who === a) await sendCall.pass()
     }
+    // a read that began before the gate (the screen's own, as it marks the conversation read) is past it
+    // and still returns: it is waited out, then the count is taken. Every read from here on stops at the gate
+    const begun = heldViews.viewsBegun.get(a) ?? 0
+    await vi.waitFor(() => expect(heldViews.views.get(a) ?? 0).toBe(begun))
     const viewsBefore = heldViews.views.get(a) ?? 0
     const sendsBefore = heldViews.sends.length
     fireEvent.change(field, { target: { value: 'right away' } })

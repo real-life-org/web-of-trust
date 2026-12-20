@@ -115,6 +115,9 @@ describe('a message shows once its intent is journaled', () => {
     heldViews.beforeSend = async (who) => {
       if (who === w.a) await act.pass()
     }
+    // a read begun before the gate still returns: waited out before the count is taken
+    const begun = heldViews.viewsBegun.get(w.a) ?? 0
+    await vi.waitFor(() => expect(heldViews.views.get(w.a) ?? 0).toBe(begun))
     const viewsBefore = heldViews.views.get(w.a) ?? 0
     const sendsBefore = heldViews.sends.length
     const h = w.A.port.trust.send(`c:${w.aId}`, 'hello Bea', 'draft-1')

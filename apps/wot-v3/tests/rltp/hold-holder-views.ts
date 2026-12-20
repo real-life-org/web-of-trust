@@ -27,6 +27,8 @@ export const heldViews = {
   real: new Map<number, Holder>(),
   /** views() calls that returned a snapshot, per holder */
   views: new Map<number, number>(),
+  /** `views()` calls begun, per holder (a call counts in `views` only once it returned) */
+  viewsBegun: new Map<number, number>(),
   /** envelopes received, per holder */
   receives: new Map<number, number>(),
   /** every takeMessages, with the inbox ids the library still held right after it */
@@ -83,6 +85,7 @@ export function withHeldViews<M extends { createHolder: (...a: never[]) => Promi
       const w = Object.defineProperties({}, ds) as Holder
       Object.defineProperty(w, 'views', {
         value: async () => {
+          heldViews.viewsBegun.set(who, (heldViews.viewsBegun.get(who) ?? 0) + 1)
           await heldViews.beforeViews?.(who)
           const v = await views()
           heldViews.views.set(who, (heldViews.views.get(who) ?? 0) + 1)
