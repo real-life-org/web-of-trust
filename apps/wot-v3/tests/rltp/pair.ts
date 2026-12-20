@@ -30,7 +30,7 @@ export async function pair(wrap: (t: Transport) => Transport = (t) => t, wrapB: 
   let seed = 800
   const make = (transport: Transport) => rltpHolderHost({ ceremony: 'card',
     idb, clock, entropy: fakeEntropy(seed++), transport,
-    writer: { acquire: async () => () => {} },
+    writer: { acquire: async () => ({ release: () => {}, exclusive: false }) },
     publish: () => {}, emit: () => {}, onCurrent: () => {},
     lifecycle: { onState(cb) { life.add(cb); return () => { life.delete(cb) } } },
   })

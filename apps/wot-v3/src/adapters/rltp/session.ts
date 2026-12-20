@@ -72,6 +72,9 @@ export interface SessionDeps {
   readonly mode?: 'normal' | 'dereg-only'
   /** the measuring probe of the harness (perf.ts): counts and times store, holder, sync and publish */
   readonly perf?: PerfProbe
+  /** a real exclusive writer lock covers this opening from before its store opens until after it
+   *  closed (host.ts): the holder store answers reads from memory (store-idb.ts). Default false */
+  readonly exclusive?: boolean
   publish(models: ReadModels): void
   emit(e: AppEvent): void
 }
@@ -193,7 +196,9 @@ export async function openSession(deps: SessionDeps): Promise<Session> {
   const probe = deps.perf ? { perf: deps.perf } : {}
   /** with a probe: the holder call a store read or commit runs in, from the gate once it exists */
   const owner = { of: (): string | null => null }
-  const store: HolderStore = idbHolderStore({ idb: deps.idb, name: holderDbName(deps.ns), sealer, uuid: () => deps.entropy.uuid(), seal, ...probe, ...(deps.perf ? { owner: () => owner.of() } : {}) })
+  // a store instance per opening: it starts with nothing held, also beside an older opening (staged
+  // restore, another database) or after one of the same namespace (a new generation)
+  const store: HolderStore = idbHolderStore({ idb: deps.idb, name: holderDbName(deps.ns), sealer, uuid: () => deps.entropy.uuid(), seal, exclusive: deps.exclusive === true, ...probe, ...(deps.perf ? { owner: () => owner.of() } : {}) })
   const app: AppDb = idbAppDb({ idb: deps.idb, name: appDbName(deps.ns), sealer, seal, ...probe })
   // from the first store on, a failed opening leaves nothing open (review 420 R1-3, R2 R1-3): every
   // later step registers its own undo, run in reverse when the opening fails

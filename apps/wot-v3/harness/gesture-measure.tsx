@@ -11,8 +11,10 @@
 // (harness/loopback.ts): the real adapter and the real library; A on the browser's IndexedDB (`idb=real`,
 // in databases of its own under a prefix of the run, deleted after it; harness/measure-scope.ts) or the
 // in-memory one (`idb=fake`), the others always in memory.
+// A is the only owner of its databases in a run, so its holder store answers reads from memory
+// (store-idb.ts, exclusive); `reads=row` measures the row check per read instead.
 // Copies the result as text. Parameters: `peers` (default 8), `msgs` (default 10), `pending` (default 0),
-// `idb` (default real).
+// `idb` (default real), `reads` (default memory; `row`).
 import { useEffect, useMemo, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { flushSync } from 'react-dom'
@@ -61,6 +63,8 @@ interface Options {
   readonly pending: number
   /** A on the browser's IndexedDB; the in-memory one otherwise */
   readonly realIdb: boolean
+  /** A's holder store answers reads from memory (exclusive); a row check per read otherwise */
+  readonly memoryReads: boolean
 }
 
 interface Outcome {
@@ -78,7 +82,7 @@ async function run(o: Options, idb: IDBFactory | null, view: HTMLElement, progre
   const phones: LoopbackDevice[] = []
   const nets = new Map<LoopbackDevice, ReturnType<typeof phoneNet>>()
   /** `measured`: the phone the probe watches, on `idb` when given */
-  const make = async (id: string, words: string, seed: number, measured?: { idb?: IDBFactory }) => {
+  const make = async (id: string, words: string, seed: number, measured?: { idb?: IDBFactory; exclusive: boolean }) => {
     const net = phoneNet(med.net)
     const d = await loopbackDevice({
       carrier: { mediator: { did: med.did, net: net.net } },
@@ -88,7 +92,7 @@ async function run(o: Options, idb: IDBFactory | null, view: HTMLElement, progre
       clock,
       seed,
       ceremony: 'shared-connect',
-      ...(measured ? { perf: probe, ...(measured.idb ? { idb: measured.idb } : {}) } : {}),
+      ...(measured ? { perf: probe, exclusive: measured.exclusive, ...(measured.idb ? { idb: measured.idb } : {}) } : {}),
     })
     phones.push(d)
     nets.set(d, net)
@@ -117,8 +121,10 @@ async function run(o: Options, idb: IDBFactory | null, view: HTMLElement, progre
     )
   }
   const t0 = performance.now()
-  // A is the measured phone: its probe, and with idb=real the run's scope of the browser's IndexedDB
-  const A = await make('A', LOOPBACK_PHRASES[0], 31, idb ? { idb } : {})
+  // A is the measured phone: its probe, and with idb=real the run's scope of the browser's IndexedDB.
+  // Its databases are its own (a fresh in-memory IndexedDB, or names under the run's prefix that no one
+  // else opens), so it may answer reads from memory as the app does under the Web Lock
+  const A = await make('A', LOOPBACK_PHRASES[0], 31, { exclusive: o.memoryReads, ...(idb ? { idb } : {}) })
   track(A)
   const peersOf: { id: ContactId; phone: LoopbackDevice }[] = []
   for (let i = 0; i < o.peers; i++) {
@@ -314,6 +320,7 @@ export function resultText(
   const lines = [
     'WoT v3 gesture measurement',
     `${env.peers} contacts, ${env.msgs} messages each way per contact, ${env.pending} contacts offline with ${PENDING_MSGS} messages each; IndexedDB of A: ${env.realIdb ? 'the browser\'s' : 'in memory (fake-indexeddb)'}; setup ${(outcome.setupMs / 1000).toFixed(1)} s`,
+    `store reads of A: ${env.memoryReads ? 'from memory (exclusive)' : 'row check per read'}`,
     ...outcome.stock,
     '',
   ]
@@ -381,6 +388,7 @@ export function GestureMeasure() {
   }, [])
   const { peers, msgs, pending } = typeof counts === 'string' ? { peers: 0, msgs: 0, pending: 0 } : counts
   const realIdb = (q.get('idb') ?? 'real') !== 'fake'
+  const memoryReads = (q.get('reads') ?? 'memory') !== 'row'
   const [state, setState] = useState<{ name: 'running'; step: string } | { name: 'done'; text: string } | { name: 'failed'; reason: string }>({ name: 'running', step: 'starting' })
   const [copied, setCopied] = useState<boolean | null>(null)
   const clipboard = useMemo(() => webClipboard(webClock), [])
@@ -393,7 +401,7 @@ export function GestureMeasure() {
       return
     }
     let cancelled = false
-    const o = { peers, msgs, pending, realIdb }
+    const o = { peers, msgs, pending, realIdb, memoryReads }
     const env = { ...o, userAgent: navigator.userAgent, cores: navigator.hardwareConcurrency, at: new Date().toISOString(), build: q.get('build') ?? '' }
     // a hidden page is throttled: the screen is kept on while the run lasts, and a run during which the
     // page was hidden anyway is reported as not valid instead of showing its numbers

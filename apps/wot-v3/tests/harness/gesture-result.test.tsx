@@ -22,7 +22,7 @@ describe('the result text', () => {
   it('the message: visible beside done, the phase shown, the timelines of the first and the last run with the commit table', () => {
     const text = resultText(
       { outcome: { setupMs: 1000, stock: [], gestures: [{ name: 'send message', note: 'n', runs: [send(1, 20, 'committing'), send(2, 30, 'committing'), send(3, 40, 'submitted')] }] }, cleanup: [] },
-      { peers: 3, msgs: 1, pending: 0, realIdb: false, userAgent: 'x', cores: 1, at: 'now', build: '' },
+      { peers: 3, msgs: 1, pending: 0, realIdb: false, memoryReads: false, userAgent: 'x', cores: 1, at: 'now', build: '' },
     ).split('\n')
     expect(text).toContain('  online done     median 50 ms, min 50 ms, max 50 ms; each 50, 50, 50')
     expect(text).toContain('  online visible  median 30 ms, min 20 ms, max 40 ms; each 20, 30, 40')

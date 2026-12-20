@@ -16,7 +16,7 @@ it('a copy held by the app is cleared when wipeNamespace throws in delete.wipe',
   let failWipe = false
   const A = createRltpPort({ ceremony: 'card',
     identity: { ...identity, vault: { ...identity.vault, wipe: async (ns: string) => { if (failWipe) throw Error('vault wipe failed'); return identity.vault.wipe(ns) } } },
-    idb: new IDBFactory(), transport: carrier.endpoint('A'), writer: { acquire: async () => () => {} },
+    idb: new IDBFactory(), transport: carrier.endpoint('A'), writer: { acquire: async () => ({ release: () => {}, exclusive: false }) },
   })
   try {
     await A.runtime.boot()

@@ -70,7 +70,7 @@ it.each([false, true])('R18 failed build (close fails=%s): acquired holder close
   const released = vi.fn()
   const host = rltpHolderHost({ ceremony: 'card',
     idb: new IDBFactory(), clock: virtualClock(Date.parse('2026-10-20T10:00:00Z'), 'UTC'),
-    entropy: fakeEntropy(18420), writer: { acquire: async () => released },
+    entropy: fakeEntropy(18420), writer: { acquire: async () => ({ release: released, exclusive: false }) },
     transport: { status: writableStore({ network: 'online', carrier: 'connected' }), start() {}, stop() {}, submit() {} },
     publish() {}, emit() {}, onCurrent() {},
   })
