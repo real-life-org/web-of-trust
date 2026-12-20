@@ -274,3 +274,11 @@ export function commitTableText(rows: readonly CommitRow[]): string[] {
     ),
   ]
 }
+
+/** how often each phase was shown at `visible`, most frequent first: `committing 4, submitted 1`; null for none */
+export function phaseTally(phases: readonly string[]): string | null {
+  if (phases.length === 0) return null
+  const n = new Map<string, number>()
+  for (const p of phases) n.set(p, (n.get(p) ?? 0) + 1)
+  return [...n].sort((a, b) => b[1] - a[1]).map(([p, k]) => `${p} ${k}`).join(', ')
+}

@@ -5,7 +5,7 @@
 // that always names the same contact is caught) and the cleanup of databases.
 import { describe, expect, it } from 'vitest'
 import { IDBFactory } from 'fake-indexeddb'
-import { breakdownText, commitRows, commitTableText, conversationStock, timelineText, deleteDatabases, spread, spreadText, stockProblems, succeeded, timed, untilCalm, watchVisibility, measureCounts } from '../../harness/gesture-timing'
+import { breakdownText, phaseTally, commitRows, commitTableText, conversationStock, timelineText, deleteDatabases, spread, spreadText, stockProblems, succeeded, timed, untilCalm, watchVisibility, measureCounts } from '../../harness/gesture-timing'
 
 const busyFor = (ms: number) => {
   const end = performance.now() + ms
@@ -226,5 +226,10 @@ describe('gesture statistics and stock', () => {
     expect(commitTableText(rows)[1]).toBe('  1. #1 act send sendMessage | +10 ms | 21 ms | 500 chars written | before done')
     expect(commitRows(t.filter((e) => e.name !== 'gesture.done'))[0]!.beforeDone).toBeNull()
     expect(commitTableText([])).toEqual(['store commits: none'])
+  })
+
+  it('the phases shown at visible, most frequent first; none without', () => {
+    expect(phaseTally(['committing', 'submitted', 'committing'])).toBe('committing 2, submitted 1')
+    expect(phaseTally([])).toBeNull()
   })
 })

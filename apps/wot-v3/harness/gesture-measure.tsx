@@ -6,7 +6,8 @@
 // each (as far as there are contacts). Per gesture: the time to its result, the longest block of the main
 // thread meanwhile (the largest gap between two turns of a zero-delay ticker), and what the adapter of A
 // did (perf.ts: counters and spans) until the result and until the phones came to rest; for the code also
-// the time until the real QR component is on screen. The loopback devices of the harness
+// the time until the real QR component is on screen, for the message the time until it shows in A's real
+// conversation screen, sent from its composer (send-visible.tsx). The loopback devices of the harness
 // (harness/loopback.ts): the real adapter and the real library; A on the browser's IndexedDB (`idb=real`,
 // in databases of its own under a prefix of the run, deleted after it; harness/measure-scope.ts) or the
 // in-memory one (`idb=fake`), the others always in memory.
@@ -17,7 +18,8 @@ import { createRoot } from 'react-dom/client'
 import { flushSync } from 'react-dom'
 import { generateMnemonic } from '@scure/bip39'
 import { wordlist } from '@scure/bip39/wordlists/english.js'
-import type { ContactId } from '../src/port'
+import type { ContactId, ConversationKey } from '../src/port'
+import { conversationScreen, frame } from './send-visible'
 import { virtualClock } from '../src/platform/fake'
 import { webClipboard, webClock } from '../src/platform/web'
 import { QrCode } from '../src/ui/components'
@@ -25,7 +27,7 @@ import { LOOPBACK_PHRASES, loopbackDevice, meetOverCeremony, type LoopbackDevice
 import { mediatorDouble, phoneNet } from './mediator-double'
 import { CARRIER_TICK_MS, createPerfProbe, type PerfSnapshot } from '../src/adapters/rltp'
 import { measureScope } from './measure-scope'
-import { measureCounts, breakdownText, commitRows, commitTableText, conversationStock, spreadText, stockProblems, succeeded, timed, timelineText, untilCalm, watchVisibility, type ConversationStock } from './gesture-timing'
+import { measureCounts, breakdownText, phaseTally, commitRows, commitTableText, conversationStock, spreadText, stockProblems, succeeded, timed, timelineText, untilCalm, watchVisibility, type ConversationStock } from './gesture-timing'
 
 /** the times a gesture is measured */
 const RUNS = 5
@@ -41,6 +43,8 @@ interface Run {
   /** the code only: until the QR component is on screen (two animation frames after it rendered; its
    *  removal afterwards not included) */
   readonly visible?: number
+  /** the message only: the delivery phase the conversation showed for it when it first appeared */
+  readonly visiblePhase?: string
   readonly atDone: PerfSnapshot
   readonly atRest: PerfSnapshot
 }
@@ -64,8 +68,6 @@ interface Outcome {
   readonly stock: string[]
   readonly gestures: readonly Gesture[]
 }
-
-const frame = () => new Promise<void>((r) => requestAnimationFrame(() => r()))
 
 /** `idb`: the factory of A (the run's scope of the browser's IndexedDB); the in-memory one when null */
 async function run(o: Options, idb: IDBFactory | null, view: HTMLElement, progress: (s: string) => void, track: (A: LoopbackDevice) => void): Promise<Outcome> {
@@ -181,8 +183,11 @@ async function run(o: Options, idb: IDBFactory | null, view: HTMLElement, progre
   const measure = async <T,>(
     label: string,
     to: ContactId | null,
-    fn: () => Promise<{ readonly ok: true; readonly value: T } | { readonly ok: false; readonly error: unknown }>,
+    fn: (start: number) => Promise<{ readonly ok: true; readonly value: T } | { readonly ok: false; readonly error: unknown }>,
     show?: (value: T) => Promise<() => void>,
+    /** a gesture whose screen shows it while it runs (the message): read after rest, its `visible` in
+     *  `performance.now()` time, and the phase shown then */
+    watched?: () => { visible?: number; phase?: string },
   ): Promise<Run> => {
     const where = to === null ? null : offline.has(to) ? 'offline' : 'online'
     label = `${label}${where === 'offline' ? ' (offline)' : ''}`
@@ -190,12 +195,13 @@ async function run(o: Options, idb: IDBFactory | null, view: HTMLElement, progre
     await settle()
     probe.reset()
     probe.mark('gesture.start', label)
-    const at: { done?: PerfSnapshot; ms?: number; visible?: number; remove?: () => void } = {}
+    const at: { done?: PerfSnapshot; ms?: number; visible?: number; start?: number; remove?: () => void } = {}
     let r: Awaited<ReturnType<typeof timed<Awaited<ReturnType<typeof fn>>>>>
     try {
       r = await timed(async () => {
         const start = performance.now()
-        const result = await fn()
+        at.start = start
+        const result = await fn(start)
         at.ms = performance.now() - start
         probe.mark('gesture.done', result.ok ? 'ok' : 'failed')
         at.done = probe.snapshot()
@@ -211,7 +217,10 @@ async function run(o: Options, idb: IDBFactory | null, view: HTMLElement, progre
     succeeded(r.value, label)
     await settle()
     probe.mark('gesture.rest')
-    return { label, where, ms: at.ms!, block: r.block, ...(at.visible === undefined ? {} : { visible: at.visible }), atDone: at.done!, atRest: probe.snapshot() }
+    const w = watched?.()
+    if (watched && w?.visible === undefined) throw new Error(`${label}: the message never showed in the conversation`)
+    if (w?.visible !== undefined) at.visible = w.visible - at.start!
+    return { label, where, ms: at.ms!, block: r.block, ...(at.visible === undefined ? {} : { visible: at.visible }), ...(w?.phase === undefined ? {} : { visiblePhase: w.phase }), atDone: at.done!, atRest: probe.snapshot() }
   }
   // the real component in a container of the page, then two frames: the code is painted. Returns its
   // removal, which the measurement runs after taking the time
@@ -237,14 +246,29 @@ async function run(o: Options, idb: IDBFactory | null, view: HTMLElement, progre
   const trustRuns: Run[] = []
   for (const [i, t] of targets.entries()) trustRuns.push(await measure(`give trust #${i + 1}`, t.id, () => A.port.trust.giveTrust(t.id).done))
   const sendRuns: Run[] = []
-  for (const [i, t] of targets.entries()) sendRuns.push(await measure(`send message #${i + 1}`, t.id, () => A.port.trust.send(`c:${t.id}`, 'one more', `last-${i}`).done))
+  // the message as a person sends it: the real conversation screen of A, the text typed into its composer, the
+  // send button tapped (useDraft, as in the app); `visible` when the new text is in the thread and two frames
+  // passed, the phase shown then, and each change of the shown phase on the timeline until rest
+  for (const [i, t] of targets.entries()) {
+    // a minute later than what came before, as a person writes (its effects settle before the measurement):
+    // own messages of the same millisecond have no fixed order in the thread, and the delivery line stands
+    // under the last of a run
+    clock.advance(60_000)
+    const text = `measured message ${i + 1} ${Math.random().toString(36).slice(2, 8)}`
+    const screen = await conversationScreen(A, `c:${t.id}` as ConversationKey, view, text, probe)
+    try {
+      sendRuns.push(await measure(`send message #${i + 1}`, t.id, () => screen.tap(), undefined, screen.seen))
+    } finally {
+      screen.remove()
+    }
+  }
   return {
     setupMs,
     stock,
     gestures: [
       { name: 'show code', note: 'until the result, and until the real QR component is on screen (visible)', runs: showRuns },
       { name: 'give trust', note: 'until the result only: no screen of the app is rendered here', runs: trustRuns },
-      { name: 'send message', note: 'until the result only: no screen of the app is rendered here', runs: sendRuns },
+      { name: 'send message', note: 'until the result, and until the new message shows in the real conversation screen (visible), sent from its composer', runs: sendRuns },
     ],
   }
 }
@@ -280,6 +304,7 @@ async function runAndClean(o: Options, view: HTMLElement, progress: (s: string) 
 }
 
 const ms = (x: number) => `${Math.round(x)} ms`
+const visibleText = (x: Run) => (x.visible === undefined ? '' : `, visible ${ms(x.visible)}${x.visiblePhase === undefined ? '' : ` (shown: ${x.visiblePhase})`}`)
 
 export function resultText(
   r: { outcome: Outcome; cleanup: readonly string[] },
@@ -307,7 +332,9 @@ export function resultText(
       if (block) lines.push(`  ${head}longest block ${block}`)
     }
     const first = g.runs[0]
-    if (first) lines.push(`  first run (${first.label}): done ${ms(first.ms)}${first.visible === undefined ? '' : `, visible ${ms(first.visible)}`}, longest block ${ms(first.block)}`)
+    const phases = phaseTally(g.runs.flatMap((x) => (x.visiblePhase === undefined ? [] : [x.visiblePhase])))
+    if (phases) lines.push(`  phase shown at visible: ${phases}`)
+    if (first) lines.push(`  first run (${first.label}): done ${ms(first.ms)}${visibleText(first)}, longest block ${ms(first.block)}`)
   }
   lines.push(
     '',
@@ -316,7 +343,7 @@ export function resultText(
   )
   for (const g of outcome.gestures)
     for (const x of g.runs) {
-      lines.push(`${x.label}: done ${ms(x.ms)}${x.visible === undefined ? '' : `, visible ${ms(x.visible)}`}, longest block ${ms(x.block)}`)
+      lines.push(`${x.label}: done ${ms(x.ms)}${visibleText(x)}, longest block ${ms(x.block)}`)
       for (const l of breakdownText(x.atDone)) lines.push(`  until done ${l}`)
       if (JSON.stringify([x.atRest.counts, x.atRest.spans]) === JSON.stringify([x.atDone.counts, x.atDone.spans])) lines.push('  until rest: nothing more')
       else for (const l of breakdownText(x.atRest)) lines.push(`  until rest ${l}`)
@@ -327,6 +354,7 @@ export function resultText(
     'call.start/call.end: a holder call through the write gate (#number, label; the end names the holder methods it called). Calls run side by side; the indent is the number of calls open, not the call an event belongs to.',
     'store.read/store.commit name the holder call whose step the library runs (its queue runs one step at a time, in the order the methods were called). holder.events: the events of a commit, by kind.',
     'sync.ask: who asked for a sync and whether it joined one already asked for; sync.queued.end: the serial queue reached it; sync.quiet: it waits until no holder call runs; sync.wait.end: it starts.',
+    'ui.message.shown: the new message is in the conversation screen (with the phase the model gives it); ui.message.visible: two frames later; ui.message.phase: each phase shown, from the screen\'s updates.',
   )
   for (const g of outcome.gestures) {
     const picked = g.runs.length > 1 ? [g.runs[0]!, g.runs[g.runs.length - 1]!] : g.runs

@@ -113,8 +113,13 @@ The result:
 - per gesture, online and offline runs apart: median, minimum, maximum and each value of `done` (time to the
   command's result), the longest block of the main thread, and for the code `visible`: until the real
   `QrCode` component rendered the code and two animation frames passed (its removal afterwards not
-  included). The first run of each gesture is named on its own. Trust and message have no screen here:
-  they are measured until `done`
+  included). For the message `visible` too: A's real conversation screen (`ConversationScreen` in the app's
+  providers, harness/send-visible.tsx) is open, the text is typed into its composer and the send button
+  tapped (the screen's `useDraft`, as in the app); `visible` is from the tap until the new text is in the
+  thread and two animation frames passed, with the delivery phase the conversation gave the message then
+  (`phase shown at visible`). Each send is a minute of the virtual clock after what came before (own
+  messages of the same millisecond have no fixed order in the thread). The first run of each gesture is
+  named on its own. Trust has no screen here: it is measured until `done`
 - per run what the adapter of A did (probe `src/adapters/rltp/perf.ts`), once until `done` and once until all
   phones came to rest (`done` included; `nothing more` when nothing followed).
   - Counters: `store.read`, `store.read.opened` (the blob decrypted, not served from the kept plain text),
@@ -144,7 +149,9 @@ The result:
   `sync.wait.end`, `sync.views`, `sync.take`); `finish.write`, `finish.sync`, `finish.after`; the
   transport (`transport.out` a document handed to the carrier, `transport.report` its answer,
   `transport.in` an envelope or a ceremony document coming in); every app-db write with the kinds it
-  writes (`intents:running`, `log:message`, `kv:clock`, …). Below the timelines of the message, each store
+  writes (`intents:running`, `log:message`, `kv:clock`, …); for the message `ui.message.shown` (the text is
+  in the thread), `ui.message.visible` (two frames later) and `ui.message.phase` (each phase shown, until
+  rest). Below the timelines of the message, each store
   commit with its holder call, its start and duration, and whether it started before or after `done`.
 
 Limits:
@@ -161,7 +168,9 @@ Limits:
   or can be scanned.
 - The longest gap of the ticker hints at a blocked main thread; it does not prove a single long task, nor
   whether the screen could be used.
-- Not measured: the app's screens for trust and message, a real mediator over a real network, a cold
+- The message's screen is the conversation alone (no shell, no navigation, no conversation list); its
+  phases on the timeline are read from the model at each update of the screen.
+- Not measured: the app's screen for trust, a real mediator over a real network, a cold
   start of the app.
 
 On a phone as for the unlock measurement: `pnpm dev`, `adb reverse tcp:5273 tcp:5273`, open
