@@ -5,12 +5,16 @@
 //   build: the page builds the stock (peers/msgs/pending), hands it over as a snapshot, which is written to
 //          --snapshot, and then measures on it (a direct measurement); the result text goes to --result
 //   load:  the page restores the snapshot from --snapshot (no build) and measures; result to --result
+//   grow:  the page restores --snapshot, A meets more phones until --peers contacts, the grown stock is written
+//          to --out (a build in several sessions, each saved), then it measures; result to --result
 //
 // Usage (a dev server of the harness target must be running, `VITE_TARGET=harness npx vite --port <port>`):
 //   node scripts/measure-gestures.mjs build --url http://localhost:<port> --peers 100 --msgs 5 --pending 5 \
 //        --snapshot <file.ndjson> --result <file.txt> [--idb real|fake] [--reads memory|row]
 //   node scripts/measure-gestures.mjs load --url http://localhost:<port> --snapshot <file.ndjson> \
 //        --result <file.txt> [--name <shown in the result>]
+//   node scripts/measure-gestures.mjs grow --url http://localhost:<port> --snapshot <in.ndjson> --peers 300 \
+//        --out <out.ndjson> --result <file.txt>
 //   env WOT_CHROME_PATH=<chromium binary> (otherwise Playwright's own Chromium); WOT_HEAP_MB (default 8192)
 //   for the tab's JavaScript heap limit
 //
@@ -32,9 +36,12 @@ const fail = (msg) => {
   console.error(msg)
   process.exit(2)
 }
-if (mode !== 'build' && mode !== 'load') fail('usage: measure-gestures.mjs build|load --url <dev server> --snapshot <file> --result <file> … (see the head of this file)')
+if (mode !== 'build' && mode !== 'load' && mode !== 'grow') fail('usage: measure-gestures.mjs build|load --url <dev server> --snapshot <file> --result <file> … (see the head of this file)')
 const url = opt('url')
 const snapshot = opt('snapshot')
+/** where a snapshot the page hands out is written: the input's place for a build, --out when growing */
+const outFile = mode === 'grow' ? opt('out') : snapshot
+if (mode === 'grow' && (!outFile || !opt('peers'))) fail('grow needs --peers <n> and --out <file>')
 const resultFile = opt('result')
 if (!url || !snapshot || !resultFile) fail('--url, --snapshot and --result are needed')
 
@@ -54,7 +61,13 @@ for (const k of ['idb', 'reads']) if (opt(k)) q.set(k, opt(k))
 if (mode === 'build') {
   for (const k of ['peers', 'msgs', 'pending']) if (opt(k)) q.set(k, opt(k))
   q.set('save', '1')
-} else q.set('stock', opt('name', basename(snapshot)))
+} else {
+  q.set('stock', opt('name', basename(snapshot)))
+  if (mode === 'grow') {
+    q.set('grow', opt('peers'))
+    q.set('save', '1')
+  }
+}
 
 const t0 = Date.now()
 const stamp = () => `${((Date.now() - t0) / 60000).toFixed(1)} min`
@@ -111,16 +124,17 @@ await page.goto(`${url}/harness.html?${q}`)
 page.on('framenavigated', (f) => {
   if (f === page.mainFrame()) crashed = 'the page reloaded during the run (a file the dev server serves changed?): its stock is lost; do not edit the checkout while a run lasts, or serve a build (`pnpm build:harness`, then `npx vite preview --outDir dist-harness`)'
 })
-let handled = false
+let handedOut = false
+let handedIn = false
 for (;;) {
   if (crashed) await finish(1, `Failed: ${crashed}\n`)
   const s = await status().catch((e) => ({ failed: `the page did not answer: ${e.message}` }))
   if (s.result) await finish(0, s.result)
   if (s.failed) await finish(1, `${s.failed}\n`)
-  if (!handled && s.out) {
-    handled = true
+  if (!handedOut && s.out) {
+    handedOut = true
     log('reading the snapshot')
-    const part = `${snapshot}.part`
+    const part = `${outFile}.part`
     const out = createWriteStream(part)
     let lines = 0
     let chars = 0
@@ -132,12 +146,12 @@ for (;;) {
       chars += line.length
     }
     await new Promise((r, j) => out.end((e) => (e ? j(e) : r())))
-    renameSync(part, snapshot)
+    renameSync(part, outFile)
     await page.evaluate(() => window.__wotStockOut.done())
-    log(`snapshot written to ${snapshot}: ${lines} lines, ${Math.round(chars / 2 ** 20)} MB`)
+    log(`snapshot written to ${outFile}: ${lines} lines, ${Math.round(chars / 2 ** 20)} MB`)
   }
-  if (!handled && s.in) {
-    handled = true
+  if (!handedIn && s.in) {
+    handedIn = true
     log(`handing over ${snapshot}`)
     const rl = createInterface({ input: createReadStream(snapshot), crlfDelay: Infinity })
     let lines = 0

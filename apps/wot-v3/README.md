@@ -222,7 +222,16 @@ WOT_CHROME_PATH=<chromium> node scripts/measure-gestures.mjs load --url http://l
 ```
 
 `build` writes the snapshot (to `<file>.part`, renamed when complete) and then the result of measuring on the
-stock it built; `load` measures on a snapshot. Keep snapshots outside the repository (a stock of 100
+stock it built; `load` measures on a snapshot. `grow` builds a stock in several sessions: the page restores a
+snapshot, A meets more phones until it has `--peers` contacts (`grow=<n>` on the page), the grown stock is
+written to `--out` and measured. The offline contacts and their open messages stay the snapshot's: in a grown
+stock they are among the oldest contacts and were written to before the later meetings, which the counts of
+the stock check do not see. Each session is saved, so a crash loses one session, not the stock:
+
+```sh
+node scripts/measure-gestures.mjs grow --url http://localhost:5391 --snapshot <dir>/stock-100.ndjson \
+  --peers 200 --out <dir>/stock-200.ndjson --result <dir>/result-200.txt
+``` Keep snapshots outside the repository (a stock of 100
 contacts is tens of MB). The driver passes the app commit (`+changes` when the checkout differs) and the
 library version to the page. Limits of a long build:
 

@@ -17,6 +17,7 @@
 // Copies the result as text. Parameters: `peers` (default 8), `msgs` (default 10), `pending` (default 0),
 // `idb` (default real), `reads` (default memory; `row`), `save=1` (hand the built stock to the driver as a
 // snapshot before measuring), `stock=<name>` (measure on a snapshot the driver hands over, no build),
+// `grow=<n>` (with `stock`: A meets more phones until it has n contacts, then as after a build),
 // `build` and `lib` (the app commit and library version a snapshot's header names). Snapshots:
 // harness/stock-snapshot.ts; the driver: scripts/measure-gestures.mjs.
 import { useEffect, useMemo, useState } from 'react'
@@ -78,6 +79,9 @@ export interface Options {
   readonly save?: boolean
   /** measure on the stock of a snapshot the driver hands over, named so; no build */
   readonly stock?: string | null
+  /** with `stock`: A first meets more phones until it has this many contacts (a stock built in several
+   *  sessions: each saved, the next grown from it) */
+  readonly grow?: number
   /** the app commit (the page's `build` parameter) and the library version (`lib`), for a snapshot's header */
   readonly build?: string
   readonly lib?: string
@@ -226,43 +230,51 @@ export function checkStock(A: LoopbackDevice, o: Pick<Options, 'peers' | 'msgs' 
   return { counts, lines }
 }
 
+type Met = { index: number; id: ContactId; phone: LoopbackDevice | null; offline: boolean; seed: number }
+
+/** A meets the `i`th phone over the ceremony, and messages go both ways, `o.msgs` each */
+async function meet(w: World, A: LoopbackDevice, i: number, o: Options): Promise<Met & { phone: LoopbackDevice }> {
+  const { clock, settle } = w
+  const P = await w.make(`P${i}`, generateMnemonic(wordlist), peerSeed(i))
+  const { bAtA, aAtB } = await meetOverCeremony(A, P, settle)
+  // the relationship carries messages once each side's first document arrived over the carrier, on its ticks
+  for (let t = 0; t < 3; t++) {
+    clock.advance(CARRIER_TICK_MS)
+    await settle()
+  }
+  for (let m = 0; m < o.msgs; m++) {
+    succeeded(await A.port.trust.send(`c:${bAtA}`, `hello ${m} from A`, `d-${i}-${m}`).done, `A's message ${m} to P${i}`)
+    succeeded(await P.port.trust.send(`c:${aAtB}`, `hello ${m} back`, `e-${i}-${m}`).done, `P${i}'s message ${m} to A`)
+  }
+  await settle()
+  return { index: i, id: bAtA, phone: P, offline: false, seed: peerSeed(i) }
+}
+
 /** Builds the stock: A meets `peers` phones over the ceremony, messages go both ways, the first `pending`
  *  go offline and A writes to them. Returns A, the phones met (all still in the world) and what a snapshot
  *  keeps. */
 async function build(w: World, o: Options, idb: IDBFactory | null, progress: (s: string) => void, track: (A: LoopbackDevice) => void) {
-  const { clock, settle } = w
   // A is the measured phone: its probe, and with idb=real the run's scope of the browser's IndexedDB.
   // Its databases are its own (a fresh in-memory IndexedDB, or names under the run's prefix that no one
   // else opens), so it may answer reads from memory as the app does under the Web Lock
   const A = await w.make('A', LOOPBACK_PHRASES[0], SEED_A, { measured: { exclusive: o.memoryReads }, ...(idb ? { idb } : {}) })
   track(A)
-  const peersOf: { index: number; id: ContactId; phone: LoopbackDevice; offline: boolean; seed: number }[] = []
+  const peersOf: Met[] = []
   for (let i = 0; i < o.peers; i++) {
     progress(`meeting ${i + 1} of ${o.peers}`)
-    const P = await w.make(`P${i}`, generateMnemonic(wordlist), peerSeed(i))
-    const { bAtA, aAtB } = await meetOverCeremony(A, P, settle)
-    peersOf.push({ index: i, id: bAtA, phone: P, offline: false, seed: peerSeed(i) })
-    // the relationship carries messages once each side's first document arrived over the carrier, on its ticks
-    for (let t = 0; t < 3; t++) {
-      clock.advance(CARRIER_TICK_MS)
-      await settle()
-    }
-    for (let m = 0; m < o.msgs; m++) {
-      succeeded(await A.port.trust.send(`c:${bAtA}`, `hello ${m} from A`, `d-${i}-${m}`).done, `A's message ${m} to P${i}`)
-      succeeded(await P.port.trust.send(`c:${aAtB}`, `hello ${m} back`, `e-${i}-${m}`).done, `P${i}'s message ${m} to A`)
-    }
-    await settle()
+    peersOf.push(await meet(w, A, i, o))
   }
   // the first `pending` people go offline; A's messages to them stay at the mediator, undelivered
   const open: string[] = []
   for (const p of peersOf.slice(0, o.pending)) {
-    progress(`writing to ${p.phone.id} offline`)
-    w.nets.get(p.phone)!.setOnline(false)
-    p.phone.platform.network.set('offline')
+    const phone = p.phone!
+    progress(`writing to ${phone.id} offline`)
+    w.nets.get(phone)!.setOnline(false)
+    phone.platform.network.set('offline')
     p.offline = true
-    for (let m = 0; m < PENDING_MSGS; m++) open.push(succeeded(await A.port.trust.send(`c:${p.id}`, `pending ${m} from A`, `p-${p.phone.id}-${m}`).done, `A's message ${m} to ${p.phone.id} (offline)`).messageId)
+    for (let m = 0; m < PENDING_MSGS; m++) open.push(succeeded(await A.port.trust.send(`c:${p.id}`, `pending ${m} from A`, `p-${phone.id}-${m}`).done, `A's message ${m} to ${phone.id} (offline)`).messageId)
   }
-  await settle()
+  await w.settle()
   const meta: StockMeta = { peers: peersOf.map(({ index, id, offline, seed }) => ({ index, id, offline, seed })), open, seedA: SEED_A }
   return { A, peersOf, meta }
 }
@@ -355,15 +367,6 @@ async function run(o: Options, idb: IDBFactory | null, view: HTMLElement, progre
   if (!globalThis.crypto?.subtle) throw new Error('no WebCrypto here: open the page over https or as localhost (see README)')
   const probe = createPerfProbe()
   const t0 = performance.now()
-  let w: World
-  let meta: StockMeta
-  let setupMs: number
-  let source: string[]
-  let expected: { contacts: number; conversations: number; openOut: number; pendingOut: number | null } | null = null
-  let stateChars: number | null
-  let A: LoopbackDevice
-  /** the phones the gestures go to that are online: kept, reopened as A is; the others leave the run */
-  let live: { index: number; phone: LoopbackDevice }[]
   if (o.stock) {
     // the stock of a snapshot: A's databases into the run's scope (or a fresh in-memory IndexedDB), each
     // kept phone's into a fresh in-memory one; the clock and the mediator double as they were
@@ -373,58 +376,73 @@ async function run(o: Options, idb: IDBFactory | null, view: HTMLElement, progre
       progress,
     )
     const h = restored.header
+    if (o.grow !== undefined && o.grow <= h.peers) throw new Error(`grow=${o.grow}: the snapshot has ${h.peers} contacts already`)
     // the counts are the snapshot's
     o = { ...o, peers: h.peers, msgs: h.msgs, pending: h.pending }
     const restoreMs = performance.now() - t0
-    const clock = virtualClock(restored.clock, 'UTC')
-    w = world(mediatorDouble(DOUBLE_DID, () => Date.now(), { restore: restored.mediator, log: false }), clock, probe)
-    meta = restored.meta
-    setupMs = h.setupMs
-    stateChars = h.stateChars
-    expected = h.check
-    source = [
+    const w = world(mediatorDouble(DOUBLE_DID, () => Date.now(), { restore: restored.mediator, log: false }), virtualClock(restored.clock, 'UTC'), probe)
+    const source = [
       `stock: from the snapshot ${o.stock}, built ${h.at} in ${(h.setupMs / 1000).toFixed(1)} s (app ${h.build || 'unknown'}, library ${h.lib || 'unknown'}, holder codec ${h.codec}); restored here in ${(restoreMs / 1000).toFixed(1)} s`,
       ...(restored.note ? [restored.note] : []),
     ]
     progress('reopening the contacts the gestures go to')
-    live = []
+    const live: { index: number; phone: LoopbackDevice }[] = []
     for (const d of restored.devices) {
       if (d.owner === 'A') continue
-      const index = Number(d.owner.slice(1))
       const phone = await w.make(d.owner, '', d.seed, { idb: d.idb, existing: { device: d.device, entropyUsed: d.entropy } })
-      live.push({ index, phone })
+      live.push({ index: Number(d.owner.slice(1)), phone })
     }
     await w.settle()
     const a = restored.devices.find((d) => d.owner === 'A')
     if (!a) throw new Error('the snapshot keeps no device A')
     progress('cold open of A')
     const opened = await coldOpen(w, o, { device: a.device, entropyUsed: a.entropy }, idbA)
-    A = opened.A
-    track(A)
-    return measureOn(w, o, A, meta, live, view, progress, { source, setupMs, stateChars, expected, open: opened.open })
+    track(opened.A)
+    if (o.grow === undefined) return measureOn(w, o, opened.A, restored.meta, live, view, progress, { source, setupMs: h.setupMs, stateChars: h.stateChars, expected: h.check, open: opened.open })
+    // the stock grows: A meets more phones, as in a build; the contacts already offline stay so
+    checkStock(opened.A, o, restored.meta, probe)
+    const t1 = performance.now()
+    const peersOf: Met[] = restored.meta.peers.map((p) => ({ ...p, id: p.id as ContactId, phone: live.find((l) => l.index === p.index)?.phone ?? null }))
+    for (let i = h.peers; i < o.grow; i++) {
+      progress(`meeting ${i + 1} of ${o.grow}`)
+      peersOf.push(await meet(w, opened.A, i, o))
+    }
+    await w.settle()
+    const grownMs = performance.now() - t1
+    o = { ...o, peers: o.grow }
+    const meta: StockMeta = { ...restored.meta, peers: peersOf.map(({ index, id, offline, seed }) => ({ index, id, offline, seed })) }
+    source.push(`stock grown here from ${h.peers} to ${o.peers} contacts in ${(grownMs / 1000).toFixed(1)} s (the ${h.pending} offline ones and their open messages are the snapshot's)`)
+    return closeAndMeasure(w, o, opened.A, peersOf, meta, h.setupMs + grownMs, source, view, progress, track)
   }
   // the stock built in this run
-  const clock = virtualClock(Date.now(), 'UTC')
   // no logs of every frame: a build of hundreds of contacts would keep a copy of each in memory
-  w = world(mediatorDouble(DOUBLE_DID, () => Date.now(), { log: false }), clock, probe)
+  const w = world(mediatorDouble(DOUBLE_DID, () => Date.now(), { log: false }), virtualClock(Date.now(), 'UTC'), probe)
   const built = await build(w, o, idb, progress, track)
-  setupMs = performance.now() - t0
-  meta = built.meta
-  stateChars = probe.snapshot().last['store.commit.chars'] ?? null
-  const before = checkStock(built.A, o, meta, probe)
-  source = [`stock: built in this run, setup ${(setupMs / 1000).toFixed(1)} s`]
-  // Every phone closes (locked, as when the app is closed); only the contacts the gestures go to that are
-  // online stay in the run, reopened; A is reopened cold. A snapshot keeps exactly these: the measurement
-  // from here on is the same whether the stock was built now or restored
+  const setupMs = performance.now() - t0
+  return closeAndMeasure(w, o, built.A, built.peersOf, built.meta, setupMs, [`stock: built in this run, setup ${(setupMs / 1000).toFixed(1)} s`], view, progress, track)
+}
+
+/** After a build: the stock check on A as it built; every phone closes (locked, as when the app is closed);
+ *  only the contacts the gestures go to that are online stay in the run, reopened; A is reopened cold. A
+ *  snapshot (`save`) keeps exactly these, taken while all are closed: the measurement from here on is the
+ *  same whether the stock was built now or restored. */
+async function closeAndMeasure(w: World, o: Options, builtA: LoopbackDevice, peersOf: readonly Met[], meta: StockMeta, setupMs: number, source: string[], view: HTMLElement, progress: (s: string) => void, track: (A: LoopbackDevice) => void): Promise<Outcome> {
+  const { probe } = w
+  const stateChars = probe.snapshot().last['store.commit.chars'] ?? null
+  const before = checkStock(builtA, o, meta, probe)
   progress('closing the phones')
-  const keep = new Set(targetsOf(built.peersOf).filter((p) => !p.offline).map((p) => p.index))
-  for (const p of [built.A, ...built.peersOf.map((x) => x.phone)]) await p.port.runtime.lock('user')
+  const keep = new Set(targetsOf(peersOf).filter((p) => !p.offline).map((p) => p.index))
+  const phones = peersOf.flatMap((p) => (p.phone ? [p.phone] : []))
+  for (const p of [builtA, ...phones]) await p.port.runtime.lock('user')
   await w.settle()
-  for (const p of built.peersOf) w.retire(p.phone)
-  w.retire(built.A)
-  const kept = built.peersOf.filter((p) => keep.has(p.index))
+  for (const p of phones) w.retire(p)
+  w.retire(builtA)
+  const kept = peersOf.filter((p) => keep.has(p.index)).map((p) => {
+    if (!p.phone) throw new Error(`the contact P${p.index} the gestures go to is not in the run`)
+    return { ...p, phone: p.phone }
+  })
   if (o.save) {
-    const devices = [built.A, ...kept.map((p) => p.phone)].map((d) => ({
+    const devices = [builtA, ...kept.map((p) => p.phone)].map((d) => ({
       owner: d.id,
       seed: d.seed,
       entropy: d.entropyUsed(),
@@ -445,18 +463,17 @@ async function run(o: Options, idb: IDBFactory | null, view: HTMLElement, progre
       at: new Date().toISOString(),
       userAgent: navigator.userAgent,
     }
-    await handOut(snapshotLines<StockMeta>(header, { clock: clock.now(), mediator: w.med.dump(), meta }, devices), progress)
+    await handOut(snapshotLines<StockMeta>(header, { clock: w.clock.now(), mediator: w.med.dump(), meta }, devices), progress)
     source.push('stock handed to the driver as a snapshot before measuring')
   }
   progress('reopening the contacts the gestures go to')
-  live = []
+  const live: { index: number; phone: LoopbackDevice }[] = []
   for (const p of kept) live.push({ index: p.index, phone: await w.make(p.phone.id, '', p.seed, { idb: p.phone.idb, existing: { device: p.phone.device, entropyUsed: p.phone.entropyUsed() } }) })
   await w.settle()
   progress('cold open of A')
-  const opened = await coldOpen(w, o, { device: built.A.device, entropyUsed: built.A.entropyUsed() }, built.A.idb)
-  A = opened.A
-  track(A)
-  return measureOn(w, o, A, meta, live, view, progress, { source, setupMs, stateChars, expected: before.counts, open: opened.open })
+  const opened = await coldOpen(w, o, { device: builtA.device, entropyUsed: builtA.entropyUsed() }, builtA.idb)
+  track(opened.A)
+  return measureOn(w, o, opened.A, meta, live, view, progress, { source, setupMs, stateChars, expected: before.counts, open: opened.open })
 }
 
 /** The stock check on the reopened A, then the three gestures. */
@@ -714,7 +731,12 @@ export function GestureMeasure() {
     }
     let cancelled = false
     const stock = q.get('stock')
-    const o: Options = { peers, msgs, pending, realIdb, memoryReads, save: q.get('save') === '1', stock: stock === null || stock === '' ? null : stock, build: q.get('build') ?? '', lib: q.get('lib') ?? '' }
+    const grow = q.get('grow')
+    if (grow !== null && (!/^\d+$/.test(grow) || Number(grow) < 1 || Number(grow) > 2000 || !stock)) {
+      setState({ name: 'failed', reason: `grow=${grow}: a whole number from 1 to 2000 is expected, with stock=<name>` })
+      return
+    }
+    const o: Options = { peers, msgs, pending, realIdb, memoryReads, save: q.get('save') === '1', stock: stock === null || stock === '' ? null : stock, ...(grow === null ? {} : { grow: Number(grow) }), build: q.get('build') ?? '', lib: q.get('lib') ?? '' }
     const env = { ...o, userAgent: navigator.userAgent, cores: navigator.hardwareConcurrency, at: new Date().toISOString(), build: q.get('build') ?? '' }
     // a hidden page is throttled: the screen is kept on while the run lasts, and a run during which the
     // page was hidden anyway is reported as not valid instead of showing its numbers
