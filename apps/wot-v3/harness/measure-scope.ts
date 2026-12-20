@@ -15,7 +15,7 @@ export const STALE_AFTER_MS = 60 * 60 * 1000
 /** A database a measurement run made, by its whole name: the prefix as `measureScope` writes it (the time in
  *  base 36, eight hex digits of salt) and one of the two databases the adapter opens under it for a namespace
  *  of the identity runtime (`n` and sixteen hex digits). Anything else under `wot-measure-` is not ours. */
-const OWN_NAME = /^wot-measure-([0-9a-z]{8,9})-[0-9a-f]{8}-wot-v3-(?:holder|app)-n[0-9a-f]{16}$/
+const OWN_NAME = /^(wot-measure-([0-9a-z]{8,9})-[0-9a-f]{8}-)wot-v3-(?:holder|app)-n[0-9a-f]{16}$/
 /** no measurement run is older than this page (December 2026): an earlier time in a name is no time of ours */
 const FIRST_RUN_MS = Date.UTC(2026, 11, 1)
 
@@ -23,9 +23,32 @@ const FIRST_RUN_MS = Date.UTC(2026, 11, 1)
 export function runTimeOf(name: string, now: number): number | null {
   const m = OWN_NAME.exec(name)
   if (!m) return null
-  const at = parseInt(m[1]!, 36)
+  const at = parseInt(m[2]!, 36)
   // the canonical writing of a plausible time only: a base-36 word that merely parses is no time
-  return at.toString(36) === m[1] && at >= FIRST_RUN_MS && at <= now ? at : null
+  return at.toString(36) === m[2] && at >= FIRST_RUN_MS && at <= now ? at : null
+}
+
+/** the run prefix of a measurement run's database name, or null */
+function prefixOf(name: string): string | null {
+  return OWN_NAME.exec(name)?.[1] ?? null
+}
+
+/** The Web Locks of the origin, where the browser has them. A run holds a lock named by its prefix for as
+ *  long as it lives (a build of a large stock may take hours): another run's sweep never deletes the
+ *  databases of a run that is still alive, however old its prefix. */
+interface Locks {
+  request(name: string, opts: { mode: 'shared' | 'exclusive' }, fn: () => Promise<void>): Promise<void>
+  query(): Promise<{ held?: { name?: string }[] }>
+}
+const locksOf = (): Locks | null => ((globalThis.navigator as { locks?: Locks } | undefined)?.locks ?? null)
+
+async function heldNames(locks: Locks | null): Promise<Set<string> | null> {
+  if (!locks) return null
+  try {
+    return new Set(((await locks.query()).held ?? []).flatMap((l) => (l.name ? [l.name] : [])))
+  } catch {
+    return null
+  }
 }
 
 export interface MeasureScope {
@@ -36,7 +59,9 @@ export interface MeasureScope {
   /** deletes this run's databases (the listed ones under its prefix and every one it opened, also
    *  where the browser cannot list), then the leftovers of measurement runs older than
    *  STALE_AFTER_MS; each with its result */
-  clean(ms: number): Promise<{ own: { name: string; result: string }[]; stale: { name: string; result: string }[] }>
+  clean(ms: number): Promise<{ own: { name: string; result: string }[]; stale: { name: string; result: string }[]; alive: string[] }>
+  /** ends the run's lock (after clean; also when the page goes away the browser ends it) */
+  release(): void
 }
 
 function randomHex(): string {
@@ -54,9 +79,15 @@ async function listed(origin: IDBFactory): Promise<string[] | null> {
   }
 }
 
-export function measureScope(origin: IDBFactory, opts: { now?: number; random?: string } = {}): MeasureScope {
+export function measureScope(origin: IDBFactory, opts: { now?: number; random?: string; locks?: Locks | null } = {}): MeasureScope {
   const now = opts.now ?? Date.now()
   const prefix = `${MEASURE_PREFIX}${now.toString(36)}-${opts.random ?? randomHex()}-`
+  const locks = opts.locks === undefined ? locksOf() : opts.locks
+  let release: () => void = () => undefined
+  if (locks) {
+    const ended = new Promise<void>((r) => (release = r))
+    void locks.request(prefix, { mode: 'exclusive' }, () => ended).catch(() => undefined)
+  }
   /** every name the run opened, with the prefix: the cleanup where the browser cannot list */
   const opened = new Set<string>()
   const idb = {
@@ -80,12 +111,21 @@ export function measureScope(origin: IDBFactory, opts: { now?: number; random?: 
     async clean(ms) {
       const all = await listed(origin)
       const own = new Set([...(all ?? []).filter((n) => n.startsWith(prefix)), ...opened])
+      const held = await heldNames(locks)
+      const alive: string[] = []
       const stale = (all ?? []).filter((n) => {
         if (n.startsWith(prefix)) return false
         const at = runTimeOf(n, now)
-        return at !== null && now - at > STALE_AFTER_MS
+        if (at === null || now - at <= STALE_AFTER_MS) return false
+        // an older run still alive (its lock held): not a leftover
+        if (held?.has(prefixOf(n) ?? '')) {
+          alive.push(n)
+          return false
+        }
+        return true
       })
-      return { own: await deleteDatabases(origin, [...own], ms), stale: await deleteDatabases(origin, stale, ms) }
+      return { own: await deleteDatabases(origin, [...own], ms), stale: await deleteDatabases(origin, stale, ms), alive }
     },
+    release: () => release(),
   }
 }

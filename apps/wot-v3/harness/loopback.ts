@@ -11,7 +11,7 @@ import type { DeviceTimers } from '../src/adapters/rltp/transport'
 import type { ContactId, IdentityNs, Mnemonic, Secret } from '../src/port'
 import { secret } from '../src/port'
 import { createFakePlatform, fakeDevice, fakeEntropy, fakeIdentityPlatform, type FakeDevice, type VirtualClock } from '../src/platform/fake'
-import type { Language } from '../src/platform/ports'
+import type { EntropyPort, Language } from '../src/platform/ports'
 import { webDatabases } from '../src/platform/web/identity'
 
 /** Public BIP-39 test phrases (vectors), one per loopback person. Never real secrets. */
@@ -33,6 +33,50 @@ export interface LoopbackDevice {
   readonly platform: ReturnType<typeof createFakePlatform>
   readonly device: FakeDevice
   readonly faults: RltpFaults
+  /** the IndexedDB factory the device writes to */
+  readonly idb: IDBFactory
+  /** the seed of its deterministic entropy */
+  readonly seed: number
+  /** how far its deterministic entropy has run (bytes taken): a device reopened on its databases
+   *  continues there, so it never repeats a value it already handed out */
+  entropyUsed(): EntropyUsed
+}
+
+/** the bytes taken from a device's two deterministic entropy sources */
+export interface EntropyUsed {
+  readonly identity: number
+  readonly platform: number
+}
+
+/** the most bytes a device's entropy is taken to have run: far beyond any stock (a few KB per contact),
+ *  and a skip of it still ends within seconds */
+export const ENTROPY_MAX = 1 << 28
+
+/** why `x` is no position of a device's entropy (a whole number of bytes from 0 to ENTROPY_MAX), or null */
+export function entropyPositionProblem(x: unknown): string | null {
+  return typeof x === 'number' && Number.isSafeInteger(x) && x >= 0 && x <= ENTROPY_MAX ? null : `${JSON.stringify(x) ?? String(x)} is no entropy position (a whole number from 0 to ${ENTROPY_MAX})`
+}
+
+/** fakeEntropy(seed) that counts the bytes it hands out and starts after `skip` of them (uuid() takes
+ *  16), so a device reopened later continues the sequence where it stood */
+export function countedEntropy(seed: number, skip = 0): EntropyPort & { used(): number } {
+  const problem = entropyPositionProblem(skip)
+  if (problem) throw new Error(`entropy of seed ${seed}: ${problem}`)
+  const inner = fakeEntropy(seed)
+  // the sequence is byte by byte: skipping n bytes is taking them
+  for (let left = skip; left > 0; left -= 65536) inner.bytes(Math.min(left, 65536))
+  let used = skip
+  return {
+    bytes(n) {
+      used += n
+      return inner.bytes(n)
+    },
+    uuid() {
+      used += 16
+      return inner.uuid()
+    },
+    used: () => used,
+  }
 }
 
 export { memoryCarrier, type MemoryCarrier }
@@ -101,10 +145,16 @@ export async function loopbackDevice(opts: {
    *  (store-idb.ts). Only for a device that alone opens its databases (its own IndexedDB, or a scope of
    *  names no one else opens: the gesture measurement); default false, a row check per read */
   exclusive?: boolean
+  /** reopen an identity set up before instead of setting one up: its simulated device (vault, prefs,
+   *  keystore) and how far its entropy ran; `idb` must hold its databases. The runtime boots, the vault
+   *  opens with the harness passphrase and the holder opens, as the app does at a cold start */
+  existing?: { readonly device: FakeDevice; readonly entropyUsed: EntropyUsed }
 }): Promise<LoopbackDevice> {
-  const device = fakeDevice()
-  const entropy = fakeEntropy(opts.seed)
-  const platform = createFakePlatform({ clock: opts.clock, device, seed: opts.seed + 1, ...(opts.language ? { language: opts.language } : {}) })
+  const device = opts.existing?.device ?? fakeDevice()
+  const entropy = countedEntropy(opts.seed, opts.existing?.entropyUsed.identity ?? 0)
+  const platformEntropy = countedEntropy(opts.seed + 1, opts.existing?.entropyUsed.platform ?? 0)
+  const platform = { ...createFakePlatform({ clock: opts.clock, device, seed: opts.seed + 1, ...(opts.language ? { language: opts.language } : {}) }), entropy: platformEntropy }
+  const entropyUsed = (): EntropyUsed => ({ identity: entropy.used(), platform: platformEntropy.used() })
   // the wipe deletes and verifies the databases the adapter really writes (review 420 R8-3)
   const idb = opts.idb ?? new IDBFactory()
   const identity = fakeIdentityPlatform(device, { clock: opts.clock, entropy, databases: webDatabases(idb) })
@@ -128,6 +178,16 @@ export async function loopbackDevice(opts: {
   })
   const rt = port.runtime
   await rt.boot()
+  if (opts.existing) {
+    // the cold start: the identity the vault names as active, unlocked with the harness passphrase
+    const u = await rt.unlock.passphrase(secret(LOOPBACK_PASSPHRASE))
+    if (!u.ok) throw new Error(`loopback: reopening ${opts.id}: the vault did not open (${JSON.stringify(u.error)})`)
+    const o = await rt.unlock.open()
+    if (!o.ok) throw new Error(`loopback: reopening ${opts.id}: the holder did not open (${JSON.stringify(o.error)})`)
+    const ns = device.vault.stores.meta.get('active')
+    if (typeof ns !== 'string') throw new Error(`loopback: reopening ${opts.id}: no active identity`)
+    return { id: opts.id, ns: ns as IdentityNs, port, platform, device, faults, idb, seed: opts.seed, entropyUsed }
+  }
   const r = await rt.setup.reserve('setup', 'passphrase')
   if (!r.ok) throw new Error('loopback: reserve')
   const ns: IdentityNs = r.value.ns
@@ -142,7 +202,7 @@ export async function loopbackDevice(opts: {
   if (!i.ok) throw new Error('loopback: init')
   const a = await rt.setup.activate(ns)
   if (!a.ok) throw new Error('loopback: activate')
-  return { id: opts.id, ns, port, platform, device, faults }
+  return { id: opts.id, ns, port, platform, device, faults, idb, seed: opts.seed, entropyUsed }
 }
 
 /** Two phones meet in the connection ceremony (shared-connect; the phones were made with

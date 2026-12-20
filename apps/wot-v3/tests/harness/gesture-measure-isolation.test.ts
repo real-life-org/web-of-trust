@@ -133,3 +133,31 @@ it('leftovers of an aborted measurement run are deleted once stale, a recent run
   // every kept database still holds what was written to it
   for (const n of [recent, ...lookalikes, ...FOREIGN]) expect(await read(origin, n), n).toBe(n)
 })
+
+it('the databases of an older run still alive (its lock held) are kept, however old its prefix: a build may take hours', async () => {
+  const origin = new IDBFactory()
+  const now = Date.now()
+  const NS = 'n0123456789abcdef'
+  const alivePrefix = `${MEASURE_PREFIX}${(now - 3 * STALE_AFTER_MS).toString(36)}-0a0b0c0d-`
+  const deadPrefix = `${MEASURE_PREFIX}${(now - 3 * STALE_AFTER_MS).toString(36)}-01020304-`
+  for (const n of [`${alivePrefix}${holderDbName(NS)}`, `${deadPrefix}${holderDbName(NS)}`]) await put(origin, n, n)
+  const held: string[] = [alivePrefix]
+  const locks = {
+    request: async (name: string, _o: unknown, fn: () => Promise<void>) => {
+      held.push(name)
+      await fn()
+      held.splice(held.indexOf(name), 1)
+    },
+    query: async () => ({ held: held.map((name) => ({ name })) }),
+  }
+  const scope = measureScope(origin as unknown as globalThis.IDBFactory, { now, locks })
+  // the run holds its own lock while it lives
+  expect(held).toContain(scope.prefix)
+  const { stale, alive } = await scope.clean(2000)
+  expect(stale.map((x) => x.name)).toEqual([`${deadPrefix}${holderDbName(NS)}`])
+  expect(alive).toEqual([`${alivePrefix}${holderDbName(NS)}`])
+  expect(await names(origin)).toEqual([`${alivePrefix}${holderDbName(NS)}`])
+  scope.release()
+  await new Promise((r) => setTimeout(r, 0))
+  expect(held).not.toContain(scope.prefix)
+})

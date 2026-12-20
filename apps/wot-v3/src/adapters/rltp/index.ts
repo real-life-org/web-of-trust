@@ -49,6 +49,8 @@ export { webLockWriter, type SingleWriter } from './single-writer'
 export { CARD_LINK_PREFIX } from './card-link'
 export { appDbName, holderDbName, type RltpFaults } from './session'
 export { createPerfProbe, type MemoryPerfProbe, type PerfProbe, type PerfSnapshot } from './perf'
+/** the holder codec of the library this adapter is built on (the harness names it in stock snapshots) */
+export { CODEC as HOLDER_CODEC } from '@real-life/trust-protocol'
 
 export interface RltpDeps {
   readonly identity: IdentityPlatform

@@ -194,6 +194,10 @@ export function watchVisibility(doc: Pick<Document, 'visibilityState' | 'addEven
 /** The counts of a measurement from the page's query: whole numbers within their bounds, the defaults where a
  *  parameter is absent. A value that is no whole number (a fraction, a word, Infinity) or out of bounds is
  *  refused with the parameter's name: a run sized by it would not be the run its result describes. */
+/** the largest counts a measurement takes (the query, and a snapshot's header: stock-snapshot.ts) */
+export const MAX_PEERS = 2000
+export const MAX_MSGS = 1000
+
 export function measureCounts(q: URLSearchParams): { peers: number; msgs: number; pending: number } {
   const count = (name: string, fallback: number, min: number, max: number): number => {
     const raw = q.get(name)
@@ -202,8 +206,8 @@ export function measureCounts(q: URLSearchParams): { peers: number; msgs: number
     if (!Number.isSafeInteger(n) || n < min || n > max) throw new Error(`${name}=${raw}: a whole number from ${min} to ${max} is expected`)
     return n
   }
-  const peers = count('peers', 8, 1, 500)
-  return { peers, msgs: count('msgs', 10, 0, 1000), pending: count('pending', 0, 0, peers) }
+  const peers = count('peers', 8, 1, MAX_PEERS)
+  return { peers, msgs: count('msgs', 10, 0, MAX_MSGS), pending: count('pending', 0, 0, peers) }
 }
 
 /** One event of a probe's timeline (perf.ts `TimelineEvent`). */

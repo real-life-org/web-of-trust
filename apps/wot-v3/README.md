@@ -95,7 +95,11 @@ which the mediator takes and nobody delivers. Before anything is measured the pa
 and stops with an error if it differs from what the run built: the contact count; per conversation the
 messages received and sent; the undelivered ones are exactly the messages written while offline (by their
 ids), all in phase `accepted` (not `accepted` with `held`); and the sync of A reads a delivery status for
-exactly as many open messages (`sync.pendingOut` of its last attempt). Then A shows its code, gives trust
+exactly as many open messages (`sync.pendingOut` of its last attempt). Then every phone is locked (as when
+the app is closed); only the contacts the gestures go to that are online stay in the run and are reopened on
+their databases, and A is reopened cold (a new port on its simulated device and databases: the runtime boots,
+the vault opens with the harness passphrase, the holder opens). The cold open is measured, and the stock is
+checked again on the reopened A (its counts must be the ones before). Then A shows its code, gives trust
 and sends a message: the code five times, trust and message each `min(peers, 5)` times (they go to different contacts, the online ones first;
 a run marked `(offline)` went to an offline one).
 
@@ -112,9 +116,13 @@ per read instead (the store's default, and the app's without the Locks API). The
 
 The result:
 
+- where the stock came from (built in this run, with the setup time, or a snapshot with what built it)
+- the cold open of A: until the first published models (`done`), the longest block, until rest, the
+  characters A's holder commits wrote (`store.commit.chars`) and the probe's counters and spans, and its
+  timeline until rest
 - the stock check, A's own messages not delivered before measuring (by delivery phase), the open messages
-  the sync reads a status for, and the size of A's state (`store.commit.chars`: the length of the JSON text
-  of the last holder commit, in UTF-16 code units, not bytes)
+  the sync reads a status for, and the size of A's state (the bytes of its JSON text in UTF-8, from the
+  sealed holder row in A's database: its ciphertext less the 16-byte tag)
 - per gesture, online and offline runs apart: median, minimum, maximum and each value of `done` (time to the
   command's result), the longest block of the main thread, and for the code `visible`: until the real
   `QrCode` component rendered the code and two animation frames passed (its removal afterwards not
@@ -176,8 +184,95 @@ Limits:
   whether the screen could be used.
 - The message's screen is the conversation alone (no shell, no navigation, no conversation list); its
   phases on the timeline are read from the model at each update of the screen.
-- Not measured: the app's screen for trust, a real mediator over a real network, a cold
-  start of the app.
+- The cold open is that of the port: its vault is the fake one (1000 PBKDF2 rounds, not the app's 600 000;
+  the unlock is measured on its own, `measure=kdf`), and no screen of the app is rendered.
+- Not measured: the app's screen for trust, a real mediator over a real network, the app's shell at a cold
+  start.
+
+#### Large stocks: snapshots and the driver
+
+Building a stock costs more per contact the larger it gets (every commit of A writes its whole state), so a
+stock of hundreds of contacts is built once and kept as a snapshot (`harness/stock-snapshot.ts`): NDJSON, one
+line per part, never one string in the page. It holds a header (format version, app commit and library
+version of the served build, holder codec, `peers`/`msgs`/`pending`, the counts of the stock check, the bytes
+of A's state, the sessions that built it with their times), the virtual clock, the contacts and the open
+messages, the mediator double's keys and held frames, and per device kept (A and the contacts the gestures go
+to that are online; the others are only contacts in A's stock and are not kept) its simulated device (vault,
+keystore, prefs), its seed and how far its deterministic entropy ran, and every row of its databases as
+IndexedDB holds it, with the row count of each store (sealed rows stay ciphertext: the keys are in the vault,
+under the harness passphrase). Large binary values go in blob lines of their own.
+
+A snapshot enters a run in one way only, for `load` and `grow` alike. The reader checks every line and the
+lines against each other: the header against the library and itself (format version; holder codec not newer;
+counts within bounds; the stock check's counts the ones its counts give; sessions from 0 to `peers`), the
+contacts and open messages against the header, the mediator's keys, the devices (exactly A and the kept
+contacts, in order; their seeds; entropy positions whole numbers within a bound; a vault naming the identity
+whose two databases follow), each store with exactly its declared rows, each blob complete (its parts in
+order, each of the size its length gives) and used by exactly one row, no section missing, twice or out of
+order, no unknown line, and the end line's count. Every identifier stands once: a line is exactly the text
+the writer writes (so no key is named twice in an object), a Map or Set names each key once, no two devices
+share an identity, and rows are restored with `add`, never `put`: a key a store already holds (as IndexedDB
+compares keys: 0 and -0 alike, binary keys by their bytes) is refused with store and key, and a row with an
+in-line key must hold the key it was exported under. After each database the rows standing in each store are
+counted in the database and must be the declared number. A store's key generator (autoIncrement) is not
+carried: its next key after a restore follows the highest key restored. Then the size of A's restored state is compared with the
+header's, A is opened cold and the stock check runs on it against the header's counts. The counts and the
+state size in the result are the ones found on the restored A. Any difference ends the run with a message
+naming both sides; nothing in a snapshot drives a loop beyond a bound checked first.
+
+- `save=1`: after the build (or the growth) and the stock check (all phones locked) the page offers the
+  snapshot to the driver (`window.__wotStockOut`) and waits until it was read, then measures.
+- `stock=<name>`: no build; the page waits for the driver to hand over a snapshot (`window.__wotStockIn`),
+  restores it as above, and measures. A snapshot of an older holder codec is fine (the library migrates it
+  when A opens, the result says so).
+- `grow=<n>` with `stock=<name>`: after the same restore and check, A meets more phones until it has `n`
+  contacts; the grown stock goes the way of a build (its snapshot's header names the grown counts and every
+  session).
+- `only=stock`: no gestures; the stock is built, grown or restored, saved when asked, checked and A opened cold.
+
+The driver `scripts/measure-gestures.mjs` runs one headless Chromium page against a running server of the
+harness target and prints a progress line (the page's status and the tab's heap) every 30 s:
+
+```sh
+VITE_TARGET=harness npx vite --port 5391 --strictPort &
+WOT_CHROME_PATH=<chromium> node scripts/measure-gestures.mjs build --url http://localhost:5391 \
+  --peers 100 --msgs 5 --pending 5 --snapshot <dir>/stock-100.ndjson --result <dir>/result-100-direct.txt
+WOT_CHROME_PATH=<chromium> node scripts/measure-gestures.mjs load --url http://localhost:5391 \
+  --snapshot <dir>/stock-100.ndjson --result <dir>/result-100-a.txt
+```
+
+`build` writes the snapshot and then the result of measuring on the stock it built; `load` measures on a
+snapshot. `grow` builds a stock in several sessions: the page restores a snapshot, A meets more phones until
+it has `--peers` contacts, the grown stock is written to `--out` and measured. The offline contacts and their
+open messages stay the snapshot's: in a grown stock they are among the oldest contacts and were written to
+before the later meetings, which the counts of the stock check do not see. Each session is saved, so a crash
+loses one session, not the stock:
+
+```sh
+node scripts/measure-gestures.mjs grow --url http://localhost:5391 --snapshot <dir>/stock-100.ndjson \
+  --peers 200 --out <dir>/stock-200.ndjson --result <dir>/result-200.txt
+```
+
+`--only-stock` builds, grows or loads without measuring the gestures. Keep snapshots outside the repository
+(a stock of 100 contacts is tens of MB). A snapshot is written to a file of the driver's process next to its
+place and renamed into it once complete, so an existing snapshot stays as it was when a run fails; the result
+file always describes the run, its result or why it failed. The app commit (`+changes` when the checkout
+differs from it) and the library version come from the served build (`harness-build.json`, written with the
+harness bundle, or by the dev server from the checkout it serves), not from the driver's checkout. Limits of a
+long build:
+
+- Do not edit the checkout while a run on the dev server lasts: its hot reload restarts the page and the
+  stock is lost (the driver ends the run when the page reloads). For a run of hours, serve a build instead:
+  `pnpm build:harness`, then `VITE_TARGET=harness npx vite preview --outDir dist-harness --port <port>`.
+- Every phone of the build lives in the one tab until the build ends; the driver raises the tab's heap limit
+  to 8 GB (`WOT_HEAP_MB`), the mediator double keeps no logs during a build, and the progress lines show the
+  heap. A tab that crashes ends the run with that reason.
+- A run holds a Web Lock named by its prefix while it lives: the sweep of stale measurement databases of
+  another run never deletes those of a build still running, however old.
+- The phones get 20 000 rounds to come to rest after each meeting or gesture before the run ends as one that
+  does not rest.
+- Headless Chromium has no screen wake lock (the request fails quietly) and keeps the page visible; the
+  driver turns off Chromium's throttling of background timers.
 
 On a phone as for the unlock measurement: `pnpm dev`, `adb reverse tcp:5273 tcp:5273`, open
 `http://localhost:5273/harness.html?measure=gestures`. Keep the phone unlocked and the tab in front: the page holds a screen wake lock while it runs, and a run during which the page was hidden (a browser throttles a hidden page) ends as failed instead of showing numbers.
