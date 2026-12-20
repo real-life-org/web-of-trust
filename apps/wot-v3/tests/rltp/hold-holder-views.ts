@@ -27,6 +27,8 @@ export const heldViews = {
   real: new Map<number, Holder>(),
   /** views() calls that returned a snapshot, per holder */
   views: new Map<number, number>(),
+  /** `views()` calls begun, per holder (a call counts in `views` only once it returned) */
+  viewsBegun: new Map<number, number>(),
   /** envelopes received, per holder */
   receives: new Map<number, number>(),
   /** every takeMessages, with the inbox ids the library still held right after it */
@@ -44,6 +46,8 @@ export const heldViews = {
   keepOut: null as null | ((who: number, entry: { readonly type: string; readonly kind: string }) => boolean),
   /** the types of the documents each holder handed over, in order */
   handed: new Map<number, string[]>(),
+  /** runs before each sendMessage of a holder reaches the library (the act is held before its effect) */
+  beforeSend: null as null | ((who: number, contactId: string, text: string) => Promise<void> | void),
   /** runs at the start of each groupProvenance of a snapshot */
   provenance: null as null | ((who: number, groupId: string) => Promise<void> | void),
 }
@@ -81,6 +85,7 @@ export function withHeldViews<M extends { createHolder: (...a: never[]) => Promi
       const w = Object.defineProperties({}, ds) as Holder
       Object.defineProperty(w, 'views', {
         value: async () => {
+          heldViews.viewsBegun.set(who, (heldViews.viewsBegun.get(who) ?? 0) + 1)
           await heldViews.beforeViews?.(who)
           const v = await views()
           heldViews.views.set(who, (heldViews.views.get(who) ?? 0) + 1)
@@ -118,6 +123,7 @@ export function withHeldViews<M extends { createHolder: (...a: never[]) => Promi
       })
       Object.defineProperty(w, 'sendMessage', {
         value: async (...a: unknown[]) => {
+          await heldViews.beforeSend?.(who, String(a[0]), String(a[1]))
           const r = await send(...a)
           const digest = r.events?.find((e) => e.type === 'message.sent')?.digest
           heldViews.sends.push({ who, ok: r.ok, ...(r.code !== undefined ? { code: r.code } : {}), ...(digest !== undefined ? { digest } : {}) })

@@ -19,7 +19,7 @@ import { mapActError, TRANSIENT_REFUSALS } from './errors'
 import { createGate, GateClosedError, type Gate } from './gate'
 import { applyEncounterEvents, connectedContact, heldByBlock, ingest, statusFinal } from './ingest'
 import { DONE_RETENTION_MS, isOpen, RETRY_HORIZON_MS, type IntentRecord } from './journal'
-import { project, relayCache, type ReadModels } from './projection'
+import { project, relayCache, type ProjectionInput, type ReadModels } from './projection'
 import { inSpan, mark, startSpan, type PerfProbe } from './perf'
 import { createSealer } from './sealed'
 import { createSharedConnectCarriage, type SharedConnectCarriage } from './shared-connect-carriage'
@@ -88,8 +88,9 @@ export interface RltpFaults {
   probe?: ((point: 'dedupe:before' | 'dedupe:after', actId: string) => Promise<void> | void) | null
   /** hold points of the re-meeting tests: an unordered gesture before its journal is read and written
    *  (`journal:before`), and any act after its journal, right before its library effect (`act:before`).
+   *  `publish:read`: a publish read its app snapshot and has not projected it yet.
    *  Without a hook no turn passes at these points: the order of everything else stays as it is */
-  hold?: ((point: 'journal:before' | 'act:before' | 'publish:before', actId: string) => Promise<void> | void) | null
+  hold?: ((point: 'journal:before' | 'act:before' | 'publish:before' | 'publish:read', actId: string) => Promise<void> | void) | null
 }
 
 export interface Session {
@@ -389,24 +390,78 @@ async function build(deps: SessionDeps, r: { store: HolderStore; app: AppDb; sea
     return p
   }
 
+  /** the input of the read models published last, with its commitSeq: what `showJournaled` builds on */
+  let published: { input: ProjectionInput; commitSeq: number } | null = null
+  /** Intent records a gesture of this opening journaled, until a snapshot a publish read holds them. A
+   *  record is new under its actId when it is journaled, so a snapshot without it was copied before its
+   *  write landed (an intent record leaves the store only at its retention, long after a publish read it):
+   *  every publish adds the ones its snapshot lacks, and none of them shows less than the publish before */
+  const journaledEarly = new Map<string, IntentRecord>()
+  const publishModels = (input: ProjectionInput, commitSeq: number) => {
+    perf?.count('project')
+    const endProject = startSpan(perf, 'project')
+    let next: ReadModels
+    try {
+      next = project(input)
+    } finally {
+      endProject?.()
+    }
+    if (stopped) return
+    models = next
+    shownContacts = input.contacts
+    published = { input, commitSeq }
+    perf?.count('publish')
+    const endPublish = startSpan(perf, 'publish')
+    try {
+      deps.publish(next)
+    } finally {
+      endPublish?.()
+    }
+  }
+  /** A gesture's record is journaled: the models published last, with this record, are published at once,
+   *  before its act and outside the serial queue, without a holder read or `quiet()`. The projection shows
+   *  what it shows of an open record from the record alone (an own message as `committing`, a decision
+   *  answered); everything else is the last published bundle, so app data never shows beside views of
+   *  another state. Synchronous from the snapshot to the publish, like the tail of `publishFromDb`: the two
+   *  never interleave, and the one that publishes later has the greater revision (commitSeq never smaller,
+   *  app seq greater) and every early record (`journaledEarly`). */
+  const showJournaled = (rec: IntentRecord) => {
+    if (stopped) return
+    journaledEarly.set(rec.actId, rec)
+    const base = published
+    if (!base || base.input.intents.some((r) => r.actId === rec.actId)) return
+    appSeq++
+    perf?.count('publish.journaled')
+    try {
+      publishModels({ ...base.input, revision: revision(deps.generation, base.commitSeq, appSeq), now: timeNow(), intents: [...base.input.intents, rec] }, base.commitSeq)
+    } catch {
+      // nothing published: the next sync shows the record
+    }
+  }
+
   const publishFromDb = async (): Promise<void> => {
     if (stopped || !lastViews) return
     const used = lastViews.contacts
     // a hold point of the tests: the holder's views are taken over, the read models not yet published
     if (deps.faults?.hold) await deps.faults.hold('publish:before', '')
     const snap = await app.readAll()
+    // a hold point of the tests: the snapshot is copied, a gesture journaled now is not in it
+    if (deps.faults?.hold) await deps.faults.hold('publish:read', '')
     const lines = [...snap.log.values()] as LogLine[]
     const intents = [...snap.intents.values()] as IntentRecord[]
+    // from here to the publish nothing waits (showJournaled runs between two publishes, never inside one)
+    for (const [actId, r] of journaledEarly) {
+      if (snap.intents.has(actId)) journaledEarly.delete(actId)
+      else intents.push(r)
+    }
     const encounters = (snap.kv.get(KV.encounters) as EncounterCache | undefined) ?? EMPTY_ENCOUNTERS
     const reads = (snap.kv.get(KV.reads) as ReadMarks | undefined) ?? {}
     const ledger = (snap.kv.get(KV.ledger) as Ledger | undefined) ?? EMPTY_LEDGER
     appSeq++
-    perf?.count('project')
-    const endProject = startSpan(perf, 'project')
-    let next: ReadModels
-    try {
-      next = project({
-        revision: revision(deps.generation, Number(lastViews.commitSeq), appSeq),
+    const commitSeq = Number(lastViews.commitSeq)
+    publishModels(
+      {
+        revision: revision(deps.generation, commitSeq, appSeq),
         // the session's time: a code or a request past its end is not offered again after the clock went back
         now: timeNow(),
         timeZone: clock.timeZone(),
@@ -425,20 +480,9 @@ async function build(deps: SessionDeps, r: { store: HolderStore; app: AppDb; sea
         intents,
         reads,
         shown: ledger.contacts,
-      })
-    } finally {
-      endProject?.()
-    }
-    if (stopped) return
-    models = next
-    shownContacts = used
-    perf?.count('publish')
-    const endPublish = startSpan(perf, 'publish')
-    try {
-      deps.publish(next)
-    } finally {
-      endPublish?.()
-    }
+      },
+      commitSeq,
+    )
   }
 
   /** Ingest and publish one consistent bundle (§3.1 steps 1 to 6). */
@@ -1764,11 +1808,15 @@ async function build(deps: SessionDeps, r: { store: HolderStore; app: AppDb; sea
         }
         // journal before the first effect (§3.4 step 2)
         await putIntent(rec)
-        taken(true)
       } catch (e) {
         return { ok: false, error: toAppError(e) }
       }
-      return execute<T>(rec, spec, true)
+      // the act starts (its `running` write is under way), the record shows in this turn, before the act
+      // can reach the library, and the composer empties with it on screen
+      const act = execute<T>(rec, spec, true)
+      showJournaled(rec)
+      taken(true)
+      return act
     })().finally(() => {
       // a newer gesture under the same key may hold it by now (R3-1)
       if (inflight.get(dedupe) === handle) {
