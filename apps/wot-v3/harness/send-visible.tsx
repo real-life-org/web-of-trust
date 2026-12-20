@@ -24,9 +24,10 @@ const shows = (root: HTMLElement, text: string): boolean => {
 /** The real conversation screen of `d` for `key` in `view`, as the app renders it (ConversationScreen in the
  *  app's providers; the port observed only to keep the handle of the send), the text typed into its composer.
  *  `tap()` taps the send button and returns the send's result; from the tap on a MutationObserver looks for
- *  the text in the thread: its first appearance is waited out two frames (as the code's `visible`), and each
- *  change of the phase the conversation model gives the message is marked on the timeline
- *  (`ui.message.visible`, `ui.message.phase`). Mounted, and the text typed, before the measurement settles. */
+ *  the text in the thread: its first appearance is marked with the phase of then (`ui.message.shown`) and
+ *  waited out two frames (as the code's `visible`, marked `ui.message.visible` with the phase of that
+ *  moment); each change of the phase the conversation model gives the message is marked `ui.message.phase`.
+ *  After `remove()` nothing more is taken or marked. Mounted, and the text typed, before the measurement settles. */
 export async function conversationScreen(d: LoopbackDevice, key: ConversationKey, view: HTMLElement, text: string, probe: MemoryPerfProbe) {
   const handles: IntentHandle<{ messageId: string }>[] = []
   const port: AppPort = {
@@ -43,6 +44,7 @@ export async function conversationScreen(d: LoopbackDevice, key: ConversationKey
   const root = createRoot(view)
   const observer = new MutationObserver(() => look())
   const remove = () => {
+    removed = true
     observer.disconnect()
     root.unmount()
     view.replaceChildren()
@@ -53,19 +55,28 @@ export async function conversationScreen(d: LoopbackDevice, key: ConversationKey
     const m = c.value.items.find((x) => x.kind === 'message' && x.text === text)
     return m?.kind === 'message' ? (m.delivery?.phase ?? 'none') : 'not in the model'
   }
-  const seen: { appeared?: number; visible?: number; phase?: string; last?: string } = {}
+  const seen: { appeared?: number; shownPhase?: string; visible?: number; phase?: string; last?: string } = {}
+  /** resolved once `visible` is taken; nothing is taken or marked after the removal */
+  let painted: () => void = () => undefined
+  const paintedOnce = new Promise<void>((r) => (painted = r))
+  let removed = false
   const look = () => {
-    if (!shows(view, text)) return
+    if (removed || !shows(view, text)) return
     const phase = phaseNow()
     if (seen.appeared === undefined) {
       seen.appeared = performance.now()
-      seen.phase = phase
+      seen.shownPhase = phase
       probe.mark('ui.message.shown', phase)
       void frame()
         .then(frame)
         .then(() => {
+          if (removed) return
+          // the phase of this moment, not of the first appearance: it may have moved between the frames
+          const now = phaseNow()
           seen.visible = performance.now()
-          probe.mark('ui.message.visible', phase)
+          seen.phase = now
+          probe.mark('ui.message.visible', now)
+          painted()
         })
     }
     if (phase !== seen.last) {
@@ -105,7 +116,18 @@ export async function conversationScreen(d: LoopbackDevice, key: ConversationKey
       if (!h || handles.length !== 1) throw new Error(`send message: the tap sent ${handles.length} commands, expected 1`)
       return h.done
     },
-    seen: () => ({ ...(seen.visible === undefined ? {} : { visible: seen.visible }), ...(seen.phase === undefined ? {} : { phase: seen.phase }) }),
+    /** what the screen showed: waits for `visible` (the two frames after the first appearance may end
+     *  after the device is at rest), at most `withinMs`; without `visible` the message did not show in time */
+    seen: async (withinMs = 10_000) => {
+      let timer: ReturnType<typeof setTimeout> | undefined
+      await Promise.race([paintedOnce, new Promise<void>((r) => (timer = setTimeout(r, withinMs)))])
+      clearTimeout(timer)
+      return {
+        ...(seen.visible === undefined ? {} : { visible: seen.visible }),
+        ...(seen.phase === undefined ? {} : { phase: seen.phase }),
+        ...(seen.shownPhase === undefined ? {} : { shownPhase: seen.shownPhase }),
+      }
+    },
     remove,
   }
 }

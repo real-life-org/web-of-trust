@@ -193,7 +193,7 @@ async function run(o: Options, idb: IDBFactory | null, view: HTMLElement, progre
     show?: (value: T) => Promise<() => void>,
     /** a gesture whose screen shows it while it runs (the message): read after rest, its `visible` in
      *  `performance.now()` time, and the phase shown then */
-    watched?: () => { visible?: number; phase?: string },
+    watched?: () => Promise<{ visible?: number; phase?: string }>,
   ): Promise<Run> => {
     const where = to === null ? null : offline.has(to) ? 'offline' : 'online'
     label = `${label}${where === 'offline' ? ' (offline)' : ''}`
@@ -223,8 +223,9 @@ async function run(o: Options, idb: IDBFactory | null, view: HTMLElement, progre
     succeeded(r.value, label)
     await settle()
     probe.mark('gesture.rest')
-    const w = watched?.()
-    if (watched && w?.visible === undefined) throw new Error(`${label}: the message never showed in the conversation`)
+    // the screen's two frames may end after the device is at rest: waited for here, after the rest mark
+    const w = await watched?.()
+    if (watched && w?.visible === undefined) throw new Error(`${label}: the message did not show in the conversation in time`)
     if (w?.visible !== undefined) at.visible = w.visible - at.start!
     return { label, where, ms: at.ms!, block: r.block, ...(at.visible === undefined ? {} : { visible: at.visible }), ...(w?.phase === undefined ? {} : { visiblePhase: w.phase }), atDone: at.done!, atRest: probe.snapshot() }
   }
@@ -361,7 +362,7 @@ export function resultText(
     'call.start/call.end: a holder call through the write gate (#number, label; the end names the holder methods it called). Calls run side by side; the indent is the number of calls open, not the call an event belongs to.',
     'store.read/store.commit name the holder call whose step the library runs (its queue runs one step at a time, in the order the methods were called). holder.events: the events of a commit, by kind.',
     'sync.ask: who asked for a sync and whether it joined one already asked for; sync.queued.end: the serial queue reached it; sync.quiet: it waits until no holder call runs; sync.wait.end: it starts.',
-    'ui.message.shown: the new message is in the conversation screen (with the phase the model gives it); ui.message.visible: two frames later; ui.message.phase: each phase shown, from the screen\'s updates.',
+    'ui.message.shown: the new message is in the conversation screen (with the phase the model gives it); ui.message.visible: two frames later (with the phase shown then); ui.message.phase: each phase shown, from the screen\'s updates.',
   )
   for (const g of outcome.gestures) {
     const picked = g.runs.length > 1 ? [g.runs[0]!, g.runs[g.runs.length - 1]!] : g.runs

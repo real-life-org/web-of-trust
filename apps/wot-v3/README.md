@@ -156,7 +156,7 @@ The result:
   transport (`transport.out` a document handed to the carrier, `transport.report` its answer,
   `transport.in` an envelope or a ceremony document coming in); every app-db write with the kinds it
   writes (`intents:running`, `log:message`, `kv:clock`, …); for the message `ui.message.shown` (the text is
-  in the thread), `ui.message.visible` (two frames later) and `ui.message.phase` (each phase shown, until
+  in the thread), `ui.message.visible` (two frames later, with the phase shown then) and `ui.message.phase` (each phase shown, until
   rest). Below the timelines of the message, each store
   commit with its holder call, its start and duration, and whether it started before or after `done`.
 
