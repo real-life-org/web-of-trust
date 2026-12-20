@@ -44,6 +44,8 @@ export const heldViews = {
   keepOut: null as null | ((who: number, entry: { readonly type: string; readonly kind: string }) => boolean),
   /** the types of the documents each holder handed over, in order */
   handed: new Map<number, string[]>(),
+  /** runs before each sendMessage of a holder reaches the library (the act is held before its effect) */
+  beforeSend: null as null | ((who: number, contactId: string, text: string) => Promise<void> | void),
   /** runs at the start of each groupProvenance of a snapshot */
   provenance: null as null | ((who: number, groupId: string) => Promise<void> | void),
 }
@@ -118,6 +120,7 @@ export function withHeldViews<M extends { createHolder: (...a: never[]) => Promi
       })
       Object.defineProperty(w, 'sendMessage', {
         value: async (...a: unknown[]) => {
+          await heldViews.beforeSend?.(who, String(a[0]), String(a[1]))
           const r = await send(...a)
           const digest = r.events?.find((e) => e.type === 'message.sent')?.digest
           heldViews.sends.push({ who, ok: r.ok, ...(r.code !== undefined ? { code: r.code } : {}), ...(digest !== undefined ? { digest } : {}) })
