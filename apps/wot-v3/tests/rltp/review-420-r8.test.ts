@@ -19,7 +19,7 @@ it.each([true])('R8-3: delete verification checks the real adapter database; sha
   const identity = fakeIdentityPlatform(device, { clock, entropy: fakeEntropy(900) })
   const A = createRltpPort({ ceremony: 'card',
     identity: sharedInventory ? { ...identity, databases: webDatabases(idb) } : identity,
-    idb, transport: carrier.endpoint('A'), writer: { acquire: async () => () => {} },
+    idb, transport: carrier.endpoint('A'), writer: { acquire: async () => ({ release: () => {}, exclusive: false }) },
   })
   const B = await loopbackDevice({ carrier, clock, id: 'B', name: 'B', words: LOOPBACK_PHRASES[1], seed: 901 })
   try {

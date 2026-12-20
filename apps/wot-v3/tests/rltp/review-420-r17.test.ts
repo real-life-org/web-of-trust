@@ -128,7 +128,7 @@ it('R17 host overlap: closing the draining old opening must not withdraw the res
   const deposits: string[] = []
   const keys = { rootIkm: new Uint8Array(64).fill(41), dek: new Uint8Array(32).fill(42) }
   const deps = {
-    idb, clock, entropy: fakeEntropy(17420), writer: { acquire: async () => () => {} },
+    idb, clock, entropy: fakeEntropy(17420), writer: { acquire: async () => ({ release: () => {}, exclusive: false }) },
     publish() {}, emit() {}, onCurrent() {},
   }
   const A = rltpHolderHost({ ceremony: 'card', ...deps, transport: {

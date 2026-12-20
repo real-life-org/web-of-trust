@@ -82,7 +82,7 @@ it('one shutdown (quiesce, then close) shares one 2 s window (review 432 R1-11)'
   const clock = virtualClock(Date.parse('2026-10-21T10:00:00Z'), 'UTC')
   const host = rltpHolderHost({ ceremony: 'card',
     idb: new IDBFactory(), clock, entropy: fakeEntropy(4310), transport: unconfiguredTransport(),
-    writer: { acquire: async () => () => {} }, publish: () => {}, emit: () => {}, onCurrent: () => {},
+    writer: { acquire: async () => ({ release: () => {}, exclusive: false }) }, publish: () => {}, emit: () => {}, onCurrent: () => {},
   })
   const opened = await host.open('ns2', { rootIkm: new Uint8Array(64).fill(3), dek: new Uint8Array(32).fill(4) })
   if (opened.kind !== 'ok') throw Error('open')
@@ -112,7 +112,7 @@ it('S2/S5: a hanging holder close is bounded; the opening stays registered, the 
     clock,
     entropy: fakeEntropy(4300),
     transport: unconfiguredTransport(),
-    writer: { acquire: async () => () => {} },
+    writer: { acquire: async () => ({ release: () => {}, exclusive: false }) },
     diagnostics: { record: (e) => (recorded.push(e.code), 'd1' as never) },
     publish: () => {},
     emit: () => {},

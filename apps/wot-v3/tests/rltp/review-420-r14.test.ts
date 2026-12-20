@@ -167,7 +167,7 @@ it('R14 undo control: a failed construction waits for holder.close before releas
     clock: virtualClock(Date.parse('2026-10-20T10:00:00Z'), 'UTC'),
     entropy: fakeEntropy(14420),
     transport: unconfiguredTransport(),
-    writer: { acquire: async () => released },
+    writer: { acquire: async () => ({ release: released, exclusive: false }) },
     publish() {}, emit() {}, onCurrent() {},
   })
   const keys = { rootIkm: new Uint8Array(64).fill(71), dek: new Uint8Array(32).fill(72) }

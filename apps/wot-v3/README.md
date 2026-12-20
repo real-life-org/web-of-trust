@@ -105,6 +105,11 @@ the origin. After the run, also after a failure, A is locked and every database 
 deleted, together with leftovers of measurement runs aborted more than an hour ago. The result says what
 the deletion did. `idb=fake` runs A in memory (fake-indexeddb). The other phones are always in memory.
 
+A is the only owner of its databases in a run, so its holder store answers reads from memory, as the app
+does under a real Web Lock (`src/adapters/rltp/store-idb.ts`, exclusive). `reads=row` measures the row check
+per read instead (the store's default, and the app's without the Locks API). The result names the mode
+(`store reads of A: from memory (exclusive)` or `row check per read`).
+
 The result:
 
 - the stock check, A's own messages not delivered before measuring (by delivery phase), the open messages
@@ -117,7 +122,8 @@ The result:
   they are measured until `done`
 - per run what the adapter of A did (probe `src/adapters/rltp/perf.ts`), once until `done` and once until all
   phones came to rest (`done` included; `nothing more` when nothing followed).
-  - Counters: `store.read`, `store.read.opened` (the blob decrypted, not served from the kept plain text),
+  - Counters: `store.read`, `store.read.row` (a read that took the row from IndexedDB; the rest of
+    `store.read` was answered from memory), `store.read.opened` (the blob decrypted, not served from the kept plain text),
     `store.parse`, `store.commit`, `store.commit.chars`, `app.readAll` (also reads served from memory;
     `app.get` is not counted), `app.write`, `holder.call` (write-gate calls, `gate.run`, not holder
     methods), `sync`, `sync.attempt` (a sync that read the holder), `sync.pendingOut` (open messages per
