@@ -74,6 +74,9 @@ export default defineConfig([
   },
   { files: ['**/src/port/**', '**/src/flows/**', '**/src/adapters/sim/**', '**/src/adapters/identity/**'], rules: restrict(LIB, CAPACITOR, HTML5_QRCODE, REACT) },
   { files: ['**/src/adapters/rltp/**'], rules: restrict(CAPACITOR, HTML5_QRCODE, REACT) },
+  // earlier versions of src/adapters/rltp modules, kept unchanged as the oracle of a test: the rules of
+  // the directory they come from
+  { files: ['tests/rltp/reference/**'], rules: restrict(CAPACITOR, HTML5_QRCODE, REACT) },
   {
     // the wire tests and the mediator matrix drive the library's VTI mediator adapter itself: the
     // wire's contract is with it

@@ -46,6 +46,9 @@ import { createVtiWire, type VtiWire, type WireConfig } from './wire'
 
 /** how often (device time) the carrier advances its instances while the opening is in use */
 export const CARRIER_TICK_MS = 5000
+/** how long (device time) the result of an ended build may stay unpublished while other builds of the
+ *  opening still run: a build that hangs must not hide what the others found */
+export const CARRIER_BUILT_PUBLISH_MS = 250
 
 export interface MediatorCarrierConfig {
   /** C, the mediator's DID, exactly as configured for this build */
@@ -218,7 +221,17 @@ export function mediatorTransport(cfg: MediatorCarrierConfig): MediatorCarrier {
       }
       return out
     }
-    const publish = () => {
+    /** The carriage and the status as they stand now. Each instance's ack state is read once per publish
+     *  (`ackState()` copies the whole state): `read` holds the states a pump turn read already, in the same
+     *  turn and with nothing between that changes them; the others are read here. */
+    const publish = (read?: ReadonlyMap<Instance, AckState>) => {
+      const states = new Map<Instance, AckState>()
+      const ackOf = (i: Instance): AckState => {
+        let s = states.get(i) ?? read?.get(i)
+        if (s === undefined) s = i.adapter.ackState()
+        states.set(i, s)
+        return s
+      }
       const byContact: Record<string, ContactCarriage> = {}
       const route = routes()
       for (const c of contacts) {
@@ -229,11 +242,11 @@ export function mediatorTransport(cfg: MediatorCarrierConfig): MediatorCarrier {
         }
         // the route's state, or why the contact's own relationship is not carried
         const rel = route.get(c.id) ?? c.relationships.find((r) => r.carrierNonce && !chained.has(r.id))?.id
-        const s = rel ? stateOf(rel) : 'not-carried'
+        const s = rel ? stateOf(rel, ackOf) : 'not-carried'
         for (const id of [c.id, ...c.aliases]) byContact[id] = s
       }
       let open = 0
-      for (const i of instances.values()) open += i.adapter.ackState().send?.open.length ?? 0
+      for (const i of instances.values()) open += ackOf(i).send?.open.length ?? 0
       carriage.set({ contacts: byContact, open, lastReceiveAt })
       if (inUse === self) {
         const states = [...instances.values(), ...cards.values()].map((i) => i.wire.state())
@@ -242,19 +255,38 @@ export function mediatorTransport(cfg: MediatorCarrierConfig): MediatorCarrier {
         status.set({ network: network(), carrier })
       }
     }
+    /** A relationship build ended (made, not carried, failed, or too late): the carriage is published once
+     *  the last running build of the lease ended, not once per build (an opening builds one instance per
+     *  carried relationship). While other builds still run, what this one found is published at the latest
+     *  CARRIER_BUILT_PUBLISH_MS later, by one timer for all builds that end meanwhile: a build that never
+     *  ends hides no other's result, and an opening whose builds end quickly publishes once. */
+    let builtTimer: (() => void) | null = null
+    const publishBuilt = () => {
+      if (building.size === 0) {
+        builtTimer?.()
+        builtTimer = null
+        publish()
+        return
+      }
+      if (builtTimer || !live()) return
+      builtTimer = clock.setTimer(clock.now() + CARRIER_BUILT_PUBLISH_MS, () => {
+        builtTimer = null
+        if (live()) publish()
+      })
+    }
+    /** this side's N of every relationship the contact view names, as the view gives it (per contact the
+     *  first relationship of an id, the first contact whose one has an N): set with the view */
+    let nonceOf = new Map<string, string>()
     /** a displayed card's instance with this relationship's N is running or being built: it becomes
      *  the relationship's instance at its binding */
     const cardPending = (relId: string): boolean => {
-      for (const c of contacts) {
-        const n = c.relationships.find((r) => r.id === relId)?.carrierNonce?.nonce
-        if (n !== undefined) return cards.has(n) || buildingCards.has(n)
-      }
-      return false
+      const n = nonceOf.get(relId)
+      return n !== undefined && (cards.has(n) || buildingCards.has(n))
     }
-    const stateOf = (relId: string): ContactCarriage => {
+    const stateOf = (relId: string, ackOf: (i: Instance) => AckState): ContactCarriage => {
       const i = instances.get(relId)
       // the carrier refused direct delivery (RLTP-VTI-3120): recorded in the send state, kept across openings
-      if (i) return i.adapter.closed ? 'not-carried' : i.adapter.ackState().send?.directRefusedAt !== undefined ? 'direct-refused' : i.adapter.sendMode
+      if (i) return i.adapter.closed ? 'not-carried' : ackOf(i).send?.directRefusedAt !== undefined ? 'direct-refused' : i.adapter.sendMode
       if (building.has(relId) || cardPending(relId)) return 'starting'
       const why = uncarried.get(relId)
       if (why) return why
@@ -275,17 +307,31 @@ export function mediatorTransport(cfg: MediatorCarrierConfig): MediatorCarrier {
       })
       return p
     }
+    /** writes asked for per relationship (every put of its ack state, also a deletion): a build that
+     *  read the stored state knows from it whether a write was asked for after its read */
+    const puts = new Map<string, number>()
+    const putAck = (o: CarrierOpening, relId: string, state: AckState | null): Promise<void> => {
+      puts.set(relId, (puts.get(relId) ?? 0) + 1)
+      return inOrder(relId, () => acksOf(o).put(relId, state))
+    }
+    /** The one rule for whether an instance's ack state goes to the store: the state as JSON when it is
+     *  not the one last handed to the store (or known to be there), null when it is, or when the
+     *  instance keeps nothing (no opening; a card instance before its binding keeps nothing: its frames
+     *  are offered again by the mediator until acknowledged, and the holder's receive is idempotent over
+     *  the digest). */
+    const unsaved = (i: Instance, state: AckState | null): string | null => {
+      if (!opening || i.relId === null) return null
+      const json = JSON.stringify(state)
+      return json === i.persisted ? null : json
+    }
     const persist = (i: Instance, state: AckState | null = i.adapter.ackState()): Promise<void> => {
       const o = opening
-      // a card instance before its binding keeps nothing: its frames are offered again by the mediator
-      // until acknowledged, and the holder's receive is idempotent over the digest
       const relId = i.relId
-      if (!o || relId === null) return i.written
-      const json = JSON.stringify(state)
-      if (json === i.persisted) return i.written
+      const json = unsaved(i, state)
+      if (!o || relId === null || json === null) return i.written
       i.persisted = json
       const mode = state?.send?.mode
-      i.written = inOrder(relId, () => acksOf(o).put(relId, state)).then(
+      i.written = putAck(o, relId, state).then(
         () => {
           if (mode) i.durableMode = mode
         },
@@ -318,6 +364,8 @@ export function mediatorTransport(cfg: MediatorCarrierConfig): MediatorCarrier {
       scWires.clear()
       building.clear()
       buildingCards.clear()
+      builtTimer?.()
+      builtTimer = null
       cardTimer?.()
       cardTimer = null
       for (const d of [...drains]) d()
@@ -354,7 +402,7 @@ export function mediatorTransport(cfg: MediatorCarrierConfig): MediatorCarrier {
         if (forgotten.has(id) || !opening) continue
         forgotten.add(id)
         const o = opening
-        void inOrder(id, () => acksOf(o).put(id, null)).catch(() => {
+        void putAck(o, id, null).catch(() => {
           forgotten.delete(id)
           o.diagnose('carrier-ack-state-unsaved')
         })
@@ -475,14 +523,16 @@ export function mediatorTransport(cfg: MediatorCarrierConfig): MediatorCarrier {
 
     /** an instance in place: its state watcher, its admission at the mediator (binding README fact 3).
      *  At most one instance per relationship and per card N: a result for a slot that has an instance
-     *  already is closed (adapter and wire, its socket never opened), never set in its place */
-    const install = (ref: InstanceRef, made: { adapter: MediatorCarrierAdapter; wire: VtiWire }, relId: string | null, card: DisplayedCard | null): Instance | null => {
+     *  already is closed (adapter and wire, its socket never opened), never set in its place.
+     *  `stored`: the ack state the store holds for the relationship as JSON, when the build read it and no
+     *  write was asked for since (null otherwise): only a state that differs from it is written. The
+     *  caller publishes. */
+    const install = (ref: InstanceRef, made: { adapter: MediatorCarrierAdapter; wire: VtiWire }, relId: string | null, card: DisplayedCard | null, stored: string | null = null): Instance | null => {
       const taken =
         relId !== null ? instances.has(relId) : card !== null && (cards.has(card.nonce) || [...instances.values()].some((x) => x.card?.nonce === card.nonce))
       if (taken) {
         made.adapter.close()
         made.wire.close()
-        publish()
         return null
       }
       const i: Instance = {
@@ -495,7 +545,7 @@ export function mediatorTransport(cfg: MediatorCarrierConfig): MediatorCarrier {
         calls: ref.calls,
         refs: new Map(),
         closed: false,
-        persisted: null,
+        persisted: stored,
         written: Promise.resolve(),
         durableMode: made.adapter.sendMode,
         collecting: null,
@@ -513,7 +563,6 @@ export function mediatorTransport(cfg: MediatorCarrierConfig): MediatorCarrier {
       i.adapter.register([], now())
       adapterWork(i)
       persist(i)
-      publish()
       schedule()
       return i
     }
@@ -551,7 +600,9 @@ export function mediatorTransport(cfg: MediatorCarrierConfig): MediatorCarrier {
         publish()
         return
       }
-      if (!install(ref, made, null, card)) return
+      const placed = install(ref, made, null, card)
+      publish()
+      if (!placed) return
       // recorded meanwhile (an optical capture): it binds now
       plan()
     }
@@ -567,8 +618,11 @@ export function mediatorTransport(cfg: MediatorCarrierConfig): MediatorCarrier {
       const owns = () => g === gen && building.get(rel.id) === token
       const late = new Set<string>()
       answeredWhileBuilding.add(late)
-      publish()
+      // shown `starting` by the publish of the plan that started it (`build` runs only from `plan`, which
+      // publishes after its builds set their markers)
       let made: { adapter: MediatorCarrierAdapter; wire: VtiWire } | null = null
+      /** the stored ack state as JSON, while no write of the relationship was asked for after the read */
+      let read: { json: string; puts: number } | null = null
       /** what this build made so far: closed again if the build fails */
       let partial: { adapter?: MediatorCarrierAdapter; wire?: VtiWire } = {}
       try {
@@ -580,7 +634,19 @@ export function mediatorTransport(cfg: MediatorCarrierConfig): MediatorCarrier {
           if (owns()) uncarried.set(rel.id, (rel.counterpartDeliveryHints ?? []).length === 0 ? 'no-hint' : 'hint-unreadable')
           return
         }
+        // the writes asked for before the read are behind it in the relationship's order (inOrder)
+        const before = puts.get(rel.id) ?? 0
         const stored = (await inOrder(rel.id, () => acksOf(o).get(rel.id))) as AckState | undefined
+        if (stored !== undefined) {
+          // a stored value that has no JSON form is simply not known: the instance writes its state
+          let json: string | undefined
+          try {
+            json = JSON.stringify(stored)
+          } catch {
+            json = undefined
+          }
+          if (json !== undefined) read = { json, puts: before }
+        }
         const wire = await wireOf(o, nonce, { connectionDid: peer.connectionDid }, rel.id)
         partial = { wire }
         const at = now()
@@ -618,7 +684,7 @@ export function mediatorTransport(cfg: MediatorCarrierConfig): MediatorCarrier {
         if (mine) building.delete(rel.id)
         if (!made) {
           answeredWhileBuilding.delete(late)
-          publish()
+          publishBuilt()
         }
         // the view this build read had no hints, and a later one (delivered while it ran, when plan()
         // skipped the relationship as being built) names them: planned again on the latest view now
@@ -630,10 +696,15 @@ export function mediatorTransport(cfg: MediatorCarrierConfig): MediatorCarrier {
       if (g !== gen || !live() || chained.has(rel.id)) {
         made.adapter.close()
         made.wire.close()
-        publish()
+        publishBuilt()
         return
       }
-      if (!install(ref, made, rel.id, null)) return
+      // what the store holds is known only while no write of the relationship was asked for after the
+      // read (a close of an earlier instance, a deletion of a chain): otherwise the state is written
+      const stored = read !== null && (puts.get(rel.id) ?? 0) === read.puts ? read.json : null
+      const placed = install(ref, made, rel.id, null, stored)
+      publishBuilt()
+      if (!placed) return
       // a fresh custody view for the new instance (RLTP-VTI-6110: only through the holder's view)
       o.offer()
     }
@@ -673,7 +744,7 @@ export function mediatorTransport(cfg: MediatorCarrierConfig): MediatorCarrier {
               })
             : wire.deposit(t, b, m),
         ))
-        const wake = () => soon(() => pump(ref.i))
+        const wake = () => pumpSoon(ref.i)
         p.then(wake, wake)
         return p
       },
@@ -697,34 +768,78 @@ export function mediatorTransport(cfg: MediatorCarrierConfig): MediatorCarrier {
     /** a turn of the event loop later (never time): the adapter applies an outcome after its wire call */
     const soon = (fn: () => void) => void track(new Promise<void>((r) => setTimeout(r, 0)).then(fn))
 
-    /** the instance's reports to the holder, each submission's changes in order (TRANSPORT.md rule 6) */
-    const pump = (i: Instance | undefined) => {
-      if (!i || i.closed || !live() || !h) return
+    /** One filed submission as a pump sees it: `gone` when the adapter no longer has it, its report
+     *  when that changed since the last one passed to the holder, null when there is none, it is
+     *  unchanged, or the adapter refuses (retired meanwhile). */
+    const reportDue = (i: Instance, id: string, ref: { sent: string | null }): 'gone' | { r: DeliveryReport; key: string } | null => {
+      let r: DeliveryReport | null
+      try {
+        if (!i.adapter.has(id)) return 'gone'
+        r = i.adapter.report(id)
+      } catch {
+        return null
+      }
+      if (r === null) return null
+      const key = JSON.stringify(r)
+      return key === ref.sent ? null : { r, key }
+    }
+    /** Whether a pump of the instance passes anything on now: a filed submission gone or with a changed
+     *  report, or an ack state that is not the stored one. Nothing else a pump does is seen outside
+     *  (`drainTransitions` hands back what the carrier never reads; a late delivery after a failure is
+     *  a changed report). The pump turn asks it of every instance it serves. */
+    const owes = (i: Instance, state: AckState): boolean => {
+      for (const [id, ref] of i.refs) if (reportDue(i, id, ref) !== null) return true
+      return unsaved(i, state) !== null
+    }
+    /** the instance's reports to the holder, each submission's changes in order (TRANSPORT.md rule 6),
+     *  and its ack state to the store; `state` is its ack state read in this turn */
+    const pump = (i: Instance, state: AckState) => {
+      if (!h) return
       for (const [id, ref] of [...i.refs]) {
-        let r: DeliveryReport | null
-        try {
-          if (!i.adapter.has(id)) {
-            i.refs.delete(id)
-            continue
-          }
-          r = i.adapter.report(id)
-        } catch {
+        const d = reportDue(i, id, ref)
+        if (d === null) continue
+        if (d === 'gone') {
+          i.refs.delete(id)
           continue
         }
-        if (r === null) continue
-        const key = JSON.stringify(r)
-        if (key === ref.sent) continue
-        ref.sent = key
-        h.report(r)
-        if (r.status === 'delivered' || r.status === 'failed') i.refs.delete(id)
+        ref.sent = d.key
+        h.report(d.r)
+        if (d.r.status === 'delivered' || d.r.status === 'failed') i.refs.delete(id)
       }
       try {
         i.adapter.drainTransitions()
       } catch {
         // retired meanwhile
       }
-      persist(i)
-      publish()
+      persist(i, state)
+    }
+    /** instances whose pump was asked for, in the order first asked; one turn of the event loop serves
+     *  every request made before it runs */
+    const due = new Set<Instance>()
+    let pumpTurn = false
+    /** A pump of the instance, a turn of the event loop later (never time: the adapter applies an
+     *  outcome after its wire call). The turn reads each instance's ack state once, pumps the instances
+     *  that owe something, and publishes once, from the states it read; it publishes when it served a
+     *  live instance, as a pump of each did. */
+    const pumpSoon = (i: Instance | undefined) => {
+      if (!i) return
+      due.add(i)
+      if (pumpTurn) return
+      pumpTurn = true
+      soon(() => {
+        pumpTurn = false
+        const list = [...due]
+        due.clear()
+        if (!live() || !h) return
+        const read = new Map<Instance, AckState>()
+        for (const x of list) {
+          if (x.closed) continue
+          const state = x.adapter.ackState()
+          read.set(x, state)
+          if (owes(x, state)) pump(x, state)
+        }
+        if (read.size > 0) publish(read)
+      })
     }
 
     /** frames the wire handed the instance: received by the holder, then concluded but for `later` */
@@ -884,7 +999,7 @@ export function mediatorTransport(cfg: MediatorCarrierConfig): MediatorCarrier {
       } catch {
         return
       }
-      soon(() => pump(i))
+      pumpSoon(i)
       void collect(i)
     }
     const schedule = () => {
@@ -974,12 +1089,27 @@ export function mediatorTransport(cfg: MediatorCarrierConfig): MediatorCarrier {
         const o = opening
         const handlers = h
         const route = routes()
+        // the view's entries and answerable documents by the relationship that carries them, in the
+        // view's order (one pass, not one per instance)
+        const byRel = <T extends { readonly recipient: { readonly contactId: string } }>(xs: readonly T[]) => {
+          const out = new Map<string, T[]>()
+          for (const e of xs) {
+            const rel = route.get(e.recipient.contactId)
+            if (rel === undefined) continue
+            const list = out.get(rel)
+            if (list) list.push(e)
+            else out.set(rel, [e])
+          }
+          return out
+        }
+        const entriesOf = byRel(view.entries)
+        const answerableOf = byRel(view.answerable ?? [])
         for (const i of instances.values()) {
           if (i.closed) continue
-          const entries = view.entries.filter((e) => route.get(e.recipient.contactId) === i.relId)
+          const entries = (i.relId !== null && entriesOf.get(i.relId)) || []
           // the accepted documents of its contact, for binding answers only, also across openings
           // (RLTP-VTI-5065, Delivery RLTP-DEL-6150)
-          const answerable = (view.answerable ?? []).filter((e) => route.get(e.recipient.contactId) === i.relId)
+          const answerable = (i.relId !== null && answerableOf.get(i.relId)) || []
           let refs
           try {
             refs = i.adapter.reconcile({ ...view, entries, answerable }, o.gate, now())
@@ -988,7 +1118,10 @@ export function mediatorTransport(cfg: MediatorCarrierConfig): MediatorCarrier {
             continue
           }
           for (const r of refs) i.refs.set(r.submissionId, { digest: r.digest, sent: null })
-          soon(() => pump(i))
+          // every reconciled instance is served by the next pump turn, as before; the turn pumps only
+          // those that owe something (owes): a reconcile that changed one relationship reports and
+          // writes for that one, and publishes once
+          pumpSoon(i)
         }
         for (const e of view.entries) {
           const k = e.resend === undefined ? e.digest : `${e.digest}#${e.resend}`
@@ -1002,6 +1135,18 @@ export function mediatorTransport(cfg: MediatorCarrierConfig): MediatorCarrier {
       },
       carry(next) {
         contacts = next
+        // per contact its first relationship of an id; across contacts the first that has an N
+        const nonces = new Map<string, string>()
+        for (const c of next) {
+          const here = new Set<string>()
+          for (const r of c.relationships) {
+            if (here.has(r.id)) continue
+            here.add(r.id)
+            const n = r.carrierNonce?.nonce
+            if (n !== undefined && !nonces.has(r.id)) nonces.set(r.id, n)
+          }
+        }
+        nonceOf = nonces
         plan()
         publish()
       },
