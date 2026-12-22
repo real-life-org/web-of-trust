@@ -349,7 +349,9 @@ instances (`answered`) before the collection that carried them is concluded.
 state) is written to the opening's app-db under `ack/<relationship id>` (sealed under the DEK) after
 every change, and when the instance closes, and restored into the next instance of the relationship
 with the restore instant. One relationship's reads and writes run in the order they were asked for: a
-restore never reads behind a write. The holder state is the truth for answers, and the ack state
+restore never reads behind a write. An instance's first write compares with what its build read: an
+opening writes only the ack states that differ from the stored ones (a write of the relationship asked
+for after the read makes the instance write in any case). The holder state is the truth for answers, and the ack state
 follows it: an instance restored from its ack state answers every open deposit the holder recorded
 answered (delivered, or refused by the receiver; `deliveryStatus`) before its first advance, so a
 crash between the holder's commit of an answer and the ack state write leaves no answered deposit
@@ -394,7 +396,11 @@ and its wire are closed, and its socket never opened (it opens at the instance's
 5. Each instance and its wire are objects of their own: closing names the instance; a withdrawal is a
    reconcile without the entry, bound to its submission in the library.
 6. Each submission's report is read from its instance and passed on when it changes, in the
-   adapter's order; one document goes through one relationship.
+   adapter's order; one document goes through one relationship. Reports and ack states are passed on in
+   pump turns: a reconcile asks for a pump of every instance it reconciled, a tick of every instance, an
+   ended deposit of its own; one turn of the event loop serves every request made before it runs. The
+   turn reads each instance's ack state once, pumps only the instances that owe something (a report that
+   changed, a submission gone, an ack state the store does not hold), and publishes the carriage once.
 
 The injection matrix `tests/crash/transport-mediator-*` (one seed per file, a vitest project of its own
 that runs after the rest of the suite, two files at a time) checks these against the real adapter and the
