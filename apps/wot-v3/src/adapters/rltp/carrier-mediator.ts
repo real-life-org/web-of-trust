@@ -46,6 +46,9 @@ import { createVtiWire, type VtiWire, type WireConfig } from './wire'
 
 /** how often (device time) the carrier advances its instances while the opening is in use */
 export const CARRIER_TICK_MS = 5000
+/** how long (device time) the result of an ended build may stay unpublished while other builds of the
+ *  opening still run: a build that hangs must not hide what the others found */
+export const CARRIER_BUILT_PUBLISH_MS = 250
 
 export interface MediatorCarrierConfig {
   /** C, the mediator's DID, exactly as configured for this build */
@@ -252,12 +255,24 @@ export function mediatorTransport(cfg: MediatorCarrierConfig): MediatorCarrier {
         status.set({ network: network(), carrier })
       }
     }
-    /** a relationship build ended (made, not carried, failed, or too late): the carriage is published
-     *  once the last running build of the lease ended, not once per build (an opening builds one instance
-     *  per carried relationship); a build that never ends leaves it to the next publish of anything else
-     *  (the plan at the tick, a pump, a wire's state) */
+    /** A relationship build ended (made, not carried, failed, or too late): the carriage is published once
+     *  the last running build of the lease ended, not once per build (an opening builds one instance per
+     *  carried relationship). While other builds still run, what this one found is published at the latest
+     *  CARRIER_BUILT_PUBLISH_MS later, by one timer for all builds that end meanwhile: a build that never
+     *  ends hides no other's result, and an opening whose builds end quickly publishes once. */
+    let builtTimer: (() => void) | null = null
     const publishBuilt = () => {
-      if (building.size === 0) publish()
+      if (building.size === 0) {
+        builtTimer?.()
+        builtTimer = null
+        publish()
+        return
+      }
+      if (builtTimer || !live()) return
+      builtTimer = clock.setTimer(clock.now() + CARRIER_BUILT_PUBLISH_MS, () => {
+        builtTimer = null
+        if (live()) publish()
+      })
     }
     /** this side's N of every relationship the contact view names, as the view gives it (per contact the
      *  first relationship of an id, the first contact whose one has an N): set with the view */
@@ -349,6 +364,8 @@ export function mediatorTransport(cfg: MediatorCarrierConfig): MediatorCarrier {
       scWires.clear()
       building.clear()
       buildingCards.clear()
+      builtTimer?.()
+      builtTimer = null
       cardTimer?.()
       cardTimer = null
       for (const d of [...drains]) d()

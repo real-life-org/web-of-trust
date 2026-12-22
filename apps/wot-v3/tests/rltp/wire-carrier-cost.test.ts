@@ -8,7 +8,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { deliveryHint, MediatorCarrierAdapter, wrapSealed, WireError, type AckState } from '@real-life/trust-protocol/adapters/vti-mediator'
 import { pack as tspPack } from '@openvtc/vti-tsp-js'
-import { CARRIER_TICK_MS, mediatorTransport as current, type MediatorCarrierConfig } from '../../src/adapters/rltp/carrier-mediator'
+import { CARRIER_BUILT_PUBLISH_MS, CARRIER_TICK_MS, mediatorTransport as current, type MediatorCarrierConfig } from '../../src/adapters/rltp/carrier-mediator'
 import { mediatorTransport as reference } from './reference/carrier-mediator-458530bd'
 import type { AckStore, CarrierOpening, CustodyLease, TransportHandlers } from '../../src/adapters/rltp/transport'
 import { deriveWireIdentities, type VtiWire } from '../../src/adapters/rltp/wire'
@@ -558,5 +558,39 @@ describe('the custody lease of the VTI mediator: the cost of a holder commit and
     expect(next.puts.map((p) => p.relId)).toEqual(['r1'])
     expect((store.get('r1') as AckState).send?.open).toEqual([])
     await next.lease.stop()
+  }, 60_000)
+
+  it('a build that hangs hides no other build\'s result: a contact without a hint shows no-hint within CARRIER_BUILT_PUBLISH_MS while another relationship\'s ack state read never returns (the reference published per build), and both agree again once it returns', async () => {
+    const shown: string[] = []
+    for (const make of [reference, current] as Make[]) {
+      // the read of r1's ack state is held from the moment `hold` is set
+      const gate = { hold: false, held: [] as (() => void)[] }
+      const ackSeam = (a: AckStore): AckStore => ({
+        ...a,
+        get: async (k) => {
+          if (gate.hold && k === 'r1') await new Promise<void>((r) => gate.held.push(r))
+          return a.get(k)
+        },
+      })
+      const w = await world(make, 0, Date.now(), { ackSeam })
+      const r1 = await relOf(1)
+      const bare = { id: 'c-bare', aliases: [], relationships: [{ id: 'r-bare', tuples: 1, chainedFrom: [], carrierNonce: { nonce: b64u(nonceOf(0, 40)), generation: '1' }, counterpartDeliveryHints: [] }] } as unknown as ContactView
+      gate.hold = true
+      w.lease.carry([bare, r1.contact])
+      for (let i = 0; i < 25; i++) await turn()
+      expect(gate.held.length).toBe(1)
+      // the build of r-bare ended (not carried), the one of r1 runs: published at the latest one period later
+      await w.clock.advance(CARRIER_BUILT_PUBLISH_MS)
+      for (let i = 0; i < 5; i++) await turn()
+      expect(w.lease.carriage.get().contacts['c-bare']).toBe('no-hint')
+      expect(w.lease.carriage.get().contacts['c1']).toBe('starting')
+      gate.hold = false
+      for (const r of gate.held.splice(0)) r()
+      await rest(w)
+      shown.push(JSON.stringify(w.lease.carriage.get()))
+      expect(w.lease.carriage.get().contacts['c-bare']).toBe('no-hint')
+      await w.lease.stop()
+    }
+    expect(shown[1]).toBe(shown[0])
   }, 60_000)
 })
