@@ -420,9 +420,13 @@ describe('the custody lease of the VTI mediator: the cost of a holder commit and
     const N = 3
     const small = await perCommit(current, N)
     const large = await perCommit(current, 10 * N)
-    // about 10 times (2 reads per instance: the reconcile's turn and the deposit's turn), never 100
-    expect(large.reads / small.reads).toBeLessThan(12)
-    expect(large.pumps / small.pumps).toBeLessThanOrEqual(10)
+    // one read per instance and pump turn. How many turns a commit takes is the event loop's business (the
+    // reconcile's turn and the deposit's turn fall into one or not), so the bound is per instance, with
+    // room for TURNS turns, and does not compare two runs with each other: the reference read every
+    // instance twice per pump, one pump per instance (below): 2 * n * n, far above TURNS * n at 10 * N
+    const TURNS = 6
+    expect(small.reads).toBeLessThanOrEqual(TURNS * N)
+    expect(large.reads).toBeLessThanOrEqual(TURNS * 10 * N)
     expect(large.pumps).toBe(small.pumps)
     // a commit at which every instance owes a report in the same turn (each one's held attempt passed the
     // status horizon): the turn pumps all of them and publishes once, from the states it read
@@ -453,12 +457,15 @@ describe('the custody lease of the VTI mediator: the cost of a holder commit and
     const owedLarge = await allOwe(10 * N)
     expect(owedSmall.pumps).toBe(N)
     expect(owedLarge.pumps).toBe(10 * N)
-    expect(owedLarge.reads / owedSmall.reads).toBeLessThan(12)
+    expect(owedSmall.reads).toBeLessThanOrEqual(TURNS * N)
+    expect(owedLarge.reads).toBeLessThanOrEqual(TURNS * 10 * N)
     const oldSmall = await perCommit(reference, N)
     const oldLarge = await perCommit(reference, 10 * N)
     // the reference: every pump published, and every publish read every instance twice
-    expect(oldLarge.reads / oldSmall.reads).toBeGreaterThan(50)
-    expect(oldLarge.pumps / oldSmall.pumps).toBeGreaterThan(5)
+    expect(oldSmall.reads).toBeGreaterThanOrEqual(2 * N * N)
+    expect(oldLarge.reads).toBeGreaterThanOrEqual(2 * 10 * N * 10 * N)
+    expect(oldLarge.reads).toBeGreaterThan(TURNS * 10 * N)
+    expect(oldLarge.pumps).toBeGreaterThanOrEqual(10 * N)
   }, 120_000)
 
   it('an opening over a stored state writes no ack state that is unchanged and writes the changed ones (the reference rewrote every one)', async () => {
