@@ -1,0 +1,4 @@
+* Zwei Begegnungen mit derselben Person werden ein Kontakt, auf beiden Seiten. Nachrichten, die dabei unterwegs sind, kommen an.
+* Kontakte können einen eigenen Namen bekommen.
+* Der Code zum Verbinden ist kleiner und lässt sich schneller scannen.
+* Tippen und Senden reagieren deutlich schneller.
