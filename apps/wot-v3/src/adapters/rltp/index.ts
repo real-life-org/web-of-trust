@@ -339,6 +339,16 @@ export function createRltpPort(deps: RltpDeps): RltpPort {
     ...(deps.interop ? { interop: deps.interop } : {}),
     runtime,
     session: () => session,
-    diagnostics: { ...diagnostics, stock: async () => (session ? session.stockReport() : null) },
+    diagnostics: {
+      ...diagnostics,
+      // the stock of the session that is open when the call began, and only while it still is: a report
+      // that returns after a lock, or after another opening took its place, is not handed out
+      stock: async () => {
+        const s = session
+        if (!s) return null
+        const lines = await s.stockReport()
+        return session === s ? lines : null
+      },
+    },
   }
 }

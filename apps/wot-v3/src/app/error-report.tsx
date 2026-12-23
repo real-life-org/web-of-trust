@@ -2,7 +2,7 @@
 // adapter recorded, never identifiers, keys or texts. The one place outside the adapter and the
 // harness that reads port/diagnostics.ts (.dependency-cruiser.cjs `diagnostics-restricted`). The
 // composition installs the adapter's log; the screen lists it under Settings › Development.
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { DiagnosticEntry } from '../port/diagnostics'
 import { useConnectivity, useFormat, usePlatform } from '../hooks'
 import { useI18n } from '../i18n'
@@ -36,7 +36,7 @@ export function DiagnosticsScreen({ onBack }: { onBack: () => void }) {
     const id = setInterval(() => setEntries(reader?.list() ?? []), 1000)
     return () => clearInterval(id)
   }, [])
-  // the stock is read when the screen opens and again for every share
+  // the stock is read when the screen opens and again for every share, which also shows what it read
   const [stock, setStock] = useState<readonly string[] | null>(null)
   useEffect(() => {
     let on = true
@@ -55,12 +55,25 @@ export function DiagnosticsScreen({ onBack }: { onBack: () => void }) {
       ...(lines ? ['stock', ...lines, ''] : []),
       ...entries.map((e) => `${new Date(e.at).toISOString()} ${e.code}${e.ref ? ` [${e.ref}]` : ''}${e.detail ? ` ${e.detail}` : ''}`),
     ].join('\n')
+  // a share that is still under way when the screen goes (a lock, another screen) hands nothing over
+  const shown = useRef(true)
+  useEffect(() => {
+    shown.current = true
+    return () => {
+      shown.current = false
+    }
+  }, [])
   const share = async () => {
-    const lines = (await reader?.stock?.().catch(() => null)) ?? stock
+    // the stock as it is now, or none: what the screen read earlier is never shared under a new time
+    const lines = (await reader?.stock?.().catch(() => null)) ?? null
+    if (!shown.current) return
+    setStock(lines)
     const text = report(lines)
     const name = `wot-diagnostics-${new Date().toISOString().replace(/[:.]/g, '-')}.txt`
     let r = await platform.share.shareFile({ name, text, title: x.title })
+    if (!shown.current) return
     if (r === 'unsupported') r = await platform.share.share({ text })
+    if (!shown.current) return
     if (r === 'unsupported') toast.show((await platform.clipboard.copy(text)) ? x.copied : x.shareFailed)
   }
   return (
