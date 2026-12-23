@@ -16,7 +16,7 @@ const fault = vi.hoisted(() => ({
 interface HolderLike {
   readonly closed: boolean
   resume(when: number): Promise<unknown>
-  receive(env: unknown, when: number): Promise<unknown>
+  receive(env: unknown, when: number, ...rest: unknown[]): Promise<unknown>
   sendMessage(...args: unknown[]): Promise<unknown>
 }
 vi.mock('@real-life/trust-protocol', async original => {
@@ -25,9 +25,9 @@ vi.mock('@real-life/trust-protocol', async original => {
     const h = await lib.createHolder(...args)
     return { ...h, get closed() { return h.closed },
       resume: (when: number) => fault.resume ? Promise.reject(Error('resume storage unavailable')) : h.resume(when),
-      receive: (env: unknown, when: number) => {
+      receive: (env: unknown, when: number, ...rest: unknown[]) => {
         const reason = fault.receiveAs
-        if (!reason) return h.receive(env, when)
+        if (!reason) return h.receive(env, when, ...rest)
         fault.receiveAs = null
         return Promise.resolve({ disposition: 'failed', reason, stage: 9 } as never)
       },
@@ -196,7 +196,7 @@ it.each([['rate-limited', 'later'], ['gate-future', 'taken'], ['consumed-challen
   'receive failed(%s) answers %s (Delivery §5: every failure but rate-limited is terminal)',
   async (reason, expected) => {
     const answers: string[] = []
-    const p = await pair((t) => ({ ...t, start(h) { t.start({ ...h, envelope: async (env) => { const a = await h.envelope(env); answers.push(a); return a } }) } }))
+    const p = await pair((t) => ({ ...t, start(h) { t.start({ ...h, envelope: async (env, via) => { const a = await h.envelope(env, via); answers.push(a); return a } }) } }))
     try {
       fault.receiveAs = reason
       expect((await p.scanned()).ok).toBe(true)

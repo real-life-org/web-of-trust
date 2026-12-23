@@ -13,7 +13,7 @@
 //   frame:   a frame comes twice (absorbed)
 //   receive: the holder answers rate-limited, or throws (the frame stays, comes again)
 //   hint:    the counterpart's card has no hint, or one for another carrier (not carried: custody)
-//   chained: a relationship is chained into another (its instance closes, its ack state goes)
+//   chained: a relationship is united into another (its line stays: instance and ack state are kept, nothing new is sent on it)
 //   deadline: a mediator that carries no routed frames, 72 h of quiet: the switch (RLTP-VTI-3130)
 //   kill:    the process dies (no shutdown: its stores sealed, its network gone) right after the holder
 //            committed an answer, right after a routed refusal, with a deposit in flight, or right after
@@ -839,8 +839,8 @@ async function runSeed(seed: number, standing: Standing) {
           continue
         }
         case 'relationship/chained': {
-          // a relationship of A's own, carried: F's. The library's flows chain nothing before continuity,
-          // so the view folds it into B's relationship (RLTP-VTI-1230): its instance closes for good
+          // a relationship of A's own, carried: F's. The view folds it into B's relationship as a union does:
+          // its line stays a binding of that relationship, its ack state stays, new documents go on B's line
           const fId = await aScans(F)
           folded.add(fId)
           await step()
@@ -850,14 +850,13 @@ async function runSeed(seed: number, standing: Standing) {
           await send(A, aId)
           await step()
           const after = [...(await appA.readAll()).kv.keys()].filter((x) => x.startsWith(KV.acks))
-          const gone = before.filter((x) => !after.includes(x)).map((x) => x.slice(KV.acks.length))
-          if (gone.length === 1) hit(c, ` ${gone[0]?.slice(0, 10)}`)
+          if (after.length === 2 && before.every((x) => after.includes(x))) hit(c)
           else violations.push(`chained: ack states before ${before.length}, after ${after.length}`)
           const n = deposits.length
           await send(A, aId)
           await send(A, fId)
           await step()
-          if (deposits.slice(n).some((d) => gone.includes(d.relId))) violations.push('chained: the closed instance deposited again')
+          if (new Set(deposits.slice(n).map((d) => d.relId)).size > 1) violations.push('chained: documents were deposited on both lines of the united relationship')
           if ((await carriageOf(A))[aId] === undefined) violations.push('chained: the chain is no longer carried')
           continue
         }

@@ -13,6 +13,7 @@ import { deriveWireIdentities, type VtiWire } from '../../src/adapters/rltp/wire
 import { mediatorDouble, remark, type MediatorDouble } from '../../harness/mediator-double'
 import { virtualClock, type VirtualClock } from '../../src/platform/fake'
 import type { DiagnosticCode } from '../../src/port/diagnostics'
+import { bound } from './lines'
 
 type ContactView = Parameters<CustodyLease['carry']>[0][number]
 type RelationshipView = ContactView['relationships'][number]
@@ -50,7 +51,7 @@ type Party = Awaited<ReturnType<typeof party>>
 
 /** the relationship the displayer's holder records for the card: its N, the scanner's hints */
 const relationship = (displayer: Party, hints: string[]): RelationshipView =>
-  ({ id: 'r-card', tuples: 1, chainedFrom: [], carrierNonce: { nonce: b64u(displayer.nonce), generation: '1' }, counterpartDeliveryHints: hints }) as unknown as RelationshipView
+  bound({ id: 'r-card', tuples: 1, chainedFrom: [], carrierNonce: { nonce: b64u(displayer.nonce), generation: '1' }, counterpartDeliveryHints: hints }) as unknown as RelationshipView
 const contactOf = (rel: RelationshipView): ContactView => ({ id: 'c-scanner', aliases: [], relationships: [rel] }) as unknown as ContactView
 const entry = (digest: string, at: number): TransportEntry =>
   ({ digest, kind: 'document', envelope: sealOf({ rkid: CARD_KEY, v: digest }), type: 't', threadId: 't', recipient: { contactId: 'c-scanner', rkid: 'r', keyAgreement: 'k' }, attempt: 1, since: at, notAfter: at + 86_400_000 }) as unknown as TransportEntry
@@ -127,7 +128,7 @@ async function displayer(
       }
       bundles++
       if (bundles > 1 && !(env as { copy?: boolean }).copy) return { answer: 'taken', recorded: null }
-      return { answer: 'taken', recorded }
+      return { answer: 'taken', recorded: recorded?.bindings[0] ?? null }
     },
     diagnose: (code, detail) => diagnosed.push({ code, ...(detail !== undefined ? { detail } : {}) }),
   }
@@ -527,7 +528,7 @@ describe('the displayed card’s instance (VTI 0.26 §1c)', () => {
       offer: () => undefined,
       answered: async () => [],
       record: async () => undefined,
-      receiveAtCard: async (env) => (judged.push(meta(env)), { answer: 'taken', recorded: relationship(A, [B.hint]) }),
+      receiveAtCard: async (env) => (judged.push(meta(env)), { answer: 'taken', recorded: relationship(A, [B.hint]).bindings[0] ?? null }),
       diagnose: () => undefined,
     })
     lease.activate()

@@ -1,17 +1,26 @@
 // The VTI mediator as the device's carrier (TRANSPORT.md "The VTI mediator"; VTI Mediator Adapter
 // Profile 0.29; lib 0.10.0 `./adapters/vti-mediator`). One custody lease per holder opening; while the
-// opening is in use, one MediatorCarrierAdapter of the library per carried relationship, each over a
-// wire of its own (one session per relationship and side, `wire.ts`).
+// opening is in use, one MediatorCarrierAdapter of the library per carried line, each over a wire of
+// its own (one session per line and side, `wire.ts`).
 //
-//  - Carried is a relationship with this side's carrier nonce N and exactly one readable delivery hint
-//    of the counterpart for C (readDeliveryHints, RLTP-VTI-1225, 1227). Without one it is not carried
-//    (RLTP-VTI-1235): its documents stay in the holder's custody, reported awaiting-transport.
-//  - A relationship chained into another (its id in another one's `chainedFrom`) closes its instance
-//    and gets no successor; its ack state is dropped (§6, RLTP-VTI-1230).
-//  - reconcile(view) hands each instance the entries of its contact; the instance hands each one over
-//    through the holder (lib reconcile with the holder as the gate) and withdraws what the view no
-//    longer names. Reports are read from the instance and passed to the holder when they change, in
-//    order per submission.
+//  - A line is a carrier binding of a relationship (`RelationshipView.bindings`, lib 0.52.0): the
+//    relationship an enactment opened (`domain`, the key the line's state is kept under) with this
+//    side's carrier nonce N of that enactment. A relationship has its own line, on which its new
+//    documents are sent (`sends`), and one for every relationship united into it, as long as a key of a
+//    tuple opened under it is held: every line is fetched from, so what the counterpart deposited on a
+//    line the relationship no longer sends on still arrives.
+//  - Carried is a line with exactly one readable delivery hint of the counterpart for C
+//    (readDeliveryHints, RLTP-VTI-1225, 1227). Without one it is not carried (RLTP-VTI-1235): its
+//    documents stay in the holder's custody, reported awaiting-transport.
+//  - A line the view no longer names closes its instance; its ack state stays in the store.
+//  - An envelope is handed to the holder with the line it arrived on (`via`); the holder keeps it with
+//    what it owes for the document, and the acknowledgement names it in the custody view
+//    (`TransportEntry.via`), so that it goes back where the document came from.
+//  - reconcile(view) hands each instance the entries of its line: those that name it, and of those
+//    that name none the ones of the contacts whose relationship sends on it; the instance hands each
+//    one over through the holder (lib reconcile with the holder as the gate and the line) and
+//    withdraws what the view no longer names. Reports are read from the instance and passed to the
+//    holder when they change, in order per submission.
 //  - Frames the wire hands an instance are collected, received by the holder one by one and concluded,
 //    except those the holder answered `later` (a transient refusal): they stay unacknowledged. A
 //    counterpart's answer to a carried document (`trust-task-error`, `trust-task-next-step`), which the
@@ -21,9 +30,9 @@
 //  - reconcile hands each instance, beside the custody entries, the holder's `answerable` documents of
 //    its contact (accepted, not yet terminal): the adapter binds answers to them across openings
 //    (RLTP-VTI-5065, Delivery RLTP-DEL-6150).
-//  - The ack state (with the send state) is persisted per relationship in the opening's app-db after
+//  - The ack state (with the send state) is persisted per line (under its `domain`) in the opening's app-db after
 //    every change and when an instance closes, and restored into the next instance; a snapshot the
-//    library refuses (fail-closed) leaves the relationship not carried in this opening.
+//    library refuses (fail-closed) leaves the line not carried in this opening.
 //  - Time is the opening's holder time on the device clock (#430); the carrier's own tick (advance:
 //    attempts, acknowledgements, the switch check) runs every CARRIER_TICK_MS of device time.
 //  - A card this device displays with an offer for C has an instance of its own while its challenge
@@ -32,15 +41,15 @@
 //    a frame reaches the holder only as an envelope sealed to the card's key; once the challenge is
 //    recorded (a bundle the holder judged unique or duplicate-known, or the optical capture), the
 //    instance binds to the identities the sent card's hint names and becomes the instance of the new
-//    relationship. It closes when the challenge ends unbound, or when the sent card names no
+//    relationship's line. It closes when the challenge ends unbound, or when the sent card names no
 //    readable hint for C.
 
-import type { ContactView, DeliveryReport, RelationshipView, TransportView } from '@real-life/trust-protocol'
+import type { CarrierBindingView, ContactView, DeliveryReport, TransportView, Via } from '@real-life/trust-protocol'
 import { deliveryHint, MediatorCarrierAdapter, readDeliveryHint, readDeliveryHints, WireError, type AckState, type MediatorWire, type SendMode } from '@real-life/trust-protocol/adapters/vti-mediator'
 import type { ReadStore } from '../../port'
 import { writableStore } from '../../port'
 import type { NetworkPort } from '../../platform/ports'
-import { challengeEnd, challengeOpen, DRAIN_LIMIT_MS, type AckStore, type Carriage, type CarrierOpening, type ContactCarriage, type CustodyLease, type DeviceTimers, type DisplayedCard, type TransportHandlers, type TransportStatus } from './transport'
+import { challengeEnd, challengeOpen, DRAIN_LIMIT_MS, numbered, type AckStore, type Carriage, type CarrierOpening, type ContactCarriage, type CustodyLease, type DeviceTimers, type DisplayedCard, type TransportHandlers, type TransportStatus } from './transport'
 import { openSharedConnectWire, type SharedConnectWire } from './shared-connect-wire'
 import { createVtiWire, type VtiWire, type WireConfig } from './wire'
 
@@ -57,9 +66,9 @@ export interface MediatorCarrierConfig {
   readonly network?: NetworkPort
   /** the network below the wire (tests, harness: the mediator double) */
   readonly net?: WireConfig['net']
-  /** tests and the harness: a wire as the adapter instance of a relationship sees it (fault injection);
-   *  `key` is the relationship id, or `card:<challenge>` for a displayed card's instance (the key it
-   *  was built under, also after its binding) */
+  /** tests and the harness: a wire as the adapter instance of a line sees it (fault injection); `key` is
+   *  the line's domain (the id of the relationship its enactment opened), or `card:<challenge>` for a
+   *  displayed card's instance (the key it was built under, also after its binding) */
   readonly seam?: (wire: VtiWire, key: string) => VtiWire
   /** tests and the harness: the ack store as the carrier sees it (fault injection) */
   readonly ackSeam?: (store: AckStore) => AckStore
@@ -100,8 +109,11 @@ interface InstanceRef {
 }
 
 interface Instance {
-  /** the relationship it carries; null while it is a displayed card's instance not bound yet */
+  /** the line it carries, by its domain; null while it is a displayed card's instance not bound yet */
   relId: string | null
+  /** this side's N of the line, as the view names it (base64url): with the domain, what the holder is told
+   *  an envelope arrived on */
+  nonce: string
   /** the displayed card it was opened for, also after its binding; null for one built for a
    *  relationship */
   readonly card: DisplayedCard | null
@@ -148,17 +160,18 @@ export function mediatorTransport(cfg: MediatorCarrierConfig): MediatorCarrier {
      *  generations; its marker below belongs to it: a build that ends removes only a marker that is
      *  still its own (a deactivation clears the markers, the next generation sets its own) */
     let buildSeq = 0
-    /** relationships whose instance is being built, by the build that marks them */
+    /** lines whose instance is being built, by the build that marks them */
     const building = new Map<string, number>()
-    /** relationships found not carried in this generation, and why */
+    /** lines found not carried in this generation, and why */
     const uncarried = new Map<string, Exclude<ContactCarriage, 'routed' | 'direct' | 'starting'>>()
-    /** chained relationships whose ack state this opening deleted */
-    const forgotten = new Set<string>()
     /** a build that failed for a transient reason is planned again on the device clock */
     let rebuild: (() => void) | null = null
-    /** relationships chained into another: closed for good in this opening */
-    const chained = new Set<string>()
     let contacts: readonly ContactView[] = []
+    /** the lines the contact view names, by domain (the first binding of a domain in the view's order): set
+     *  with the view */
+    let lines = new Map<string, CarrierBindingView>()
+    /** the lines of each contact (by its id and its aliases): the domains of all bindings of its relationships */
+    let linesOf = new Map<string, string[]>()
     /** the cards this device displays with an offer for C (the session's list) */
     let displayed: readonly DisplayedCard[] = []
     /** displayed cards' instances not bound yet, by the card's N */
@@ -209,15 +222,17 @@ export function mediatorTransport(cfg: MediatorCarrierConfig): MediatorCarrier {
     const answeredWhileBuilding = new Set<Set<string>>()
     const now = () => opening?.when() ?? clock.now()
 
-    /** the relationship that carries a contact's documents: the first of its relationships (in the
-     *  view's order) with this side's N that is neither chained nor found not carried. Every carried
-     *  relationship of a contact reaches the same counterpart; one of them sends, so a document is
-     *  never deposited on two routes. The others still receive. */
+    /** the bindings of a contact that send, in the view's order: each relationship's own line */
+    const sending = (c: ContactView): CarrierBindingView[] => c.relationships.flatMap((r) => r.bindings.filter((b) => b.sends))
+    /** the line that carries a contact's new documents: the first of its relationships' sending lines
+     *  (in the view's order) that is not found not carried. Every carried line of a contact reaches the
+     *  same counterpart; one of them sends, so a document is never deposited on two routes. The others
+     *  still receive. */
     const routes = (): Map<string, string> => {
       const out = new Map<string, string>()
       for (const c of contacts) {
-        const r = c.relationships.find((x) => x.carrierNonce && !chained.has(x.id) && !uncarried.has(x.id))
-        if (r) for (const id of [c.id, ...c.aliases]) out.set(id, r.id)
+        const b = sending(c).find((x) => !uncarried.has(x.domain))
+        if (b) for (const id of [c.id, ...c.aliases]) out.set(id, b.domain)
       }
       return out
     }
@@ -236,12 +251,12 @@ export function mediatorTransport(cfg: MediatorCarrierConfig): MediatorCarrier {
       const route = routes()
       for (const c of contacts) {
         // a contact met without a carrier offer has no N: its card named no hint for this carrier
-        if (!c.relationships.some((r) => r.carrierNonce)) {
+        if (sending(c).length === 0) {
           for (const id of [c.id, ...c.aliases]) byContact[id] = 'no-hint'
           continue
         }
-        // the route's state, or why the contact's own relationship is not carried
-        const rel = route.get(c.id) ?? c.relationships.find((r) => r.carrierNonce && !chained.has(r.id))?.id
+        // the route's state, or why the contact's own sending line is not carried
+        const rel = route.get(c.id) ?? sending(c)[0]?.domain
         const s = rel ? stateOf(rel, ackOf) : 'not-carried'
         for (const id of [c.id, ...c.aliases]) byContact[id] = s
       }
@@ -274,13 +289,10 @@ export function mediatorTransport(cfg: MediatorCarrierConfig): MediatorCarrier {
         if (live()) publish()
       })
     }
-    /** this side's N of every relationship the contact view names, as the view gives it (per contact the
-     *  first relationship of an id, the first contact whose one has an N): set with the view */
-    let nonceOf = new Map<string, string>()
-    /** a displayed card's instance with this relationship's N is running or being built: it becomes
-     *  the relationship's instance at its binding */
+    /** a displayed card's instance with this line's N is running or being built: it becomes the line's
+     *  instance at its binding */
     const cardPending = (relId: string): boolean => {
-      const n = nonceOf.get(relId)
+      const n = lines.get(relId)?.carrierNonce.nonce
       return n !== undefined && (cards.has(n) || buildingCards.has(n))
     }
     const stateOf = (relId: string, ackOf: (i: Instance) => AckState): ContactCarriage => {
@@ -293,7 +305,7 @@ export function mediatorTransport(cfg: MediatorCarrierConfig): MediatorCarrier {
       return rebuild ? 'starting' : 'not-carried'
     }
 
-    /** the ack store, one relationship's reads and writes in the order they were asked for: a read
+    /** the ack store, one line's reads and writes in the order they were asked for: a read
      *  after a write sees it (a restore never reads behind a close's write, review 435 R1-5) */
     const chains = new Map<string, Promise<unknown>>()
     const inOrder = <T>(relId: string, fn: () => Promise<T>): Promise<T> => {
@@ -307,7 +319,7 @@ export function mediatorTransport(cfg: MediatorCarrierConfig): MediatorCarrier {
       })
       return p
     }
-    /** writes asked for per relationship (every put of its ack state, also a deletion): a build that
+    /** writes asked for per line (every put of its ack state, also a deletion): a build that
      *  read the stored state knows from it whether a write was asked for after its read */
     const puts = new Map<string, number>()
     const putAck = (o: CarrierOpening, relId: string, state: AckState | null): Promise<void> => {
@@ -378,39 +390,25 @@ export function mediatorTransport(cfg: MediatorCarrierConfig): MediatorCarrier {
       publish()
     }
 
-    /** the latest view names counterpart hints for this relationship */
-    const hintsNamed = (relId: string): boolean => contacts.some((c) => c.relationships.some((r) => r.id === relId && (r.counterpartDeliveryHints ?? []).length > 0))
+    /** the latest view names counterpart hints for this line */
+    const hintsNamed = (relId: string): boolean => (lines.get(relId)?.counterpartDeliveryHints ?? []).length > 0
 
-    /** the instances this generation should run: build what is missing, close what was chained */
+    /** the instances this generation should run: build what is missing, close what the view no longer names */
     const plan = () => {
       if (!live()) return
-      chained.clear()
-      for (const c of contacts) for (const r of c.relationships) for (const id of r.chainedFrom) chained.add(id)
-      const present = new Map<string, RelationshipView>()
-      for (const c of contacts) for (const r of c.relationships) if (r.carrierNonce) present.set(r.id, r)
+      const present = lines
       for (const i of [...instances.values()]) {
-        // chained into another relationship (§6, RLTP-VTI-1230): closed, no successor
         const relId = i.relId ?? ''
-        if (chained.has(relId)) close(i, true)
-        else if (present.has(relId)) i.viewed = true
-        // a card instance its own bundle bound waits for the view that names its relationship, while
-        // the challenge is open; otherwise a relationship the view no longer names closes
+        if (present.has(relId)) i.viewed = true
+        // a card instance its own bundle bound waits for the view that names its line, while the
+        // challenge is open; otherwise a line the view no longer names closes. Its ack state stays: a
+        // view that names it again (the same holder, opened again) restores it
         else if (i.viewed || !i.card || !challengeOpen(i.card, now())) close(i, false)
-      }
-      // a chained relationship's ack state goes, whether an instance of it ran in this opening or not
-      for (const id of chained) {
-        if (forgotten.has(id) || !opening) continue
-        forgotten.add(id)
-        const o = opening
-        void putAck(o, id, null).catch(() => {
-          forgotten.delete(id)
-          o.diagnose('carrier-ack-state-unsaved')
-        })
       }
       // displayed cards (RLTP-VTI-1250 to 1270): a recorded challenge binds its instance, an ended or no
       // longer displayed one closes it, a running one without an instance gets one
-      const byNonce = new Map<string, RelationshipView>()
-      for (const rel of present.values()) if (rel.carrierNonce) byNonce.set(rel.carrierNonce.nonce, rel)
+      const byNonce = new Map<string, CarrierBindingView>()
+      for (const rel of present.values()) byNonce.set(rel.carrierNonce.nonce, rel)
       const t = now()
       for (const ci of [...cards.values()]) {
         const card = ci.card as DisplayedCard
@@ -431,10 +429,10 @@ export function mediatorTransport(cfg: MediatorCarrierConfig): MediatorCarrier {
         // a relationship whose counterpart's hints came after it opened (shared-connect without a carrier:
         // the card in a code names none, the issue step brings them, lib 0.22.0) is carried from then on
         if (uncarried.get(relId) === 'no-hint' && (rel.counterpartDeliveryHints ?? []).length > 0) uncarried.delete(relId)
-        if (chained.has(relId) || instances.has(relId) || building.has(relId) || uncarried.has(relId)) continue
-        // the instance of a displayed card with this N becomes the relationship's (it binds above, or
-        // once its collection or its build ended)
-        const n = rel.carrierNonce?.nonce ?? ''
+        if (instances.has(relId) || building.has(relId) || uncarried.has(relId)) continue
+        // the instance of a displayed card with this N becomes the line's (it binds above, or once its
+        // collection or its build ended)
+        const n = rel.carrierNonce.nonce
         if (cards.has(n) || buildingCards.has(n)) continue
         void track(build(rel))
       }
@@ -464,12 +462,12 @@ export function mediatorTransport(cfg: MediatorCarrierConfig): MediatorCarrier {
      *  the sent card's hint names, never to a frame's sender, and becomes the instance of the new
      *  relationship. Without a readable hint for C the instance closes and the relationship is not
      *  carried (RLTP-VTI-1235). */
-    const bindTo = (i: Instance, rel: RelationshipView) => {
+    const bindTo = (i: Instance, rel: CarrierBindingView) => {
       if (i.closed || i.relId !== null) return
       const hints = rel.counterpartDeliveryHints ?? []
       const peer = readDeliveryHints(hints, C, { connection: i.wire.connectionDid })
-      if (!peer || instances.has(rel.id)) {
-        if (!peer) uncarried.set(rel.id, hints.length === 0 ? 'no-hint' : 'hint-unreadable')
+      if (!peer || instances.has(rel.domain)) {
+        if (!peer) uncarried.set(rel.domain, hints.length === 0 ? 'no-hint' : 'hint-unreadable')
         if (i.collecting) i.closeAfter = true
         else close(i, false)
         return
@@ -481,11 +479,11 @@ export function mediatorTransport(cfg: MediatorCarrierConfig): MediatorCarrier {
         return
       }
       cards.delete((i.card as DisplayedCard).nonce)
-      i.relId = rel.id
+      i.relId = rel.domain
       // recorded through the view (optically, another carrier): the view names it already; recorded by
       // its own bundle, the view names it at the next carry()
-      i.viewed = contacts.some((c) => c.relationships.some((r) => r.id === rel.id))
-      instances.set(rel.id, i)
+      i.viewed = lines.has(rel.domain)
+      instances.set(rel.domain, i)
       persist(i)
       publish()
       schedule()
@@ -522,12 +520,12 @@ export function mediatorTransport(cfg: MediatorCarrierConfig): MediatorCarrier {
     }
 
     /** an instance in place: its state watcher, its admission at the mediator (binding README fact 3).
-     *  At most one instance per relationship and per card N: a result for a slot that has an instance
+     *  At most one instance per line and per card N: a result for a slot that has an instance
      *  already is closed (adapter and wire, its socket never opened), never set in its place.
-     *  `stored`: the ack state the store holds for the relationship as JSON, when the build read it and no
-     *  write was asked for since (null otherwise): only a state that differs from it is written. The
-     *  caller publishes. */
-    const install = (ref: InstanceRef, made: { adapter: MediatorCarrierAdapter; wire: VtiWire }, relId: string | null, card: DisplayedCard | null, stored: string | null = null): Instance | null => {
+     *  `nonce`: this side's N the instance was built under. `stored`: the ack state the store holds for the
+     *  line as JSON, when the build read it and no write was asked for since (null otherwise): only a
+     *  state that differs from it is written. The caller publishes. */
+    const install = (ref: InstanceRef, made: { adapter: MediatorCarrierAdapter; wire: VtiWire }, relId: string | null, card: DisplayedCard | null, nonce: string, stored: string | null = null): Instance | null => {
       const taken =
         relId !== null ? instances.has(relId) : card !== null && (cards.has(card.nonce) || [...instances.values()].some((x) => x.card?.nonce === card.nonce))
       if (taken) {
@@ -537,6 +535,7 @@ export function mediatorTransport(cfg: MediatorCarrierConfig): MediatorCarrier {
       }
       const i: Instance = {
         relId,
+        nonce,
         card,
         closeAfter: false,
         viewed: relId !== null,
@@ -600,17 +599,19 @@ export function mediatorTransport(cfg: MediatorCarrierConfig): MediatorCarrier {
         publish()
         return
       }
-      const placed = install(ref, made, null, card)
+      const placed = install(ref, made, null, card, card.nonce)
       publish()
       if (!placed) return
       // recorded meanwhile (an optical capture): it binds now
       plan()
     }
 
-    const build = async (rel: RelationshipView) => {
+    const build = async (line: CarrierBindingView) => {
       const o = opening
       const g = gen
-      if (!o || !rel.carrierNonce) return
+      if (!o) return
+      /** the line by its domain: the key of everything kept for it */
+      const rel = { id: line.domain, carrierNonce: line.carrierNonce, counterpartDeliveryHints: line.counterpartDeliveryHints }
       const ref: InstanceRef = { calls: { n: 0, next: new Set() } }
       const token = ++buildSeq
       building.set(rel.id, token)
@@ -693,16 +694,17 @@ export function mediatorTransport(cfg: MediatorCarrierConfig): MediatorCarrier {
       // the answers committed while it was built (lease.answered reached no instance of it yet)
       answeredWhileBuilding.delete(late)
       for (const d of late) made.adapter.answered(d, now())
-      if (g !== gen || !live() || chained.has(rel.id)) {
+      // the view names the line no longer, or under another N, since the build began: nothing is installed
+      if (g !== gen || !live() || lines.get(rel.id)?.carrierNonce.nonce !== rel.carrierNonce.nonce) {
         made.adapter.close()
         made.wire.close()
         publishBuilt()
         return
       }
-      // what the store holds is known only while no write of the relationship was asked for after the
-      // read (a close of an earlier instance, a deletion of a chain): otherwise the state is written
+      // what the store holds is known only while no write of the line was asked for after the read (a
+      // close of an earlier instance): otherwise the state is written
       const stored = read !== null && (puts.get(rel.id) ?? 0) === read.puts ? read.json : null
-      const placed = install(ref, made, rel.id, null, stored)
+      const placed = install(ref, made, rel.id, null, rel.carrierNonce.nonce, stored)
       publishBuilt()
       if (!placed) return
       // a fresh custody view for the new instance (RLTP-VTI-6110: only through the holder's view)
@@ -842,6 +844,10 @@ export function mediatorTransport(cfg: MediatorCarrierConfig): MediatorCarrier {
       })
     }
 
+    /** the line an instance's frames arrive on, as the holder is told: null while a displayed card's
+     *  instance is not bound (its bundle opens the line; what is owed for it goes on the new relationship's
+     *  sending line, which is this one) */
+    const viaOf = (i: Instance): Via | undefined => (i.relId === null ? undefined : { domain: i.relId, nonce: i.nonce })
     /** frames the wire handed the instance: received by the holder, then concluded but for `later` */
     const collect = (i: Instance | undefined): Promise<void> | void => {
       if (!i || i.closed || !live()) return
@@ -873,7 +879,7 @@ export function mediatorTransport(cfg: MediatorCarrierConfig): MediatorCarrier {
               else if (a === 'taken') took = true
               continue
             }
-            const a = handlers && g === gen ? await handlers.envelope(env).catch(() => 'later' as const) : 'later'
+            const a = handlers && g === gen ? await handlers.envelope(env, viaOf(i)).catch(() => 'later' as const) : 'later'
             if (a === 'later') keep.push(item.queueId)
             else took = true
           }
@@ -957,7 +963,7 @@ export function mediatorTransport(cfg: MediatorCarrierConfig): MediatorCarrier {
           refuseAtCard(i, queueId, 'not the counterpart')
           return 'dropped'
         }
-        const a = h && g === gen ? await h.envelope(env).catch(() => 'later' as const) : 'later'
+        const a = h && g === gen ? await h.envelope(env, viaOf(i)).catch(() => 'later' as const) : 'later'
         return a === 'later' ? 'later' : 'taken'
       }
       if ((env as { rkid?: unknown } | null)?.rkid !== card.rkid) {
@@ -1089,12 +1095,14 @@ export function mediatorTransport(cfg: MediatorCarrierConfig): MediatorCarrier {
         const o = opening
         const handlers = h
         const route = routes()
-        // the view's entries and answerable documents by the relationship that carries them, in the
-        // view's order (one pass, not one per instance)
-        const byRel = <T extends { readonly recipient: { readonly contactId: string } }>(xs: readonly T[]) => {
+        // the view's entries by the line that carries them, in the view's order
+        // (one pass, not one per instance): an entry that names a line (an acknowledgement, a duplicate's
+        // answer: back where the document came from) goes to that one, also where the relationship sends
+        // on another by now; every other one goes on the line its contact's relationship sends on
+        const byRel = <T extends { readonly recipient: { readonly contactId: string }; readonly via?: Via }>(xs: readonly T[]) => {
           const out = new Map<string, T[]>()
           for (const e of xs) {
-            const rel = route.get(e.recipient.contactId)
+            const rel = e.via ? e.via.domain : route.get(e.recipient.contactId)
             if (rel === undefined) continue
             const list = out.get(rel)
             if (list) list.push(e)
@@ -1103,16 +1111,29 @@ export function mediatorTransport(cfg: MediatorCarrierConfig): MediatorCarrier {
           return out
         }
         const entriesOf = byRel(view.entries)
-        const answerableOf = byRel(view.answerable ?? [])
+        // an answer of the counterpart comes on any line of the contact (on the one the document went out
+        // on, where the counterpart answers there, also after this side united and sends on another): every
+        // line of the contact gets the contact's answerable documents, to bind such an answer
+        const answerableOf = new Map<string, NonNullable<TransportView['answerable']>[number][]>()
+        for (const e of view.answerable ?? []) {
+          for (const d of linesOf.get(e.recipient.contactId) ?? []) {
+            const list = answerableOf.get(d)
+            if (list) list.push(e)
+            else answerableOf.set(d, [e])
+          }
+        }
         for (const i of instances.values()) {
           if (i.closed) continue
           const entries = (i.relId !== null && entriesOf.get(i.relId)) || []
-          // the accepted documents of its contact, for binding answers only, also across openings
+          // the accepted documents of its line's contact, for binding answers only, also across openings
           // (RLTP-VTI-5065, Delivery RLTP-DEL-6150)
           const answerable = (i.relId !== null && answerableOf.get(i.relId)) || []
           let refs
           try {
-            refs = i.adapter.reconcile({ ...view, entries, answerable }, o.gate, now())
+            // with the line, the library hands over an entry that names one only where it names this one
+            // (domain and N): one that names a line under an N the view no longer has stays in custody
+            const line = viaOf(i)
+            refs = i.adapter.reconcile({ ...view, entries, answerable }, o.gate, now(), line ? { line } : {})
             adapterWork(i)
           } catch {
             continue
@@ -1125,28 +1146,26 @@ export function mediatorTransport(cfg: MediatorCarrierConfig): MediatorCarrier {
         }
         for (const e of view.entries) {
           const k = e.resend === undefined ? e.digest : `${e.digest}#${e.resend}`
-          const rel = route.get(e.recipient.contactId)
+          const rel = e.via ? e.via.domain : route.get(e.recipient.contactId)
           // carried, or its instance is being built (it asks for a fresh view when it runs)
           if ((rel && (instances.has(rel) || building.has(rel) || cardPending(rel))) || held.has(k)) continue
           // not carried (RLTP-VTI-1235): the holder keeps it; awaiting-transport says why it waits
           held.add(k)
-          handlers.report({ digest: e.digest, status: 'awaiting-transport', reason: 'transport-unreachable' })
+          handlers.report({ digest: e.digest, status: 'awaiting-transport', reason: 'transport-unreachable', ...numbered(e) })
         }
       },
       carry(next) {
         contacts = next
-        // per contact its first relationship of an id; across contacts the first that has an N
-        const nonces = new Map<string, string>()
+        // the first binding of a domain, in the view's order
+        const named = new Map<string, CarrierBindingView>()
+        for (const c of next) for (const r of c.relationships) for (const b of r.bindings) if (!named.has(b.domain)) named.set(b.domain, b)
+        lines = named
+        const of = new Map<string, string[]>()
         for (const c of next) {
-          const here = new Set<string>()
-          for (const r of c.relationships) {
-            if (here.has(r.id)) continue
-            here.add(r.id)
-            const n = r.carrierNonce?.nonce
-            if (n !== undefined && !nonces.has(r.id)) nonces.set(r.id, n)
-          }
+          const domains = [...new Set(c.relationships.flatMap((r) => r.bindings.map((b) => b.domain)))]
+          for (const id of [c.id, ...c.aliases]) of.set(id, domains)
         }
-        nonceOf = nonces
+        linesOf = of
         plan()
         publish()
       },

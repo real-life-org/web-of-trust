@@ -763,6 +763,7 @@ export const de: Translations = {
     unknown: 'Ihre Kontakte und Nachrichten auf diesem Gerät sind in einem Format gespeichert, das diese Version nicht kennt.',
     damaged: 'Ihre Kontakte und Nachrichten auf diesem Gerät sind beschädigt und lassen sich nicht lesen.',
     unlockActions: 'Stelle sie mit deinen Magischen Wörtern wieder her oder lösche sie. Kontakte und Nachrichten auf diesem Gerät werden nicht übernommen.',
+    newerActions: 'Aktualisiere die App: Die neuere Version öffnet sie wieder, mit allen Kontakten und Nachrichten. Sie bleiben auf diesem Gerät gespeichert. Wiederherstellen oder Löschen übernimmt sie nicht.',
     setupBody: 'Der Speicher für die neue Identität auf diesem Gerät lässt sich nicht lesen.',
     setupActions: 'Stelle die Identität mit den Magischen Wörtern wieder her, die du gerade notiert hast, oder fange neu an.',
     restoreBody: 'Der Speicher für die wiederhergestellte Identität auf diesem Gerät lässt sich nicht lesen.',

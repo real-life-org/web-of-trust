@@ -75,8 +75,8 @@ it.each([false, true])('R14 stop failure=%s: a locked recipient must keep its ca
   let accepted = 0
   const callbacks: { result: string }[] = []
   const p = await pair(t => ({ ...t,
-    start(h) { t.start({ ...h, envelope: async env => {
-      const result = await h.envelope(env)
+    start(h) { t.start({ ...h, envelope: async (env, via) => {
+      const result = await h.envelope(env, via)
       callbacks.push({ result })
       return result
     } }) },

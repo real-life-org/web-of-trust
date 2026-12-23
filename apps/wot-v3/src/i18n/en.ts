@@ -765,6 +765,7 @@ export const en = {
     unknown: 'Its contacts and messages on this device were stored in a format this version does not know.',
     damaged: 'Its contacts and messages on this device are damaged and cannot be read.',
     unlockActions: 'Restore it with your Magic Words, or delete it. Contacts and messages on this device are not carried over.',
+    newerActions: 'Update the app: the newer version opens it again, with all contacts and messages. They stay stored on this device. Restoring or deleting does not carry them over.',
     setupBody: 'The storage for the new identity on this device cannot be read.',
     setupActions: 'Restore the identity with the Magic Words you just wrote down, or start over.',
     restoreBody: 'The storage for the restored identity on this device cannot be read.',

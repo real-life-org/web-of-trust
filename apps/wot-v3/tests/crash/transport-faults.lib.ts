@@ -33,7 +33,7 @@ export const lib = {
 
 interface HolderLike {
   readonly closed: boolean
-  receive(env: unknown, when: number): Promise<unknown>
+  receive(env: unknown, when: number, ...rest: unknown[]): Promise<unknown>
   report(r: unknown, when: number): Promise<unknown>
   pendingTransport(when: number): Promise<unknown>
   handOver(entry: unknown, when: number, start: () => boolean): Promise<boolean>
@@ -53,14 +53,14 @@ export async function mockLib(importOriginal: <T>() => Promise<T>) {
         get closed() {
           return h.closed
         },
-        receive: (env: unknown, when: number) => {
+        receive: (env: unknown, when: number, ...rest: unknown[]) => {
           const f = mine ? lib.failReceive : null
           if (mine) lib.failReceive = null
           if (f === 'throws') return Promise.reject(new real.InfraError('storage', 'injected receive failure'))
           // transient by the library's own answer (Delivery RLTP-DEL-5820): nothing committed
           if (f === 'rate-limited') return Promise.resolve({ disposition: 'failed', reason: 'rate-limited', stage: 8 })
           // what the holder answered for: the digest of every final disposition
-          return h.receive(env, when).then(async (r) => {
+          return h.receive(env, when, ...rest).then(async (r) => {
             const x = r as { digest?: string; disposition?: string; reason?: string }
             if (mine && x.digest && !(x.disposition === 'failed' && x.reason === 'rate-limited')) lib.received.add(x.digest)
             const hold = mine ? lib.receiveHold : null

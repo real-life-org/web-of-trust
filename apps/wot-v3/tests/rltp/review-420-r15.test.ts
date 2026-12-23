@@ -10,7 +10,7 @@ import { decodeCardLink } from '../../src/adapters/rltp/card-link'
 
 interface HolderProbe {
   readonly closed: boolean
-  receive(env: unknown, when: number): Promise<unknown>
+  receive(env: unknown, when: number, ...rest: unknown[]): Promise<unknown>
   handOver(entry: unknown, when: number, start: () => boolean): Promise<boolean>
   tick(when: number): Promise<unknown>
   resume(when: number): Promise<unknown>
@@ -31,12 +31,12 @@ vi.mock('@real-life/trust-protocol', async importOriginal => {
       get closed() { return h.closed },
       tick: (when: number) => hooks.failDue === 'tick' ? Promise.reject(Error('tick storage failure')) : h.tick(when),
       resume: (when: number) => hooks.failDue === 'resume' ? Promise.reject(Error('resume storage failure')) : h.resume(when),
-      receive(env: unknown, when: number) {
+      receive(env: unknown, when: number, ...rest: unknown[]) {
         if (hooks.failReceive) {
           hooks.failReceive = false
           return Promise.reject(Error('one transient receive storage failure'))
         }
-        const result = h.receive(env, when)
+        const result = h.receive(env, when, ...rest)
         hooks.receiveQueued?.()
         return result
       },
@@ -56,8 +56,8 @@ it('R15-1a: a transient receive failure keeps an accepted bundle at the carrier'
   const dispositions: string[] = []
   let accepted = 0
   const p = await pair(t => ({ ...t, start(h) {
-    t.start({ ...h, async envelope(env) {
-      const result = await h.envelope(env)
+    t.start({ ...h, async envelope(env, via) {
+      const result = await h.envelope(env, via)
       dispositions.push(result)
       return result
     } })
@@ -79,8 +79,8 @@ it('R15-1a: a transient receive failure keeps an accepted bundle at the carrier'
 it('R15-1b: receive queued before lock must be retained when holder.close rejects the queued call', async () => {
   const dispositions: string[] = []
   const p = await pair(t => ({ ...t, start(h) {
-    t.start({ ...h, async envelope(env) {
-      const result = await h.envelope(env)
+    t.start({ ...h, async envelope(env, via) {
+      const result = await h.envelope(env, via)
       dispositions.push(result)
       return result
     } })
@@ -158,7 +158,7 @@ it('R15 control: a transient handOver read failure retries a due duplicate answe
     injector.submit([bundle as never])
     await p.settle()
     expect(hooks.handOverFailures).toBe(1)
-    expect(Object.values((await p.state()).effects).some(e => e.ack?.answerDue)).toBe(true)
+    expect(Object.values((await p.state()).effects).some(e => e.ack?.due)).toBe(true)
     // No foreground, network transition, new duplicate or user action.
     for (let i = 0; i < 60; i++) { p.clock.advance(60_000); await p.settle() }
     expect(sent.filter(d => d === ack).length, 'an hour after a one-shot storage error, the owed answer must have been retried').toBe(before + 1)

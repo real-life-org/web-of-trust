@@ -16,7 +16,7 @@ import { secret } from '../../src/port'
 
 const lib08 = JSON.parse(readFileSync(new URL('./fixtures/state-v3-lib-0.8.json', import.meta.url), 'utf8')) as Record<string, unknown>
 
-const fault = vi.hoisted(() => ({ state: undefined as unknown, own: undefined as unknown, downgrade: false, seenCodec: undefined as unknown }))
+const fault = vi.hoisted(() => ({ state: undefined as unknown, own: undefined as unknown, downgrade: false, seenCodec: undefined as unknown, found: [] as unknown[] }))
 vi.mock('@real-life/trust-protocol', async (importOriginal) => {
   type Store = { read(): Promise<{ version: string | null; state: unknown }>; commit(v: string | null, s: unknown): Promise<{ ok: boolean }> }
   const lib = await importOriginal<{ createHolder: (o: { store: Store }, ...rest: unknown[]) => Promise<unknown> }>()
@@ -25,21 +25,27 @@ vi.mock('@real-life/trust-protocol', async (importOriginal) => {
     createHolder: async (o: { store: Store }, ...rest: unknown[]) => {
       if (fault.downgrade) {
         // the device's own state as lib 0.14.0 (the 3.1 builds) wrote it: codec 5, which differs from
-        // the codec of today (13) in its version, the shared-connect slice (codec 6, lib 0.16.0), the
+        // the codec of today (16) in its version, the shared-connect slice (codec 6, lib 0.16.0), the
         // logins slice (codec 7, lib 0.28.0) and the own devices' stock (codec 13, lib 0.50.0); codec 8
         // (lib 0.42.0) adds a member an encounter record may carry, codec 11 a contact's petname and
-        // codec 12 the optional recognition register, and this state holds none of them
+        // codec 12 the optional recognition register, and this state holds none of them; codec 15 adds
+        // the openings and codec 16 (lib 0.52.0) the phase of recognition, with the empty register on a
+        // fresh holder
         const snap = await o.store.read()
         const own = { ...(snap.state as Record<string, unknown>) }
         delete own.sharedConnect
         delete own.logins
         delete own.own
+        delete own.openings
+        delete own.recognition
         fault.seenCodec = (snap.state as Record<string, unknown>).codec
         if (!(await o.store.commit(snap.version, { ...own, codec: 5 })).ok) throw new Error('fixture commit')
       } else if (fault.state !== undefined) {
         // the stored state of an earlier (or other) writer, in the opening's own store
         const snap = await o.store.read()
         fault.own ??= snap.state
+        // what each opening found in the store, before the fixture replaced it
+        fault.found.push(snap.state)
         if (!(await o.store.commit(snap.version, fault.state)).ok) throw new Error('fixture commit')
       }
       return lib.createHolder(o, ...rest)
@@ -67,15 +73,20 @@ it.each(CASES)('%s: the opening answers state-unreadable with its cause, and an 
     // the namespace is free: an opening over the device's own state goes through
     fault.state = fault.own
     expect((await A.port.runtime.unlock.open()).ok).toBe(true)
+    // the refused opening left the stored state as it found it: nothing was deleted, nothing written over
+    // it. For `newer` this is the app bundle that falls back behind a stock a later one migrated (a live
+    // update rolled back): it shows the stock as unreadable and keeps it for the bundle that reads it
+    expect(fault.found.at(-1)).toEqual(state)
     expect(A.port.runtime.state.get()).toMatchObject({ status: 'unlocked' })
   } finally {
     fault.state = undefined
     fault.own = undefined
+    fault.found = []
     await A.port.runtime.lock('user')
   }
 })
 
-it('a codec-5 state (lib 0.14.0, the 3.1 builds) opens under the library of today: migrations 5 → 6 → … → 13', async () => {
+it('a codec-5 state (lib 0.14.0, the 3.1 builds) opens under the library of today: migrations 5 → 6 → … → 16', async () => {
   const clock = virtualClock(Date.parse('2026-10-26T10:00:00Z'), 'UTC')
   const A = await loopbackDevice({ carrier: memoryCarrier(), clock, id: 'A', name: 'A', words: LOOPBACK_PHRASES[0], seed: 26091 })
   try {
@@ -83,8 +94,8 @@ it('a codec-5 state (lib 0.14.0, the 3.1 builds) opens under the library of toda
     expect((await A.port.runtime.unlock.passphrase(secret('harness passphrase'))).ok).toBe(true)
     fault.downgrade = true
     expect((await A.port.runtime.unlock.open()).ok).toBe(true)
-    // the library itself writes codec 13 (lib 0.50); the state it found was set back to 5 and opened
-    expect(fault.seenCodec).toBe(13)
+    // the library itself writes codec 16 (lib 0.52.0); the state it found was set back to 5 and opened
+    expect(fault.seenCodec).toBe(16)
     expect(A.port.runtime.state.get()).toMatchObject({ status: 'unlocked' })
     // and the opening works on: a card can be shown
     expect((await A.port.trust.showCard().done).ok).toBe(true)

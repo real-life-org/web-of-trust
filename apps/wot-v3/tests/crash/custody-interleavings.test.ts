@@ -136,7 +136,7 @@ async function run(seed: number) {
           refuseAcks = false
           const st = await observe()
           if (endFirst) {
-            if (Object.values(st.effects).some((e) => e.ack?.answerDue !== undefined)) visited.add('process-end-with-answer-due')
+            if (Object.values(st.effects).some((e) => e.ack?.due !== undefined)) visited.add('process-end-with-answer-due')
             log.push('  (process end)')
             await reopen(true)
           }

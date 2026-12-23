@@ -127,7 +127,7 @@ it('a duplicate\'s answer due at a process end goes out from the next opening (p
     injector.stop(injected)
     expect(count(seen, ack)).toBe(before)
     const due = Object.values((await p.state()).effects).find((e) => e.ack?.digest === ack)!.ack!
-    expect(due.answerDue).toBeDefined()
+    expect(due.due).toBeDefined()
     refuseAcks = false
     await p.reopen(true)
     expect(count(seen, ack)).toBe(before + 1)

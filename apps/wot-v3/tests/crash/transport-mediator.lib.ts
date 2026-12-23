@@ -1,8 +1,8 @@
 // The library's side of the VTI mediator matrix (transport-mediator.harness.ts): switchable faults on
 // real holders, by the device whose holder is created next (`tag`). A's receive can fail once (a throw,
 // or the library's transient rate-limited answer); A's contact view can show the relationship of one
-// contact (a later enactment) chained into the first relationship of another (the chaining of
-// RLTP-VTI-1230, which the library's flows do not produce before continuity); every counterpart of A
+// contact (a later enactment) united into the first relationship of another, as the library's union
+// shows it (its line stays a carrier binding of that relationship, fetched from and not sent on); every counterpart of A
 // (B, and F, whose displayed card's instance takes A's bundle) records what it answered for. A's
 // counter-step can end the process right after the holder committed it.
 export const mlib = {
@@ -13,7 +13,7 @@ export const mlib = {
   /** A's receive of an envelope sealed to `rkid` waits until `until` resolves (a collection held open) */
   holdReceive: null as null | { readonly rkid: string; readonly until: Promise<void>; entered: boolean },
   /** A's contact view (contacts(), and the contacts of views()) shows the relationship of contact `from`
-   *  chained into the first one of `into` */
+   *  united into the first one of `into`: listed in its `chainedFrom`, its lines among its `bindings` */
   chain: null as null | { readonly into: string; readonly from: string },
   /** the one-shot faults that fired */
   fired: [] as string[],
@@ -46,7 +46,7 @@ interface Rel {
 }
 export interface HolderLike {
   readonly closed: boolean
-  receive(env: unknown, when: number): Promise<unknown>
+  receive(env: unknown, when: number, ...rest: unknown[]): Promise<unknown>
   report(r: unknown, when: number): Promise<unknown>
   counter(contactId: string, opts: unknown): Promise<unknown>
   contacts(): Promise<{ id: string; relationships: Rel[] }[]>
@@ -70,12 +70,15 @@ export async function mockLib(importOriginal: <T>() => Promise<T>) {
       const fold = <C extends { id: string; relationships: Rel[] }>(cs: readonly C[]): readonly C[] => {
         const chain = tag === 'A' ? mlib.chain : null
         if (!chain) return cs
-        const later = cs.find((c) => c.id === chain.from)?.relationships.map((r) => r.id) ?? []
+        const from = cs.find((c) => c.id === chain.from)?.relationships ?? []
+        const later = from.map((r) => r.id)
+        // the united relationships' lines: kept, fetched from, no longer sent on
+        const lines = from.flatMap((r) => (Array.isArray(r.bindings) ? (r.bindings as Record<string, unknown>[]) : [])).map((b) => ({ ...b, sends: false }))
         return cs.map((c) =>
           c.id === chain.from
             ? { ...c, relationships: [] }
             : c.id === chain.into
-              ? { ...c, relationships: c.relationships.map((r, i) => (i === 0 ? { ...r, chainedFrom: [...r.chainedFrom, ...later] } : r)) }
+              ? { ...c, relationships: c.relationships.map((r, i) => (i === 0 ? { ...r, chainedFrom: [...r.chainedFrom, ...later], ...(Array.isArray(r.bindings) ? { bindings: [...(r.bindings as unknown[]), ...lines] } : {}) } : r)) }
               : c,
         )
       }
@@ -84,7 +87,8 @@ export async function mockLib(importOriginal: <T>() => Promise<T>) {
         get closed() {
           return h.closed
         },
-        receive: async (env: unknown, when: number): Promise<unknown> => {
+        // every further argument (the options with the line, `via`) reaches the holder unchanged
+        receive: async (env: unknown, when: number, ...rest: unknown[]): Promise<unknown> => {
           const held = mlib.holdReceive
           if (tag === 'A' && held && (env as { rkid?: unknown } | null)?.rkid === held.rkid) {
             held.entered = true
@@ -97,7 +101,7 @@ export async function mockLib(importOriginal: <T>() => Promise<T>) {
             if (f === 'throws') return Promise.reject(new real.InfraError('storage', 'injected receive failure'))
             return Promise.resolve({ disposition: 'failed', reason: 'rate-limited', stage: 8 })
           }
-          return h.receive(env, when).then((r) => {
+          return h.receive(env, when, ...rest).then((r) => {
             const x = r as { digest?: string; disposition?: string; reason?: string; events?: { type: string; status?: string }[] }
             if (tag !== 'A' && x.digest && !(x.disposition === 'failed' && x.reason === 'rate-limited')) mlib.received.add(x.digest)
             if (tag === 'A') mlib.afterReceive?.(x)
