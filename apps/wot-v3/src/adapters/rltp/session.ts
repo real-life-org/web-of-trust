@@ -27,6 +27,7 @@ import { keysFromRootIkm } from './keys'
 import { loginDesk, loginTransport, servicesOf, type LoginDesk } from './login'
 import { LOGIN_APP_LINK } from '../../lib/login-link'
 import { idbHolderStore, type HolderStore } from './store-idb'
+import { stockReport } from './stock-report'
 import { entryDedupe, entryIds, entryInput, entryKey, type Entries } from './entries'
 import { challengeEnd, challengeOpen, depositKey, DRAIN_LIMIT_MS, type AnyLease, type Carriage, type CarrierOpening, type DisplayedCard } from './transport'
 
@@ -106,6 +107,9 @@ export interface Session {
   previewCard(raw: string): Promise<Result<CardPreview>>
   /** the entry a contact id stands for now (entries.ts): itself, or the entry it was joined into */
   entryOf(contactId: string): string
+  /** the stock in numbers (stock-report.ts): the library's field report of the stored state, as lines; null
+   *  where it cannot be read or reported on */
+  stockReport(): Promise<readonly string[] | null>
   /** the inviter's camera read a back-code (shared-connect without a carrier, lib 0.22.0): the proposal of
    *  the own shown code it answers, as if a carrier had brought it; the confirmation opens */
   readBackCode(raw: string): Promise<Result<BackRead>>
@@ -2231,6 +2235,13 @@ async function build(deps: SessionDeps, r: { store: HolderStore; app: AppDb; sea
     discardIntent,
     previewCard,
     entryOf: (contactId: string) => entries(contactId),
+    stockReport: async () => {
+      try {
+        return stockReport((await r.store.read()).state)
+      } catch {
+        return null
+      }
+    },
     readBackCode,
     login,
     async logins() {
