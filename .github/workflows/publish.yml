@@ -40,9 +40,15 @@ jobs:
               # am 30.07. brach hier frueher rot ab.)
               echo "App-Release-Tag '$TAG' — kein npm-Publish noetig."
               kind=app; dir= ;;
+            ota-v3-*)
+              # Live-Update-Releases der v3-App (vom Signierdienst wot-release
+              # veroeffentlicht) sind ebenfalls eine erwartete Tag-Klasse ohne
+              # npm-Paket. Das Release von ota-v3-1 am 23.12. brach hier rot ab.
+              echo "Live-Update-Tag '$TAG' — kein npm-Publish noetig."
+              kind=app; dir= ;;
             *)
               echo "ABBRUCH: Tag '$TAG' gehoert zu keinem publizierbaren Paket." >&2
-              echo "Erwartet: core-v*, adapter-yjs-v*, adapter-automerge-v* (oder app-v*/v* als Skip)." >&2
+              echo "Erwartet: core-v*, adapter-yjs-v*, adapter-automerge-v* (oder app-v*/v*/ota-v3-* als Skip)." >&2
               exit 1 ;;
           esac
           echo "kind=$kind" >> "$GITHUB_OUTPUT"
