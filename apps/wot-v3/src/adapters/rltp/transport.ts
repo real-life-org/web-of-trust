@@ -5,7 +5,7 @@
 // mediator is a carrier of its own kind (`carrier-mediator.ts`): its leases take the holder's custody
 // view (lib `reconcile`) instead of single documents.
 
-import type { ContactView, DeliveryReport, Outbound, RelationshipView, TransportView } from '@real-life/trust-protocol'
+import type { CarrierBindingView, ContactView, DeliveryReport, Outbound, TransportView, Via } from '@real-life/trust-protocol'
 import { challengeAged, CHALLENGE_MAX_AGE, SKEW_TOLERANCE } from '@real-life/trust-protocol'
 import type { TransportGate } from '@real-life/trust-protocol/adapters/vti-mediator'
 import type { ReadStore } from '../../port'
@@ -28,8 +28,9 @@ export interface TransportStatus {
 export interface TransportHandlers {
   /** an envelope for this device: 'not-mine' when no relationship of this holder opens it, 'later'
    *  when the receiver refused it for now (a transient refusal): the carrier keeps it and delivers
-   *  it again */
-  envelope(env: unknown): Promise<'taken' | 'not-mine' | 'later'>
+   *  it again. `via`: the line it arrived on, where the carrier keeps lines (the custody carrier's
+   *  carrier binding); the holder keeps it with what it owes for the document */
+  envelope(env: unknown, via?: Via): Promise<'taken' | 'not-mine' | 'later'>
   /** the carrier's report on a document this device submitted (Delivery §6.1), naming the deposit
    *  (the object given to `submit`) where the carrier knows it */
   report(r: DeliveryReport, deposit?: Outbound): void
@@ -141,7 +142,7 @@ export function memoryCarrier(clock?: DeviceTimers): MemoryCarrier {
         other.mailbox.push({ env: JSON.parse(JSON.stringify(o.envelope)) as unknown })
         drainMailbox(other)
       }
-      later(async () => h.report({ digest: o.digest, status: 'accepted' }, o))
+      later(async () => h.report({ digest: o.digest, status: 'accepted', ...numbered(o) }, o))
     }
   }
 
@@ -160,7 +161,7 @@ export function memoryCarrier(clock?: DeviceTimers): MemoryCarrier {
           // offline: no deposit starts, and no copy waits on the device for the network to come back
           if (!e.online || !e.handlers) {
             const h = e.handlers
-            if (h) for (const o of out) later(async () => h.report({ digest: o.digest, status: 'awaiting-transport', reason: 'offline' }, o))
+            if (h) for (const o of out) later(async () => h.report({ digest: o.digest, status: 'awaiting-transport', reason: 'offline', ...numbered(o) }, o))
             return
           }
           e.outbox.push(...out)
@@ -219,7 +220,7 @@ export function unconfiguredTransport(): Transport {
     submit(out) {
       const h = handlers
       if (!h) return
-      for (const o of out) queueMicrotask(() => h.report({ digest: o.digest, status: 'awaiting-transport', reason: 'transport-unreachable' }, o))
+      for (const o of out) queueMicrotask(() => h.report({ digest: o.digest, status: 'awaiting-transport', reason: 'transport-unreachable', ...numbered(o) }, o))
     },
     stop(registration) {
       if (handlers === registration) handlers = null
@@ -233,6 +234,10 @@ export function unconfiguredTransport(): Transport {
  *  `digest#n` for the answer to a duplicate (its number, holder.pendingTransport `resend`). A document
  *  given up, a withdrawal and the end of a duplicate's answer each name identities, never a bare
  *  digest: the end of the regular retries never reaches a begun answer of the same digest (#426). */
+/** what a report about a deposit carries besides its status: the number of a duplicate's answer
+ *  (`DeliveryReport.resend`). Without it the holder reads the report as one about the acknowledgement's own
+ *  retries */
+export const numbered = (o: { readonly resend?: number }): { resend?: number } => (o.resend === undefined ? {} : { resend: o.resend })
 export const depositKey = (o: { readonly digest: string; readonly resend?: number }): string => (o.resend === undefined ? o.digest : `${o.digest}#${o.resend}`)
 
 /** What a lease needs of its opening (the custody lease; the deposit lease takes nothing of it). */
@@ -257,8 +262,8 @@ export interface CarrierOpening {
   /** an envelope at a displayed card's instance, from a sender not bound yet (TRANSPORT.md "The
    *  displayed card's instance", RLTP-VTI-1255): the holder's receive, answered like
    *  `TransportHandlers.envelope`; when the holder takes it (`unique` or `duplicate-known`), the
-   *  relationship whose carrier nonce is the card's N (the challenge recorded); null otherwise */
-  receiveAtCard(env: unknown, card: DisplayedCard): Promise<{ readonly answer: 'taken' | 'not-mine' | 'later'; readonly recorded: RelationshipView | null }>
+   *  line (carrier binding) whose nonce is the card's N (the challenge recorded); null otherwise */
+  receiveAtCard(env: unknown, card: DisplayedCard): Promise<{ readonly answer: 'taken' | 'not-mine' | 'later'; readonly recorded: CarrierBindingView | null }>
   diagnose(code: DiagnosticCode, detail?: string): void
 }
 
@@ -353,7 +358,7 @@ export interface CustodyLease extends LeaseBase {
   readonly carriage: ReadStore<Carriage>
   /** the holder's custody view after a completed resume of this opening (pendingTransport) */
   reconcile(view: TransportView): void
-  /** the holder's contacts: which relationships are carried, which instance closes (chaining) */
+  /** the holder's contacts: which lines are carried (the carrier bindings of their relationships), which instance closes */
   carry(contacts: readonly ContactView[]): void
   /** the cards this device displays with an offer for this carrier: each valid one gets an instance
    *  of its own until its challenge ends (TRANSPORT.md "The displayed card's instance") */

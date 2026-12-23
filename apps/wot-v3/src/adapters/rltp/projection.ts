@@ -179,13 +179,14 @@ function answering(intents: readonly IntentRecord[]): Set<string> {
   return s
 }
 
-/** The own displayed card an encounter-confirm answers (E9): the relationship that holds a displayed
- *  card's N is the record of that card's challenge (VTI §1c RLTP-VTI-1260, the rule the carrier binds
- *  the card's instance by). Exact, never inferred from timing: a contact none of whose relationships
- *  holds the N of a card still in `displayed` answers none. */
+/** The own displayed card an encounter-confirm answers (E9): the line that holds a displayed card's N
+ *  is the record of that card's challenge (VTI §1c RLTP-VTI-1260, the rule the carrier binds the card's
+ *  instance by). A line is a carrier binding of a relationship of the contact: its own, or that of a
+ *  relationship united into it. Exact, never inferred from timing: a contact none of whose lines holds
+ *  the N of a card still in `displayed` answers none. */
 function answeredCard(contact: ContactView | undefined, displayed: DisplayedCards): AnsweredCard | null {
   if (!contact) return null
-  const nonces = new Set(contact.relationships.map((r) => r.carrierNonce?.nonce).filter((n): n is string => n !== undefined))
+  const nonces = new Set(contact.relationships.flatMap((r) => r.bindings.map((b) => b.carrierNonce.nonce)))
   for (const card of Object.values(displayed)) {
     if (nonces.has(card.nonce)) return { card: card.nonce as CardRef, validUntil: card.issuedAt + CHALLENGE_MAX_AGE }
   }

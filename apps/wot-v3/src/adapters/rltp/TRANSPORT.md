@@ -131,8 +131,20 @@ unconfigured transport. The native store builds (fdroid, play, appstore) are ref
 check without it: their cards would carry no hint, and every relationship of their encounters would
 stay uncarried for good (RLTP-VTI-1230, 1235). No workflow builds wot-v3 for a store yet; the
 store-build workflow (with the cutover to `apps/demo`) must set it. Its custody lease runs, while its opening is in use, one
-`MediatorCarrierAdapter` of the library per carried relationship, each over a wire of its own
-(`wire.ts`): one session per relationship and side.
+`MediatorCarrierAdapter` of the library per carried line, each over a wire of its own
+(`wire.ts`): one session per line and side.
+
+**Line.** A line is a carrier binding of a relationship (`RelationshipView.bindings`): the relationship
+an enactment opened (`domain`) with this side's N of that enactment. A relationship has its own line,
+on which its new documents are sent (`sends`), and one for every relationship united into it, as long
+as a key of a tuple opened under it is held. Every line is fetched from. Everything the carrier keeps
+for a line (its instance, its ack state) is kept under its `domain`; in what follows, "per
+relationship" names the relationship a line was opened under. An envelope is handed to the holder with
+the line it arrived on (`receive`'s `via`); the holder keeps it with what it owes for the document,
+and the entry of its acknowledgement names it (`TransportEntry.via`). `reconcile` gives each instance
+the entries that name its line, and of those that name none the ones of the contacts whose
+relationship sends on it: an acknowledgement goes back where the document came from, also across a
+restart and after the relationship was united into another.
 
 **Wire.** `wire.ts` is the binding of trust-protocol `binding/vti-wire.mjs` for the browser
 (`@openvtc/vti-tsp-js` 0.4.0, `@openvtc/vti-didcomm-js` 0.13.0; only it and `shared-connect-wire.ts`, the wire of a shared-connect enactment, import them). It speaks TSP
@@ -280,7 +292,7 @@ A shows, B scans, B's bundle travels over the mediator, A confirms, the confirma
   the same rule the instance binds by (1260), with the card's end (`issuedAt + CHALLENGE_MAX_AGE`).
   The shown card's screen takes only the bundle that answers it, the incoming queue asks only while
   that card is valid; nothing is inferred from timing. A card shown without an offer (no mediator)
-  has no N, and a relationship chained into another shows none (profile 1230): those confirmations
+  has no N: those confirmations
   name no card and stay in the list and the conversation.
 - *Closing* (1270). An instance not bound when the holder resolves its challenge `unknown` closes:
   a timer on the device clock runs to the first instant the library's bound is past, then the
@@ -363,10 +375,11 @@ in that mode, so a relationship never returns to a mode it left. A snapshot the 
 refuses is never replaced by a fresh one (fail-closed): the relationship is not carried in that
 opening, and the diagnostics record `carrier-ack-state-refused`.
 
-**Chained relationship.** A relationship whose id appears in another relationship's `chainedFrom`
-closes its instance, its ack state is deleted (also when no instance of it ran in the opening), and it
-gets no successor (profile §6, RLTP-VTI-1230): the chain is carried by the instance of its first
-contact.
+**United relationship.** A relationship united into another keeps its line: the view names it among
+the `bindings` of the relationship it was united into, its instance stays (or is built in the next
+opening, restored from the ack state under its `domain`), and it is fetched from; nothing new is sent
+on it. A line the view no longer names closes its instance. Its ack state stays in the store; nothing
+deletes it.
 
 **Instances.** At most one instance runs per relationship and per card N, and after `stop()` no
 socket of the lease is open. Every build of an instance (a relationship's, a card's) has an identity
@@ -408,7 +421,7 @@ real wire over the mediator double (`harness/mediator-double.ts`): the wire thro
 the frame went out), a late answer (after the next step, after a lock to the next generation),
 `routed-refused` (the switch across a process end), authentication down, an expired token, the socket
 drops or is refused, offline, a frame twice, a receive answered rate-limited or failing, a card without
-a hint or with one for another carrier, a chained relationship, the 72 h deadline on a mediator that
+a hint or with one for another carrier, a united relationship, the 72 h deadline on a mediator that
 carries no routed frames; a refusal of direct delivery after the switch, the process ending before or
 after the refusal is stored, kept by the next process (seed 23, `direct/direct-refused-persists`); an
 answer of the counterpart across the boundary of an opening and a kill between the holder's record of

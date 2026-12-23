@@ -4,7 +4,7 @@
 // per HolderHost.open and drives its shutdown phases.
 
 import { cardOk, CHALLENGE_MAX_AGE, createHolder, CryptoUnavailableError, InfraError, sharedConnect as sc } from '@real-life/trust-protocol'
-import type { ActResult, ContactView, DeliveryReport, GroupView, PendingJoinView, Holder, HolderEvent, ProfileView, PromptView, ReceiveResult, RetryPolicy, SharedConnectView } from '@real-life/trust-protocol'
+import type { ActResult, ContactView, DeliveryReport, GroupView, PendingJoinView, Holder, HolderEvent, ProfileView, PromptView, ReceiveResult, RetryPolicy, SharedConnectView, Via } from '@real-life/trust-protocol'
 import { concludable } from '@real-life/trust-protocol/adapters/vti-mediator'
 import type { ActId, AppError, AppEvent, BackRead, CardPreview, ConnectionId, ContactId, DecisionResolution, EncounterOutcome, IntentHandle, LoginAnswer, LoginServiceView, MessageId, Result } from '../../port'
 import { revision, writableStore, type ReadStore } from '../../port'
@@ -860,9 +860,9 @@ async function build(deps: SessionDeps, r: { store: HolderStore; app: AppDb; sea
   undo.push(() => deps.transport.stop())
   /** the holder's receive of an envelope a carrier delivered, and its answer to the carrier: a failure
    *  (storage, a closed gate) throws and is `later` in the lease (TRANSPORT.md) */
-  const receive = async (env: unknown) => {
+  const receive = async (env: unknown, via?: Via) => {
     mark(perf, 'transport.in', 'envelope')
-    const r = await gate.run((h) => h.receive(env, when()), 'transport receive')
+    const r = await gate.run((h) => h.receive(env, when(), via ? { via } : {}), 'transport receive')
     mark(perf, 'transport.in.taken', () => `${r.disposition}${r.disposition === 'unique' ? `: ${eventKinds(r.events)}` : ''}`)
     // validated answers for own documents (an acknowledgement, a refusal): a custody carrier's open
     // deposits are answered before the collection that carried them is concluded (lib 0.7.0)
@@ -885,7 +885,7 @@ async function build(deps: SessionDeps, r: { store: HolderStore; app: AppDb; sea
     const { r, answer } = await receive(env)
     if (r.disposition !== 'unique' && r.disposition !== 'duplicate-known') return { answer, recorded: null }
     const contacts = await gate.run((h) => h.contacts(), 'transport contacts (card)')
-    const recorded = contacts.flatMap((c) => c.relationships).find((x) => x.carrierNonce?.nonce === card.nonce) ?? null
+    const recorded = contacts.flatMap((c) => c.relationships.flatMap((x) => x.bindings)).find((b) => b.carrierNonce.nonce === card.nonce) ?? null
     return { answer, recorded }
   }
   /** what a custody carrier needs of this opening (TRANSPORT.md "The VTI mediator") */
@@ -925,7 +925,7 @@ async function build(deps: SessionDeps, r: { store: HolderStore; app: AppDb; sea
   }
   if (!deregOnly) deps.transport.start({
     // the holder's own answer only
-    envelope: async (env) => (await receive(env)).answer,
+    envelope: async (env, via) => (await receive(env, via)).answer,
     report: (r: DeliveryReport) => {
       // the carrier keeps no copy of what waits: the holder does, and it goes over again later. Only the
       // re-offer lock is lifted: other deposits of the digest stay handed, their end is decided as before

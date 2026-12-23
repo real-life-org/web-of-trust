@@ -158,7 +158,7 @@ it('R15 control: a transient handOver read failure retries a due duplicate answe
     injector.submit([bundle as never])
     await p.settle()
     expect(hooks.handOverFailures).toBe(1)
-    expect(Object.values((await p.state()).effects).some(e => e.ack?.answerDue)).toBe(true)
+    expect(Object.values((await p.state()).effects).some(e => e.ack?.due)).toBe(true)
     // No foreground, network transition, new duplicate or user action.
     for (let i = 0; i < 60; i++) { p.clock.advance(60_000); await p.settle() }
     expect(sent.filter(d => d === ack).length, 'an hour after a one-shot storage error, the owed answer must have been retried').toBe(before + 1)

@@ -862,7 +862,10 @@ export function mediatorTransport(cfg: MediatorCarrierConfig): MediatorCarrier {
         refuseAtCard(i, queueId, 'not the bundle of the card')
         return 'taken'
       }
-      bindTo(i, r.recorded)
+      // the opening names the recorded line (a carrier binding, lib 0.52.0): for this lease, the
+      // relationship the line was opened under
+      const line = r.recorded
+      bindTo(i, { id: line.domain, tuples: 1, chainedFrom: [], bindings: [line], carrierNonce: line.carrierNonce, ...(line.counterpartDeliveryHints ? { counterpartDeliveryHints: line.counterpartDeliveryHints } : {}) } as RelationshipView)
       // the frame's sender against the hint: a diagnosis only, never a refusal (1255)
       const peer = i.wire.peer()
       if (from !== null && peer && from !== peer.connectionDid) o.diagnose('carrier-hint-mismatch', `sender ${shortDid(from)}`)

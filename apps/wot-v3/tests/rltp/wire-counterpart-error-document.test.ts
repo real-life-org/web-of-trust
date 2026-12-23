@@ -25,6 +25,7 @@ import { en } from '../../src/i18n/en'
 import { interpolate } from '../../src/i18n/utils'
 import { mediatorDouble, type MediatorDouble } from '../../harness/mediator-double'
 import { fakeNetwork, virtualClock } from '../../src/platform/fake'
+import { bound } from './lines'
 
 type ContactView = Parameters<CustodyLease['carry']>[0][number]
 type TransportView = Parameters<CustodyLease['reconcile']>[0]
@@ -62,7 +63,7 @@ const lineOf = (r: DeliveryReport, lang: 'en' | 'de') => {
   return deliveryWord(deliveryOf([view]), { lang, t: lang === 'en' ? en : de, f: interpolate })
 }
 
-async function world() {
+async function world(unitedAfter = false) {
   const med = mediatorDouble()
   const clock = virtualClock(Date.now(), 'UTC')
   const A = await side(med.did, 1)
@@ -87,10 +88,11 @@ async function world() {
     receiveAtCard: async () => ({ answer: 'taken', recorded: null }),
     diagnose: (code, detail) => diagnosed.push({ code, ...(detail !== undefined ? { detail } : {}) }),
   }
-  const lease = mediatorTransport({ did: med.did, clock, net: med.net, network: fakeNetwork() }).lease()
+  const carrier = mediatorTransport({ did: med.did, clock, net: med.net, network: fakeNetwork() })
+  let lease = carrier.lease()
   lease.start(h, o)
   lease.activate()
-  const rel = { id: 'r-b', tuples: 1, chainedFrom: [], carrierNonce: { nonce: b64u(A.nonce), generation: '1' }, counterpartDeliveryHints: [B.hint] }
+  const rel = bound({ id: 'r-b', tuples: 1, chainedFrom: [], carrierNonce: { nonce: b64u(A.nonce), generation: '1' }, counterpartDeliveryHints: [B.hint] })
   lease.carry([{ id: 'c-b', aliases: [], relationships: [rel] } as unknown as ContactView])
   await rest(med, lease)
   const t = clock.now()
@@ -101,6 +103,22 @@ async function world() {
   lease.reconcile({ ok: true, commitSeq: '1', at: t, entries: [own as unknown as TransportEntry], answerable: [] } as unknown as TransportView)
   await rest(med, lease)
   expect(reports).toEqual([{ digest: 'd-own', status: 'accepted' }])
+  if (unitedAfter) {
+    // this side united the relationship into another of the contact: it sends on that one's line now, the
+    // line the document went out on stays a binding that is fetched from. The next opening of the app (a
+    // new lease, which knows no submission) has the accepted document no longer in custody, only answerable
+    await lease.stop()
+    lease = carrier.lease()
+    lease.start(h, o)
+    lease.activate()
+    const F = await side(med.did, 1)
+    const united = bound({ id: 'r-first', tuples: 1, chainedFrom: ['r-b'], carrierNonce: { nonce: b64u(F.nonce), generation: '1' }, counterpartDeliveryHints: [B.hint], bindings: [{ ...rel.bindings[0]!, sends: false, rkids: ['k'] }] })
+    lease.carry([{ id: 'c-b', aliases: [], relationships: [united] } as unknown as ContactView])
+    await rest(med, lease)
+    const answerable = { digest: own.digest, kind: 'document', envelope, recipient: own.recipient, since: t, held: false }
+    lease.reconcile({ ok: true, commitSeq: '2', at: t, entries: [], answerable: [answerable] } as unknown as TransportView)
+    await rest(med, lease)
+  }
   // the carried document's id: from the seal and both connection DIDs (Delivery RLTP-DEL-4620)
   const outerId = await sealedEnvelopeId(envelope, A.ids.conn.did, B.ids.conn.did)
   /** the counterpart's answer, a TSP 1.0 frame from B's connection DID to A's; its mediator queue */
@@ -125,7 +143,9 @@ async function world() {
   }
   return {
     med,
-    lease,
+    get lease() {
+      return lease
+    },
     A,
     clock,
     reports,
@@ -153,6 +173,15 @@ it('a terminal refusal of the counterpart (unsupportedType) fails the own docume
   expect(await w.med.unacked(w.A.ids.conn.did)).toBe(0)
   expect(lineOf(refused as DeliveryReport, 'en')).toBe('Rejected by the recipient (unsupportedType)')
   expect(lineOf(refused as DeliveryReport, 'de')).toBe('Vom Empfänger abgelehnt (unsupportedType)')
+  await w.lease.stop()
+})
+
+it('an answer that comes on the line the document went out on is bound there, also in an opening that began after this side united the relationship and sends on another line', async () => {
+  const w = await world(true)
+  await w.answer('unsupportedType')
+  expect(w.recorded).toEqual([{ digest: 'd-own', status: 'failed', reason: 'rejected-by-receiver', code: 'unsupportedType' }])
+  expect(w.received).toEqual([])
+  expect(await w.med.unacked(w.A.ids.conn.did)).toBe(0)
   await w.lease.stop()
 })
 

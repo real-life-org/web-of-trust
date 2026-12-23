@@ -14,6 +14,7 @@ import type { AckStore, CarrierOpening, CustodyLease, TransportHandlers } from '
 import { deriveWireIdentities, type VtiWire } from '../../src/adapters/rltp/wire'
 import { DOUBLE_DID, mediatorDouble, type MediatorDouble } from '../../harness/mediator-double'
 import { fakeNetwork, virtualClock, type FakeNetwork, type VirtualClock } from '../../src/platform/fake'
+import { bound } from './lines'
 
 type ContactView = Parameters<CustodyLease['carry']>[0][number]
 type TransportView = Parameters<CustodyLease['reconcile']>[0]
@@ -50,7 +51,7 @@ const relOf = (k: number): Promise<Rel> => {
   if (!r) {
     r = (async () => {
       const hintB = await deliveryHint(ROOT_B, DOUBLE_DID, nonceOf(1, k))
-      const contact = { id: `c${k}`, aliases: [], relationships: [{ id: `r${k}`, tuples: 1, chainedFrom: [], carrierNonce: { nonce: b64u(nonceOf(0, k)), generation: '1' }, counterpartDeliveryHints: [hintB] }] } as unknown as ContactView
+      const contact = { id: `c${k}`, aliases: [], relationships: [bound({ id: `r${k}`, tuples: 1, chainedFrom: [], carrierNonce: { nonce: b64u(nonceOf(0, k)), generation: '1' }, counterpartDeliveryHints: [hintB] })] } as unknown as ContactView
       return { k, contact, a: await deriveWireIdentities(ROOT_A, DOUBLE_DID, nonceOf(0, k)), b: await deriveWireIdentities(ROOT_B, DOUBLE_DID, nonceOf(1, k)) }
     })()
     rels.set(k, r)
@@ -523,7 +524,7 @@ describe('the custody lease of the VTI mediator: the cost of a holder commit and
       lease.display([{ challenge: 'ch-9', nonce: b64u(nonce), rkid: RKID, issuedAt: Math.floor(clock.now() / 1000) * 1000 }])
       // recorded optically while the card's instance is still being built: the view names the relationship
       const hints = (scanner.contact.relationships[0] as { counterpartDeliveryHints: string[] }).counterpartDeliveryHints
-      const card = { id: 'c-card', aliases: ['c-card-alias'], relationships: [{ id: 'r-card', tuples: 1, chainedFrom: [], carrierNonce: { nonce: b64u(nonce), generation: '1' }, counterpartDeliveryHints: hints }] } as unknown as ContactView
+      const card = { id: 'c-card', aliases: ['c-card-alias'], relationships: [bound({ id: 'r-card', tuples: 1, chainedFrom: [], carrierNonce: { nonce: b64u(nonce), generation: '1' }, counterpartDeliveryHints: hints })] } as unknown as ContactView
       lease.carry([...others.map((r) => r.contact), card])
       expect(lease.carriage.get().contacts['c-card']).toBe('starting')
       expect(lease.carriage.get().contacts['c-card-alias']).toBe('starting')
@@ -574,7 +575,7 @@ describe('the custody lease of the VTI mediator: the cost of a holder commit and
       })
       const w = await world(make, 0, Date.now(), { ackSeam })
       const r1 = await relOf(1)
-      const bare = { id: 'c-bare', aliases: [], relationships: [{ id: 'r-bare', tuples: 1, chainedFrom: [], carrierNonce: { nonce: b64u(nonceOf(0, 40)), generation: '1' }, counterpartDeliveryHints: [] }] } as unknown as ContactView
+      const bare = { id: 'c-bare', aliases: [], relationships: [bound({ id: 'r-bare', tuples: 1, chainedFrom: [], carrierNonce: { nonce: b64u(nonceOf(0, 40)), generation: '1' }, counterpartDeliveryHints: [] })] } as unknown as ContactView
       gate.hold = true
       w.lease.carry([bare, r1.contact])
       for (let i = 0; i < 25; i++) await turn()

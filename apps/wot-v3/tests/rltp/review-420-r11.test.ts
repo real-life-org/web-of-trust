@@ -63,7 +63,7 @@ it('R11-1: a duplicate answer whose deposit began offline is one hand-over (6330
     p.carrier.setOnline('A', true)
     await p.settle()
     expect(sent.filter(d => d === ack)).toHaveLength(2)
-    expect(Object.values(accepted.effects).find(e => e.ack?.digest === ack)?.ack?.answerDue).toBeUndefined()
+    expect(Object.values(accepted.effects).find(e => e.ack?.digest === ack)?.ack?.due).toBeUndefined()
     await p.reopen(true)
     // the sender's next redelivery asks for the next answer
     injector.submit([bundle as never])

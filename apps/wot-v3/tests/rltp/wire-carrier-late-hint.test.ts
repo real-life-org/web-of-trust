@@ -24,6 +24,7 @@ import { mediatorTransport } from '../../src/adapters/rltp/carrier-mediator'
 import type { CarrierOpening, CustodyLease, TransportHandlers } from '../../src/adapters/rltp/transport'
 import { mediatorDouble } from '../../harness/mediator-double'
 import { virtualClock } from '../../src/platform/fake'
+import { bound } from './lines'
 
 type ContactView = Parameters<CustodyLease['carry']>[0][number]
 const b64u = (u8: Uint8Array) => btoa(String.fromCharCode(...u8)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
@@ -37,7 +38,7 @@ describe('a hint that arrives while the relationship is being built', () => {
     const nA = crypto.getRandomValues(new Uint8Array(32)), nB = crypto.getRandomValues(new Uint8Array(32))
     const hintB = await deliveryHint(rootB, med.did, nB)
     const view = (hints?: string[]): ContactView =>
-      ({ id: 'c-b', aliases: [], relationships: [{ id: 'r-b', tuples: 1, chainedFrom: [], carrierNonce: { nonce: b64u(nA), generation: '1' }, ...(hints ? { counterpartDeliveryHints: hints } : {}) }] }) as unknown as ContactView
+      ({ id: 'c-b', aliases: [], relationships: [bound({ id: 'r-b', tuples: 1, chainedFrom: [], carrierNonce: { nonce: b64u(nA), generation: '1' }, ...(hints ? { counterpartDeliveryHints: hints } : {}) })] }) as unknown as ContactView
     const acks = new Map<string, unknown>()
     const o: CarrierOpening = {
       answered: async () => [],

@@ -18,7 +18,7 @@ export const DAY = 86_400_000
 
 export interface CodecState {
   outbox: Record<string, { type: string; history: { status: string; reason?: string }[] }>
-  effects: Record<string, { ack?: { digest: string; sent?: boolean; sentBy?: string; held?: unknown; answerDue?: unknown } }>
+  effects: Record<string, { ack?: { digest: string; sent?: boolean; sentBy?: string; held?: unknown; due?: unknown } }>
 }
 
 export async function pair(wrap: (t: Transport) => Transport = (t) => t, wrapB: (t: Transport) => Transport = (t) => t) {

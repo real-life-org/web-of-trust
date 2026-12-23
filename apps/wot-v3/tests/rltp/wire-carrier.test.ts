@@ -13,6 +13,7 @@ import { deriveWireIdentities, type VtiWire } from '../../src/adapters/rltp/wire
 import { mediatorDouble, remark, type MediatorDouble } from '../../harness/mediator-double'
 import { fakeNetwork, virtualClock, type VirtualClock } from '../../src/platform/fake'
 import type { DiagnosticCode } from '../../src/port/diagnostics'
+import { bound, type CarrierBindingView } from './lines'
 
 type ContactView = Parameters<CustodyLease['carry']>[0][number]
 type TransportView = Parameters<CustodyLease['reconcile']>[0]
@@ -34,11 +35,11 @@ async function side(did: string, fill: number): Promise<Side> {
 }
 
 /** a contact of `self` whose relationship `relId` was opened with `peer`'s hints */
-const contact = (id: string, rels: { id: string; self: Side; peerHints?: string[]; chainedFrom?: string[] }[]): ContactView =>
+const contact = (id: string, rels: { id: string; self: Side; peerHints?: string[]; chainedFrom?: string[]; united?: CarrierBindingView[] }[]): ContactView =>
   ({
     id,
     aliases: [],
-    relationships: rels.map((r) => ({ id: r.id, tuples: 1, chainedFrom: r.chainedFrom ?? [], carrierNonce: { nonce: b64u(r.self.nonce), generation: '1' }, ...(r.peerHints ? { counterpartDeliveryHints: r.peerHints } : {}) })),
+    relationships: rels.map((r) => bound({ id: r.id, tuples: 1, chainedFrom: r.chainedFrom ?? [], carrierNonce: { nonce: b64u(r.self.nonce), generation: '1' }, ...(r.peerHints ? { counterpartDeliveryHints: r.peerHints } : {}), ...(r.united ? { bindings: r.united } : {}) })),
   }) as unknown as ContactView
 
 /** the seal vector's public test key: the seals below are of the schema's form, nobody opens them */
@@ -345,13 +346,16 @@ describe('the custody lease of the VTI mediator', () => {
     expect(lease.carriage.get().contacts).toEqual({ 'c-b': 'routed', 'c-none': 'no-hint', 'c-other': 'hint-unreadable' })
     expect(lease.status.get().carrier).toBe('connected')
     const t = clock.now()
-    const v = view([entry('d-none', 'c-none', t), entry('d-other', 'c-other', t)], t)
+    // the last entry is the answer to a duplicate (its number in `resend`): the report about it names the number,
+    // or the holder would read it as one about the acknowledgement's own retries
+    const v = view([entry('d-none', 'c-none', t), entry('d-other', 'c-other', t), { ...entry('d-none', 'c-none', t), resend: 2 } as TransportEntry], t)
     lease.reconcile(v)
     lease.reconcile(v)
     await rest(med, lease)
     expect(reports).toEqual([
       { digest: 'd-none', status: 'awaiting-transport', reason: 'transport-unreachable' },
       { digest: 'd-other', status: 'awaiting-transport', reason: 'transport-unreachable' },
+      { digest: 'd-none', status: 'awaiting-transport', reason: 'transport-unreachable', resend: 2 },
     ])
     expect(med.forwarded).toEqual([])
     await lease.stop()
@@ -420,7 +424,7 @@ describe('the custody lease of the VTI mediator', () => {
     await lease.stop()
   })
 
-  it('a relationship chained into another closes its instance, drops its ack state and gets no successor; the chain is carried under its first N (§6, RLTP-VTI-1230)', async () => {
+  it('a relationship united into another keeps its line: the instance stays and its ack state too; a line the view no longer names closes, its ack state stays (lib 0.52.0, `bindings`)', async () => {
     const med = mediatorDouble()
     const clock = virtualClock(Date.now(), 'UTC')
     const A = await side(med.did, 1)
@@ -431,23 +435,72 @@ describe('the custody lease of the VTI mediator', () => {
     const { o, acks } = opening(A.root, clock)
     lease.start(handlers().h, o)
     lease.activate()
-    // a later enactment of the same contact: its own relationship, carried until the chaining
+    // a later enactment of the same contact: its own relationship, with its own line
     lease.carry([contact('c-b', [{ id: 'r-first', self: A, peerHints: [B.hint] }]), contact('c-b2', [{ id: 'r-later', self: later, peerHints: [Bl.hint] }])])
     await rest(med, lease)
     expect([...acks.keys()].sort()).toEqual(['r-first', 'r-later'])
-    const sockets = med.openSockets.bind(med)
     const opened = med.opened.length
+    const connOf = async (x: Side) => (await deriveWireIdentities(x.root, med.did, x.nonce)).conn.did
+    const open = async () => [med.openSockets(await connOf(A)), med.openSockets(await connOf(later))]
+    expect(await open()).toEqual([1, 1])
+    // united: one relationship, the later one's line stays a binding of it that is fetched from, not sent on
+    const lateLine: CarrierBindingView = { domain: 'r-later', carrierNonce: { nonce: b64u(later.nonce), generation: '1' }, rkids: ['k-later'], counterpartDeliveryHints: [Bl.hint], sends: false }
+    const united = [contact('c-b', [{ id: 'r-first', self: A, peerHints: [B.hint], chainedFrom: ['r-later'], united: [lateLine] }])]
+    lease.carry(united)
+    await rest(med, lease)
+    expect([...acks.keys()].sort()).toEqual(['r-first', 'r-later'])
+    expect(lease.carriage.get().contacts).toEqual({ 'c-b': 'routed' })
+    // the same two instances: no wire was closed, none opened
+    expect(med.opened.length).toBe(opened)
+    expect(await open()).toEqual([1, 1])
+    // the key of the later enactment's tuple is no longer held: the view names the line no more
     lease.carry([contact('c-b', [{ id: 'r-first', self: A, peerHints: [B.hint], chainedFrom: ['r-later'] }])])
     await rest(med, lease)
-    expect([...acks.keys()]).toEqual(['r-first'])
+    expect(await open()).toEqual([1, 0])
+    expect([...acks.keys()].sort()).toEqual(['r-first', 'r-later'])
     expect(lease.carriage.get().contacts).toEqual({ 'c-b': 'routed' })
-    expect(med.opened.length).toBe(opened)
-    // a view that lists the chained relationship again never revives it
-    lease.carry([contact('c-b', [{ id: 'r-first', self: A, peerHints: [B.hint], chainedFrom: ['r-later'] }]), contact('c-b2', [{ id: 'r-later', self: later, peerHints: [Bl.hint] }])])
-    await rest(med, lease)
-    expect([...acks.keys()]).toEqual(['r-first'])
-    void sockets
     await lease.stop()
+  })
+
+  it('an envelope is handed to the holder with the line it arrived on, and an entry that names a line goes out on that line: the united relationship’s documents on its own, an acknowledgement back where the document came from; one that names a line under another N is not handed over', async () => {
+    const med = mediatorDouble()
+    const clock = virtualClock(Date.now(), 'UTC')
+    const A = await side(med.did, 1)
+    const B = await side(med.did, 2)
+    const later = await side(med.did, 1)
+    const Bl = await side(med.did, 2)
+    const lineOf = (domain: string, x: Side) => ({ domain, nonce: b64u(x.nonce) })
+    // A united the two relationships; B did not (two contacts, a line each)
+    const atA: unknown[] = []
+    const atB: unknown[] = []
+    const digestOf = (env: unknown) => ['d-plain', 'd-ack', 'd-stale', 'd-in'].find((d) => sealFor(d).ciphertext === (env as { ciphertext?: string }).ciphertext)
+    const a = mediatorTransport({ did: med.did, clock, net: med.net }).lease()
+    const b = mediatorTransport({ did: med.did, clock, net: med.net }).lease()
+    const oa = opening(A.root, clock)
+    a.start({ envelope: async (env, via) => (atA.push([digestOf(env), via]), 'taken'), report: () => undefined }, oa.o)
+    b.start({ envelope: async (env, via) => (atB.push([digestOf(env), via]), 'taken'), report: () => undefined }, opening(B.root, clock).o)
+    a.activate()
+    b.activate()
+    const lateLine: CarrierBindingView = { domain: 'r-later', carrierNonce: { nonce: b64u(later.nonce), generation: '1' }, rkids: ['k-later'], counterpartDeliveryHints: [Bl.hint], sends: false }
+    a.carry([contact('c-b', [{ id: 'r-first', self: A, peerHints: [B.hint], chainedFrom: ['r-later'], united: [lateLine] }])])
+    b.carry([contact('c-a', [{ id: 'rb-first', self: B, peerHints: [A.hint] }]), contact('c-a2', [{ id: 'rb-later', self: Bl, peerHints: [later.hint] }])])
+    await rest(med, a, b)
+    // B writes on the later relationship, which it still holds on its own: it arrives at A on the later line
+    const t = clock.now()
+    b.reconcile(view([entry('d-in', 'c-a2', t)], t))
+    await rest(med, a, b)
+    expect(atA).toEqual([['d-in', lineOf('r-later', later)]])
+    // A: a new document, an acknowledgement for the later line, and one that names it under an N it no longer has
+    const ack = (digest: string, via: { domain: string; nonce: string }): TransportEntry => ({ ...entry(digest, 'c-b', t), via }) as TransportEntry
+    a.reconcile(view([entry('d-plain', 'c-b', t), ack('d-ack', lineOf('r-later', later)), ack('d-stale', { domain: 'r-later', nonce: b64u(A.nonce) })], t))
+    await rest(med, a, b)
+    expect(oa.handedOver.sort()).toEqual(['d-ack', 'd-plain'])
+    expect(atB.sort()).toEqual([
+      ['d-ack', lineOf('rb-later', Bl)],
+      ['d-plain', lineOf('rb-first', B)],
+    ])
+    await a.stop()
+    await b.stop()
   })
 
   it('the ack state survives the instance: a switch to direct (routed-refused) is persisted, restored by the next opening, and never returns to routed', async () => {
@@ -607,19 +660,27 @@ describe('the custody lease of the VTI mediator', () => {
     await lease.stop()
   })
 
-  it('a relationship already chained at the opening has its ack state deleted, though no instance of it runs', async () => {
+  it('the ack state of a relationship united before this opening is restored for its line, and that of a line the view does not name is left alone', async () => {
     const med = mediatorDouble()
     const clock = virtualClock(Date.now(), 'UTC')
     const A = await side(med.did, 1)
     const B = await side(med.did, 2)
-    const store = new Map<string, unknown>([['r-later', { concluded: [], pending: [] }]])
+    const later = await side(med.did, 1)
+    const Bl = await side(med.did, 2)
+    const kept = { concluded: [], pending: [] }
+    const connOf = async (x: Side) => (await deriveWireIdentities(x.root, med.did, x.nonce)).conn.did
+    const store = new Map<string, unknown>([['r-later', kept], ['r-gone', kept]])
     const lease = mediatorTransport({ did: med.did, clock, net: med.net }).lease()
     const { o } = opening(A.root, clock, store)
     lease.start(handlers().h, o)
     lease.activate()
-    lease.carry([contact('c-b', [{ id: 'r-first', self: A, peerHints: [B.hint], chainedFrom: ['r-later'] }])])
+    const lateLine: CarrierBindingView = { domain: 'r-later', carrierNonce: { nonce: b64u(later.nonce), generation: '1' }, rkids: ['k-later'], counterpartDeliveryHints: [Bl.hint], sends: false }
+    lease.carry([contact('c-b', [{ id: 'r-first', self: A, peerHints: [B.hint], chainedFrom: ['r-later', 'r-gone'], united: [lateLine] }])])
     await rest(med, lease)
-    expect(store.has('r-later')).toBe(false)
+    expect([...store.keys()].sort()).toEqual(['r-first', 'r-gone', 'r-later'])
+    expect(store.get('r-gone')).toBe(kept)
+    // both lines run: one wire each
+    expect([med.openSockets(await connOf(A)), med.openSockets(await connOf(later))]).toEqual([1, 1])
     await lease.stop()
   })
 
@@ -823,7 +884,7 @@ describe('the custody lease of the VTI mediator', () => {
     const lease = mediatorTransport({ did: med.did, clock, net: med.net }).lease()
     lease.start(handlers().h, opening(A.root, clock).o)
     lease.activate()
-    lease.carry([{ id: 'c-old', aliases: [], relationships: [{ id: 'r-old', tuples: 1, chainedFrom: [] }] } as unknown as ContactView])
+    lease.carry([{ id: 'c-old', aliases: [], relationships: [{ id: 'r-old', tuples: 1, chainedFrom: [], bindings: [] }] } as unknown as ContactView])
     await rest(med, lease)
     expect(lease.carriage.get().contacts).toEqual({ 'c-old': 'no-hint' })
     await lease.stop()

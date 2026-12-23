@@ -209,7 +209,7 @@ describe('a held message over the alias', () => {
     // can be written to, so it travels on the entry's relationship. The recognition (Trust 6a) makes the fresh
     // contact writable on its own first (B's continuity probe is a document of it) and joins it a moment
     // later; a sync of A that read the state in between would send the message on the fresh relationship,
-    // which B may have closed already (RLTP-VTI-1230, re-meet-send-across-chaining.loopback.test.ts). Such a
+    // which B still fetches from (re-meet-send-across-union.loopback.test.ts), under the fresh entry. Such a
     // snapshot is dropped: the sync waits for the join and reads again
     const alone = (v: { contacts(): readonly { readonly id: string; readonly canMessage: boolean }[] }) => v.contacts().some((c) => c.id === fresh && c.canMessage)
     let join!: () => void

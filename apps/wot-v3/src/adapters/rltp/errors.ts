@@ -97,9 +97,6 @@ export const ACT_ERRORS = {
   // lib 0.50: taking the records of the own devices (own.take, experimental); the app does not call that act
   // yet, so its refusal here is a bug
   'own-too-many': BUG,
-  // lib 0.50: a departure refused while the state keeps the recognition register; no act the app runs
-  // writes that register (only a testing command does), and the app does not depart, so it is a bug here
-  'recognition-held': BUG,
 } as const satisfies Record<ActError, Mapped>
 
 /** Refusals that say "not now", not "no": the library could not write its own log, or this device's
