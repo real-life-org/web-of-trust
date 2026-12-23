@@ -100,6 +100,18 @@ export default defineConfig([
       ],
     },
   },
+  {
+    // the record store's tests run the library's own contract suite (`recordStoreContract`, from the
+    // testing entry, which src/ may not import) against the adapter, in vitest and in Chromium: the
+    // adapter's contract is with the library's port and suite
+    files: ['tests/rltp/record-store-idb.*', 'e2e/record-store-idb/**'],
+    rules: {
+      'no-restricted-imports': [
+        'error',
+        { paths: ['@real-life/trust-protocol/internal'].map((name) => ({ name, message: LIB.message })), patterns: [CAPACITOR, HTML5_QRCODE] },
+      ],
+    },
+  },
   { files: ['**/src/platform/**'], ignores: ['**/src/platform/capacitor/**', '**/src/platform/web/**'], rules: restrict(LIB, CAPACITOR, HTML5_QRCODE, REACT) },
   { files: ['**/src/platform/web/**'], rules: restrict(LIB, CAPACITOR, REACT) },
   { files: ['**/src/platform/capacitor/**'], rules: restrict(LIB, HTML5_QRCODE, REACT) },

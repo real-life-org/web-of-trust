@@ -1,0 +1,160 @@
+// The page of the browser run of record-store-idb.ts (record-store-idb.browser.ts bundles it): the
+// library's contract suite against the adapter on the browser's own IndexedDB, and a smoke of what
+// fake-indexeddb cannot show (real transaction lifetimes, durability, sizes, timings, other tabs).
+import { recordStoreContract } from '@real-life/trust-protocol/testing'
+import type { RecordChange, RecordCommitResult } from '@real-life/trust-protocol'
+import { LOCK, stock, strictAssert } from '../../tests/rltp/record-store-idb.driver'
+import { idbRecordStore } from '../../src/adapters/rltp/record-store-idb'
+import { createSealer } from '../../src/adapters/rltp/sealed'
+
+interface CaseResult {
+  name: string
+  ok: boolean
+  skipped: string | null
+  error: string | null
+  ms: number
+}
+
+async function runContract(): Promise<CaseResult[]> {
+  const cases: Array<[string, (t?: { skip?: (m?: string) => void }) => Promise<void>]> = []
+  recordStoreContract(async () => (await stock(indexedDB, IDBKeyRange)).driver, {
+    test: (name, fn) => void cases.push([name, fn]),
+    assert: strictAssert,
+  })
+  const out: CaseResult[] = []
+  for (const [name, fn] of cases) {
+    let skipped: string | null = null
+    const t0 = performance.now()
+    try {
+      await fn({ skip: (m) => (skipped = m ?? '') })
+      out.push({ name, ok: true, skipped, error: null, ms: Math.round(performance.now() - t0) })
+    } catch (e) {
+      out.push({ name, ok: false, skipped, error: String(e).slice(0, 600), ms: Math.round(performance.now() - t0) })
+    }
+  }
+  return out
+}
+
+// --- smoke on one database shared by every page of the origin -----------------------------------
+const NAME = 'wot-v3-holder-smoke'
+const sealer = createSealer(new Uint8Array(32).fill(9))
+const store = async () => idbRecordStore({ idb: indexedDB, keyRange: IDBKeyRange, name: NAME, sealer: await sealer, uuid: () => crypto.randomUUID() })
+const timed = async <T>(f: () => Promise<T>): Promise<{ ms: number; value: T }> => {
+  const t0 = performance.now()
+  const value = await f()
+  return { ms: Math.round((performance.now() - t0) * 10) / 10, value }
+}
+const unwrap = (r: RecordCommitResult): string => {
+  if (!r.ok) throw new Error(`commit: ${JSON.stringify(r)}`)
+  return r.version
+}
+const key = (prefix: string, i: number) => `${prefix}/${String(i).padStart(6, '0')}`
+
+const smoke = {
+  async create() {
+    const s = await store()
+    return timed(async () => unwrap(await s.commit(null, { kind: 'create', head: 'h0', lock: LOCK })))
+  },
+  async head() {
+    const s = await store()
+    const h = await s.readHead()
+    return h.kind === 'records' ? { kind: h.kind, version: h.version, head: h.head } : { kind: h.kind }
+  },
+  /** `commits` commits of `rows` rows of `bytes` each (2,000 rows a commit at most, head included) */
+  async writePages(token: string, prefix: string, commits: number, rows: number, bytes: number) {
+    const s = await store()
+    const times: number[] = []
+    let v = token
+    for (let c = 0; c < commits; c++) {
+      const add = Array.from({ length: rows }, (_, i) => ({ key: key(prefix, c * rows + i), value: 'x'.repeat(bytes) }))
+      const t = await timed(async () => unwrap(await s.commit(v, { kind: 'write', head: `h-${prefix}-${c}`, add })))
+      times.push(t.ms)
+      v = t.value
+    }
+    return { version: v, times }
+  },
+  /** every row under a prefix, page by page (500 a page), with the time per page */
+  async readAll(prefix: string, version?: string) {
+    const s = await store()
+    const pages: number[] = []
+    let count = 0
+    let after: string | undefined
+    let last = ''
+    let ordered = true
+    for (;;) {
+      const range = after === undefined ? { from: `${prefix}/`, to: `${prefix}0`, limit: 500 } : { from: `${prefix}/`, to: `${prefix}0`, after, limit: 500 }
+      const t = await timed(() => s.scan(range, version))
+      const r = t.value
+      if (!r.ok) return { conflict: true, count, pages }
+      pages.push(t.ms)
+      for (const row of r.rows) {
+        if (row.key <= last) ordered = false
+        last = row.key
+      }
+      count += r.rows.length
+      if (!r.more) break
+      after = r.rows[r.rows.length - 1]!.key
+    }
+    return { conflict: false, count, pages, ordered }
+  },
+  async commitOn(token: string, tag: string) {
+    const s = await store()
+    const change: RecordChange = { kind: 'write', head: `h-${tag}`, put: [{ key: 'race/x', value: tag }], add: [{ key: `race/${tag}`, value: tag }] }
+    return timed(() => s.commit(token, change))
+  },
+  async get(keys: string[]) {
+    const s = await store()
+    return s.get(keys)
+  },
+  /** a commit of exactly 4 MiB in 16 rows of up to 256 KiB, then read back */
+  async fourMiB(token: string) {
+    const s = await store()
+    let rest = 4 * 1024 * 1024 - 1 - 16 * 6
+    const put = Array.from({ length: 16 }, (_, i) => {
+      const size = Math.min(256 * 1024, rest)
+      rest -= size
+      return { key: `b/${String(i).padStart(2, '0')}/`, value: String.fromCharCode(97 + i).repeat(size) }
+    })
+    const w = await timed(async () => unwrap(await s.commit(token, { kind: 'write', head: 'h', put })))
+    const r = await timed(() => s.scan({ from: 'b/', to: 'b0', limit: 500 }, w.value))
+    const ok = r.value.ok && r.value.rows.length === 16 && r.value.rows.every((x, i) => x.value === put[i]!.value)
+    return { version: w.value, commitMs: w.ms, readMs: r.ms, ok }
+  },
+  /** a commit of 4 MiB started and not awaited: the crash test crashes the page under it */
+  async startBig(token: string, tag: string) {
+    const s = await store()
+    const put = Array.from({ length: 16 }, (_, i) => ({ key: `crash/${tag}/${String(i).padStart(2, '0')}`, value: 'z'.repeat(256 * 1024 - 64) }))
+    ;(globalThis as { pending?: Promise<unknown> }).pending = s.commit(token, { kind: 'write', head: `h-crash-${tag}`, put }).then(
+      (r) => ((globalThis as { outcome?: unknown }).outcome = r),
+      (e: unknown) => ((globalThis as { outcome?: unknown }).outcome = String(e)),
+    )
+    return true
+  },
+  /** what Chromium does with durability: the same small readwrite transaction, relaxed and strict */
+  async durability(rounds: number) {
+    const d = await new Promise<IDBDatabase>((ok, no) => {
+      const r = indexedDB.open('wot-v3-durability-probe', 1)
+      r.onupgradeneeded = () => r.result.createObjectStore('s')
+      r.onsuccess = () => ok(r.result)
+      r.onerror = () => no(r.error)
+    })
+    const one = (durability: IDBTransactionDurability) =>
+      timed(
+        () =>
+          new Promise<void>((ok, no) => {
+            const tx = d.transaction('s', 'readwrite', { durability })
+            tx.objectStore('s').put('x'.repeat(1024), Math.random())
+            tx.oncomplete = () => ok()
+            tx.onabort = () => no(tx.error)
+          }),
+      )
+    const out: Record<string, number[]> = { relaxed: [], strict: [], default: [] }
+    for (let i = 0; i < rounds; i++) for (const k of ['relaxed', 'strict', 'default'] as const) out[k]!.push((await one(k)).ms)
+    d.close()
+    const median = (xs: number[]) => [...xs].sort((a, b) => a - b)[Math.floor(xs.length / 2)]
+    return { relaxed: median(out.relaxed!), strict: median(out.strict!), default: median(out.default!) }
+  },
+}
+
+Object.assign(globalThis, { runContract, smoke })
+document.title = 'ready'
