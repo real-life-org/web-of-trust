@@ -1,0 +1,674 @@
+// @vitest-environment node
+// The pages of the record store (record-pages.ts, record-store-idb.ts) on fake-indexeddb: what the library's
+// contract suite (record-store-idb.test.ts) does not know of. Sizes, split and merge with their hysteresis and
+// the bound on the number of pages; a stock in another layout refused; a commit that cuts pages anew aborted at
+// every write; pages lost, moved or put back; and random sequences of commits against a plain map.
+// More sequences: WOT_PAGES_RUNS=<n>. One seed alone: WOT_PAGES_SEED=<n> vitest run tests/rltp/record-pages.test.ts -t "random sequences"
+import { describe, expect, it, vi } from 'vitest'
+import { IDBFactory, IDBKeyRange } from 'fake-indexeddb'
+import { RecordStoreError, type RecordChange, type RecordStore } from '@real-life/trust-protocol'
+import { RecordLayoutError, type RecordStoreSeams } from '../../src/adapters/rltp/record-store-idb'
+import { changePages, cut, decodePage, encodePage, pack, PAGE_FILL, PAGE_TARGET, ROW_ALONE, ROW_FRAME, rowSize, type Page, type PageRow } from '../../src/adapters/rltp/record-pages'
+import { checkPages, LOCK, pageBound, stock as stockOn } from './record-store-idb.driver'
+
+// many sealed commits per test: long under a loaded machine
+vi.setConfig({ testTimeout: 120_000 })
+
+const stock = (idb: IDBFactory = new IDBFactory()) => stockOn(idb, IDBKeyRange)
+type Stock = Awaited<ReturnType<typeof stock>>
+type Row = { key: string; value: string }
+
+const write = (head: string, parts: Omit<Extract<RecordChange, { kind: 'write' }>, 'kind' | 'head'> = {}): RecordChange => ({ kind: 'write', head, ...parts })
+const ok = async (p: ReturnType<RecordStore['commit']>): Promise<string> => {
+  const r = await p
+  if (!r.ok) throw new Error(`commit: ${r.reason}`)
+  return r.version
+}
+const everyRow = async (s: RecordStore, limit = 500): Promise<Row[]> => {
+  const out: Row[] = []
+  let after: string | undefined
+  for (;;) {
+    const r = await s.scan(after === undefined ? { from: '-', limit } : { from: '-', after, limit })
+    if (!r.ok) throw new Error('scan')
+    out.push(...r.rows)
+    if (!r.more) return out
+    after = r.rows[r.rows.length - 1]!.key
+  }
+}
+/** rows as short text, so that a failing comparison stays small */
+const short = (rows: readonly Row[]) => rows.map((r) => `${r.key}=${r.value.length}:${r.value.slice(0, 8)}`).join(' ')
+const thrown = async (p: Promise<unknown>): Promise<unknown> => p.then(() => null, (e: unknown) => e)
+async function rejects(p: Promise<unknown>, code: string): Promise<RecordStoreError> {
+  const e = await thrown(p)
+  expect(e instanceof RecordStoreError && e.code, String(e)).toBe(code)
+  return e as RecordStoreError
+}
+const key = (i: number) => `c/${String(i).padStart(4, '0')}`
+/** a value so that the row counts `size` in its page */
+const sized = (k: string, size: number, c = 'x'): Row => ({ key: k, value: c.repeat(size - k.length - ROW_FRAME) })
+const lows = async (s: Stock) => (await s.pages()).map((p) => p.low)
+
+describe('sizes', () => {
+  const row = (k: string, size: number): PageRow => ({ ...sized(k, size), bytes: size - k.length - ROW_FRAME })
+  it('a page of exactly the target stays whole, one byte more is cut; a row of exactly 4 KiB is packed, one byte more stands alone', () => {
+    const quarter = PAGE_TARGET / 4
+    const four = ['a', 'b', 'c', 'd'].map((k) => row(k, quarter))
+    expect(quarter).toBe(ROW_ALONE)
+    expect(cut('', null, four).map((p) => p.n)).toEqual([4])
+    expect(cut('', null, [...four, row('e', ROW_FRAME + 1)]).map((p) => p.n)).toEqual([3, 2])
+    expect(cut('', null, [four[0]!, row('b', ROW_ALONE + 1), four[2]!]).map((p) => [p.low, p.high, p.n])).toEqual([['', 'b', 1], ['b', 'c', 1], ['c', null, 1]])
+    // the large row first: it keeps the low of the page
+    expect(cut('', 'z', [row('b', ROW_ALONE + 1), four[2]!]).map((p) => [p.low, p.high, p.n])).toEqual([['', 'c', 1], ['c', 'z', 1]])
+    expect(cut('', null, []).map((p) => [p.low, p.high, p.n])).toEqual([['', null, 0]])
+  })
+  it('the text of a page is about as long as its size, also for many empty values', () => {
+    const rows = Array.from({ length: 700 }, (_, i): PageRow => ({ key: `k${i}`, value: '', bytes: 0 }))
+    for (const p of cut('', null, rows)) expect(encodePage(p.high, p.rows!).length).toBeLessThan(PAGE_TARGET + 256)
+  })
+  it('a page is read back as written: quotes, newlines, characters of several bytes, a leading U+FEFF', () => {
+    const values = ['', '{"a":"b\\n"}', '\n\n[1]\n', '\uFEFFx', 'grüße 🌍', 'z']
+    const rows = values.map((value, i): PageRow => ({ key: `k${i}`, value, bytes: new TextEncoder().encode(value).length }))
+    const at = { low: 'k', high: 'l', n: rows.length, size: rows.reduce((n, r) => n + rowSize(r), 0) }
+    expect(decodePage(encodePage('l', rows), at)).toEqual(rows)
+  })
+  it('a text that is no page, or another one, throws an Error and answers no row', () => {
+    const rows: PageRow[] = [{ key: 'b', value: 'one', bytes: 3 }, { key: 'c', value: 'two', bytes: 3 }]
+    const at = { low: 'a', high: 'd', n: 2, size: rows.reduce((n, r) => n + rowSize(r), 0) }
+    const good = encodePage('d', rows)
+    expect(decodePage(good, at).length).toBe(2)
+    const bad: Array<[string, typeof at | { low: string; high: null; n: number; size: number }]> = [
+      ['', at], ['x', at], ['{}', at], ['[]', at], ['null', at], ['"d"', at], ['["d"]', at], ['["d","b"]', at], ['["d","b","one"]', at], ['["d","b","one","3"]', at],
+      ['["d",1,"one",3]', at], ['["d","b",1,3]', at], ['["d","b","one",1]', at], ['["d","b","one",3.5]', at], ['["d","b","one",-3]', at], ['["d","b","one",null]', at],
+      [good + 'x', at], [good.slice(0, -1), at], [encodePage('e', rows), at], [encodePage(null, rows), at], [encodePage('d', [...rows].reverse()), at], [encodePage('d', [rows[0]!, rows[0]!]), at],
+      [good, { ...at, low: 'bb' }], [good, { ...at, high: 'c' }], [good, { ...at, high: null }], [good, { ...at, n: 1 }], [good, { ...at, size: at.size + 1 }],
+    ]
+    for (const [text, of] of bad) {
+      let e: unknown = null
+      try {
+        decodePage(text, of)
+      } catch (x) {
+        e = x
+      }
+      expect(e instanceof Error, JSON.stringify([text, of])).toBe(true)
+    }
+  })
+  it('a commit that only adds rows or lets them grow, without a split, asks for no neighbour', async () => {
+    const pages: Page<string>[] = [{ low: '', high: 'm', n: 1, size: rowSize(row('b', 900)), rows: [row('b', 900)], stored: 'p' }]
+    const got = await changePages(pages, { set: new Map([['b', row('b', 1000)], ['c', row('c', 500)]]), del: new Set() }, {
+      near: () => Promise.reject(new Error('asked for a neighbour')),
+      open: () => Promise.reject(new Error('opened a page')),
+    })
+    expect(got!.map((p) => [p.low, p.high, p.n, p.stored])).toEqual([['', 'm', 2, null]])
+  })
+})
+
+describe('split and merge', () => {
+  it('stress: 1,600 rows of 1,000 characters, 14 rounds of a part grown to 5,000 and shrunk back, end near the least number of pages', { timeout: 120_000 }, async () => {
+    const s = await stock()
+    const a = s.connect()
+    const value = (i: number, n: number) => String(i % 10).repeat(n)
+    let v = await ok(a.commit(null, { kind: 'create', head: 'h', lock: LOCK, put: Array.from({ length: 1600 }, (_, i) => ({ key: key(i), value: value(i, 1000) })) }))
+    const before = await s.pages()
+    const least = pack(before.flatMap((p) => p.rows), PAGE_TARGET).length
+    expect(least).toBe(100)
+    const counts = [before.length]
+    for (let round = 0; round < 14; round++) {
+      const some = Array.from({ length: 1600 }, (_, i) => i).filter((i) => i % 14 === round)
+      v = await ok(a.commit(v, write('h', { put: some.map((i) => ({ key: key(i), value: value(i, 5000) })) })))
+      v = await ok(a.commit(v, write('h', { put: some.map((i) => ({ key: key(i), value: value(i, 1000) })) })))
+      counts.push((await s.pages()).length)
+    }
+    const after = await s.pages()
+    checkPages(after)
+    // the bound for this content is 165 (record-pages.ts); the run ends where it began
+    expect(Math.floor(pageBound(after.flatMap((p) => p.rows)))).toBe(165)
+    expect(Math.max(...counts), counts.join(' ')).toBeLessThanOrEqual(120)
+    expect((await everyRow(a)).every((r, i) => r.key === key(i) && r.value === value(i, 1000))).toBe(true)
+  })
+
+  it('a row alternating around the target of its page, and one around 4 KiB, do not split and merge back and forth', async () => {
+    const s = await stock()
+    const a = s.connect()
+    const full = Array.from({ length: 16 }, (_, i) => sized(key(i), 1024))
+    let v = await ok(a.commit(null, { kind: 'create', head: 'h', lock: LOCK, put: full.slice(0, 13) }))
+    v = await ok(a.commit(v, write('h', { put: full })))
+    expect((await lows(s)).length).toBe(1)
+    const cuts = async (one: RecordChange, other: RecordChange): Promise<number> => {
+      let n = 0
+      let last = (await lows(s)).join()
+      for (let i = 0; i < 20; i++) {
+        v = await ok(a.commit(v, i % 2 === 0 ? one : other))
+        const now = (await lows(s)).join()
+        if (now !== last) n++
+        last = now
+      }
+      return n
+    }
+    expect(await cuts(write('h', { put: [{ key: 'd/extra', value: 'x'.repeat(100) }] }), write('h', { del: ['d/extra'] }))).toBe(1)
+    expect(await cuts(write('h', { put: [sized(key(5), 1424)] }), write('h', { put: [sized(key(5), 1024)] }))).toBe(0)
+    expect(await cuts(write('h', { put: [sized(key(5), ROW_ALONE + 1)] }), write('h', { put: [sized(key(5), ROW_ALONE)] }))).toBeLessThanOrEqual(2)
+    checkPages(await s.pages())
+    // small enough at last: it goes back among the others
+    const alone = (await s.pages()).length
+    v = await ok(a.commit(v, write('h', { put: [sized(key(5), 1024)] })))
+    expect((await s.pages()).length).toBeLessThan(alone)
+  })
+
+  it('a merge leaves room: 2 KiB have to come back before a page splits again', async () => {
+    const s = await stock()
+    const a = s.connect()
+    const v = await ok(a.commit(null, { kind: 'create', head: 'h', lock: LOCK, put: Array.from({ length: 40 }, (_, i) => sized(key(i), 1024)) }))
+    await ok(a.commit(v, write('h', { del: Array.from({ length: 12 }, (_, i) => key(i * 3)) })))
+    const pages = await s.pages()
+    checkPages(pages)
+    expect(pages.length).toBe(2)
+    for (const p of pages) expect(p.size).toBeLessThanOrEqual(PAGE_FILL)
+  })
+
+  it('every row deleted: one empty page; the stock takes rows again', async () => {
+    const s = await stock()
+    const a = s.connect()
+    const rows = Array.from({ length: 60 }, (_, i) => sized(key(i), i % 7 === 0 ? 6000 : 1000))
+    const v = await ok(a.commit(null, { kind: 'create', head: 'h', lock: LOCK, put: rows }))
+    const empty = await ok(a.commit(v, write('h', { del: rows.map((r) => r.key) })))
+    expect((await s.pages()).map((p) => [p.low, p.high, p.n])).toEqual([['', null, 0]])
+    expect(await everyRow(a)).toEqual([])
+    await ok(a.commit(empty, write('h', { add: [{ key: 'b', value: '1' }] })))
+    expect(short(await everyRow(s.connect()))).toBe('b=1:1')
+  })
+})
+
+describe('a stock in another layout', () => {
+  const refusedEverywhere = async (s: Stock, token: string, named: string) => {
+    const before = await s.dump()
+    const b = s.connect()
+    const calls: Array<() => Promise<unknown>> = [
+      () => b.readHead(),
+      () => b.get(['s/1']),
+      () => b.get(['s/1'], token),
+      () => b.scan({ from: '-', limit: 10 }),
+      () => b.commit(token, write('h2', { put: [{ key: 's/1', value: 'x' }] })),
+      () => b.commit('another', write('h2')),
+      () => b.commit(null, { kind: 'create', head: 'h2', lock: LOCK }),
+      () => b.commit(token, { kind: 'stage', progress: 'p' }),
+    ]
+    for (const call of calls) {
+      const e = await rejects(call(), 'damaged')
+      expect(e instanceof RecordLayoutError && e.layout).toBe(named)
+      expect(e.message).toContain('Nothing was changed')
+    }
+    expect(await s.dump()).toBe(before)
+  }
+
+  it('the layout before pages, one record per row, is refused: with its rows, without a row, and with its rows beside a head of pages', async () => {
+    const s = await stock()
+    // as that layout wrote it: a head without a layout, one sealed record per row
+    const sealed = (what: string, id: string, text: string) => s.sealer.sealText(`record-store/1\u0000${s.name}\u0000${what}\u0000${id}`, `v${text}`)
+    const head = { version: 't1', blob: await sealed('head', 't1', 'h') }
+    const rowRec = { blob: await sealed('row', 's/1', 'one'), bytes: 3 }
+    const lock = { version: 'l', blob: await s.sealer.sealText(s.name, LOCK), lock: true }
+    await s.raw((os) => {
+      os.put(head, ['m', 'head'])
+      os.put(lock, 'state')
+      os.put(rowRec, ['r', 's/1'])
+    })
+    await refusedEverywhere(s, 't1', 'one record per row')
+    await s.raw((os) => void os.delete(['r', 's/1']))
+    await refusedEverywhere(s, 't1', 'no layout named')
+    const t = await stock()
+    const v = await ok(t.connect().commit(null, { kind: 'create', head: 'h', lock: LOCK }))
+    await t.raw((os) => void os.put(rowRec, ['r', 's/1']))
+    await refusedEverywhere(t, v, 'one record per row')
+  })
+
+  it('a later version of the pages, and a head of pages without a layout, are refused; a prepared move too', async () => {
+    for (const layout of ['record-pages/2', 'record-pages/1.1', 'something else', undefined]) {
+      const s = await stock()
+      const v = await ok(s.connect().commit(null, { kind: 'create', head: 'h', lock: LOCK, put: [{ key: 's/1', value: 'one' }] }))
+      const head = (await s.raw((os) => os.get(['m', 'head']))) as object
+      await s.raw((os) => void os.put({ ...head, layout }, ['m', 'head']))
+      await refusedEverywhere(s, v, layout ?? 'no layout named')
+    }
+    const m = await stock()
+    const o = await m.oldPort().commit(null, { codec: 1 } as never)
+    if (!o.ok) throw new Error('old port')
+    const h = await m.connect().readHead()
+    const v = await ok(m.connect().commit((h as { version: string }).version, { kind: 'stage', progress: 'p', put: [{ key: 's/1', value: 'one' }] }))
+    const move = (await m.raw((os) => os.get(['m', 'move']))) as object
+    await m.raw((os) => void os.put({ ...move, layout: 'record-pages/2' }, ['m', 'move']))
+    await refusedEverywhere(m, v, 'record-pages/2')
+  })
+
+  it('a head of another layout whose name was changed to this one does not open: damaged', async () => {
+    const s = await stock()
+    await ok(s.connect().commit(null, { kind: 'create', head: 'h', lock: LOCK }))
+    const blob = await s.sealer.sealText(`record-pages/2\u0000${s.name}\u0000head\u0000t`, 'vh')
+    await s.raw((os) => void os.put({ layout: s.layout, version: 't', blob }, ['m', 'head']))
+    const e = await rejects(s.connect().readHead(), 'damaged')
+    expect(e instanceof RecordLayoutError).toBe(false)
+  })
+})
+
+describe('pages lost, moved or put back', () => {
+  const three = async () => {
+    const s = await stock()
+    const a = s.connect()
+    const v = await ok(a.commit(null, { kind: 'create', head: 'h', lock: LOCK, put: Array.from({ length: 40 }, (_, i) => sized(key(i), 1024)) }))
+    const p = await s.pages()
+    expect(p.map((x) => x.n)).toEqual([14, 14, 12])
+    const rec = (low: string) => s.raw((os) => os.get(['p', low]))
+    return { s, a, v, at: p.map((x) => x.low) as [string, string, string], rec }
+  }
+  /** a scan over everything, and a commit on a row of the page at `low`, are refused; nothing is written */
+  const found = async (s: Stock, v: string, low: string) => {
+    const before = await s.dump()
+    await rejects(everyRow(s.connect()), 'damaged')
+    await rejects(s.connect().get([low === '' ? key(0) : low]), 'damaged')
+    await rejects(s.connect().commit(v, write('h2', { put: [{ key: low === '' ? key(0) : low, value: 'new' }] })), 'damaged')
+    expect(await s.dump()).toBe(before)
+  }
+
+  it('two pages swapped, a page over its neighbour, a page of another database: damaged', async () => {
+    const x = await three()
+    const [one, two] = [await x.rec(x.at[0]), await x.rec(x.at[1])]
+    await x.s.raw((os) => {
+      os.put(two, ['p', x.at[0]])
+      os.put(one, ['p', x.at[1]])
+    })
+    await found(x.s, x.v, x.at[0])
+    await found(x.s, x.v, x.at[1])
+    const y = await three()
+    await y.s.raw((os) => void os.put(one, ['p', '']))
+    await found(y.s, y.v, '')
+  })
+
+  it('the identity of a page is in its seal: a page put at the place of the one before it, which is gone, keeps range and order and still does not open', async () => {
+    const x = await three()
+    const last = await x.rec(x.at[2])
+    await x.s.raw((os) => {
+      os.put(last, ['p', x.at[1]])
+      os.delete(['p', x.at[2]])
+    })
+    // its rows lie in the range it is found at, and it ends where the stock ends: only the seal tells
+    const e = await rejects(everyRow(x.s.connect()), 'damaged')
+    expect(e.message).toContain('does not open')
+    await found(x.s, x.v, x.at[1])
+  })
+
+  it('a page missing at the start, in the middle or at the end, or all of them: damaged, its rows never read as absent', async () => {
+    for (const gone of [0, 1, 2]) {
+      const x = await three()
+      await x.s.raw((os) => void os.delete(['p', x.at[gone]!]))
+      await rejects(everyRow(x.s.connect()), 'damaged')
+      const before = await x.s.dump()
+      await rejects(x.s.connect().get([key([0, 14, 28][gone]!)]), 'damaged')
+      await rejects(x.s.connect().commit(x.v, write('h2', { put: [{ key: key([0, 14, 28][gone]!), value: 'new' }] })), 'damaged')
+      expect(await x.s.dump()).toBe(before)
+    }
+    const x = await three()
+    await x.s.raw((os) => void os.delete(IDBKeyRange.bound(['p'], ['p', []]) as never))
+    await rejects(x.s.connect().readHead(), 'damaged')
+    await rejects(x.s.connect().commit(x.v, write('h2', { put: [{ key: 'a', value: 'new' }] })), 'damaged')
+  })
+
+  it('a page from before a merge put back, one from before a split put back: damaged in a scan', async () => {
+    const x = await three()
+    const old = await x.rec(x.at[2])
+    await ok(x.a.commit(x.v, write('h', { del: Array.from({ length: 12 }, (_, i) => key(28 + i)) })))
+    expect(await lows(x.s)).toEqual(x.at.slice(0, 2))
+    await x.s.raw((os) => void os.put(old, ['p', x.at[2]]))
+    await rejects(everyRow(x.s.connect()), 'damaged')
+    const y = await three()
+    const whole = await y.rec(y.at[1])
+    await ok(y.a.commit(y.v, write('h', { put: [sized(key(20), 5000)] })))
+    expect((await lows(y.s)).length).toBe(5)
+    await y.s.raw((os) => void os.put(whole, ['p', y.at[1]]))
+    await rejects(everyRow(y.s.connect()), 'damaged')
+  })
+
+  it('clear counts that differ from the page: damaged', async () => {
+    for (const change of [{ n: 13 }, { size: 1 }]) {
+      const x = await three()
+      const rec = (await x.rec(x.at[1])) as object
+      await x.s.raw((os) => void os.put({ ...rec, ...change }, ['p', x.at[1]]))
+      await found(x.s, x.v, x.at[1])
+    }
+  })
+
+  it('KNOWN LIMIT: an older sealing of a page with the same range is not told from the current one', async () => {
+    const x = await three()
+    const old = await x.rec(x.at[1])
+    await ok(x.a.commit(x.v, write('h', { put: [sized(key(15), 1024, 'y')] })))
+    await x.s.raw((os) => void os.put(old, ['p', x.at[1]]))
+    const r = await x.s.connect().get([key(15)])
+    expect(r.ok && r.rows[0]!.value[0]).toBe('x')
+  })
+
+  it('a page replaced between a commit\'s reading and its transaction, under the same token: damaged, nothing written over it', async () => {
+    const x = await three()
+    const hold = x.s.driver.hold!('commit')
+    const p = x.a.commit(x.v, write('h2', { put: [{ key: key(15), value: 'new' }] }))
+    await hold.reached
+    await x.s.raw((os) => void os.delete(['p', x.at[1]]))
+    const before = await x.s.dump()
+    hold.release()
+    await rejects(p, 'damaged')
+    expect(await x.s.dump()).toBe(before)
+  })
+})
+
+describe('a commit that splits, merges, deletes a page and appends', () => {
+  /** pages of 14 rows: the first is split by a large row, the second and third lose rows and merge, rows are
+   *  appended to the last */
+  const prepared = async (seams?: RecordStoreSeams) => {
+    const s = await stock()
+    const v = await ok(s.connect().commit(null, { kind: 'create', head: 'h0', lock: LOCK, put: Array.from({ length: 80 }, (_, i) => sized(key(i), 1024)) }))
+    const change = write('h1', {
+      put: [sized(key(3), 5000)],
+      add: [{ key: 'l/000001', value: 'entry' }, { key: 'l/000002', value: 'attempt' }],
+      del: Array.from({ length: 18 }, (_, i) => key(30 + i)),
+    })
+    return { s, v, a: s.connect(seams), change, rows: short(await everyRow(s.connect())) }
+  }
+  const writesOf = async (): Promise<number> => {
+    let n = 0
+    const { s, v, a, change } = await prepared({ atWrite: (at) => void (n = at.writes) })
+    const before = await lows(s)
+    await ok(a.commit(v, change))
+    const after = await lows(s)
+    checkPages(await s.pages())
+    // the commit does what this block is about: pages come (split) and pages go (merge)
+    expect(after.filter((l) => !before.includes(l)).length).toBeGreaterThan(0)
+    expect(before.filter((l) => !after.includes(l)).length).toBeGreaterThan(0)
+    return n
+  }
+  const unchanged = async (s: Stock, v: string, rows: string, before: string) => {
+    expect(await s.dump()).toBe(before)
+    const c = s.connect()
+    expect(await c.readHead()).toEqual({ kind: 'records', version: v, head: 'h0' })
+    expect(short(await everyRow(c))).toBe(rows)
+  }
+
+  it('aborted before every write, after the last, and once every write was accepted: failed; reopened, the old head and every row stand', async () => {
+    const writes = await writesOf()
+    expect(writes).toBeGreaterThanOrEqual(6)
+    for (let n = 0; n <= writes + 1; n++) {
+      let done = false
+      const { s, v, a, change, rows } = await prepared({
+        atWrite: (at) => {
+          if (done) return
+          if (n <= writes && at.writes === n) {
+            done = true
+            at.tx.abort()
+            return true
+          }
+          if (n > writes && at.last) {
+            done = true
+            // a request after all others: when it answers, every write was accepted, and the transaction still ends
+            at.os.count().onsuccess = () => at.tx.abort()
+          }
+        },
+      })
+      const before = await s.dump()
+      await rejects(a.commit(v, change), 'failed')
+      expect(done).toBe(true)
+      await unchanged(s, v, rows, before)
+      // the same store goes on
+      await ok(a.commit(v, change))
+      checkPages(await s.pages())
+    }
+  })
+
+  it('a request error at every write: failed, nothing stands', async () => {
+    const writes = await writesOf()
+    for (let n = 0; n <= writes; n++) {
+      const { s, v, a, change, rows } = await prepared({ atWrite: (at) => void (at.writes === n && at.os.add('x', 'state')) })
+      const before = await s.dump()
+      await rejects(a.commit(v, change), 'failed')
+      await unchanged(s, v, rows, before)
+    }
+  })
+
+  it('the connection lost at every write: unknown; read anew it is all of the commit or nothing, and the stock takes the next commit', async () => {
+    const writes = await writesOf()
+    for (let n = 0; n <= writes; n++)
+      for (const ends of n === writes ? ['aborted', 'completed'] : ['aborted']) {
+        const { s, v, a, change, rows } = await prepared({
+          atWrite: (at) => {
+            if (at.writes !== n) return
+            at.lose()
+            if (ends === 'completed') return
+            at.tx.abort()
+            return true
+          },
+        })
+        const before = await s.dump()
+        await rejects(a.commit(v, change), 'unknown')
+        await rejects(a.readHead(), 'failed')
+        const c = s.connect()
+        const h = await c.readHead()
+        if (h.kind !== 'records') throw new Error(h.kind)
+        // resolved from the store: the attempt's own row says which
+        const attempt = await c.get(['l/000002'], h.version)
+        if (ends === 'aborted') {
+          await unchanged(s, v, rows, before)
+          expect(attempt).toEqual({ ok: true, rows: [] })
+        } else {
+          expect([h.head, h.version === v]).toEqual(['h1', false])
+          expect(attempt).toEqual({ ok: true, rows: [{ key: 'l/000002', value: 'attempt' }] })
+        }
+        checkPages(await s.pages())
+        await ok(c.commit(h.version, write('h2', { put: [{ key: 'l/000003', value: 'next' }] })))
+        checkPages(await s.pages())
+      }
+  })
+
+  it('a foreign commit that cuts the same pages between its reading and its transaction: conflict, nothing of it is written', async () => {
+    const { s, change } = await prepared()
+    const b = s.connect()
+    // the foreign commit changes pages this one stands on, and pages it does not
+    for (const foreign of [write('hB', { put: [sized(key(4), 6000), sized(key(35), 6000)] }), write('hB', { put: [{ key: key(79), value: 'b' }] }), write('hB')]) {
+      const t = await stock(s.idb)
+      const w = await ok(t.connect().commit(null, { kind: 'create', head: 'h0', lock: LOCK, put: await everyRow(b) }))
+      const hold = t.driver.hold!('commit')
+      const p = t.connect().commit(w, change)
+      await hold.reached
+      await ok(t.connect(undefined).commit(w, foreign))
+      const before = await t.dump()
+      hold.release()
+      expect(await p).toEqual({ ok: false, reason: 'conflict' })
+      expect(await t.dump()).toBe(before)
+      checkPages(await t.pages())
+    }
+  })
+})
+
+describe('against a plain map', () => {
+  /** a small generator with a seed (mulberry32) */
+  const random = (seed: number) => {
+    let a = seed >>> 0
+    return () => {
+      a = (a + 0x6d2b79f5) >>> 0
+      let t = a
+      t = Math.imul(t ^ (t >>> 15), t | 1)
+      t ^= t + Math.imul(t ^ (t >>> 7), t | 61)
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296
+    }
+  }
+  const seen = { split: 0, merge: 0, large: 0, resting: 0, empty: 0, crossedUp: 0, crossedDown: 0, front: 0, back: 0 }
+
+  const sequence = async (seed: number) => {
+    const rnd = random(seed)
+    const int = (n: number) => Math.floor(rnd() * n)
+    const pick = <T,>(xs: readonly T[]): T => xs[int(xs.length)]!
+    const s = await stock()
+    let conns = [s.connect(), s.connect()]
+    const model = new Map<string, string>()
+    // a key space with room before, between and after
+    const span = pick([12, 60, 250])
+    const anyKey = () => `k/${String(int(span) * 10 + (rnd() < 0.2 ? int(10) : 0)).padStart(5, '0')}`
+    const size = () =>
+      pick([
+        () => int(120),
+        () => 300 + int(1200),
+        () => 1000 + int(2000),
+        // around the two limits of a row alone
+        () => 3050 + int(1200),
+        () => ROW_ALONE - 12 - ROW_FRAME - 3 + int(12),
+        () => 4200 + int(16_000),
+      ])()
+    const value = () => {
+      const c = pick(['x', 'y', 'ü', '"', '\n', '🌍'])
+      return c.repeat(Math.ceil(size() / new TextEncoder().encode(c).length))
+    }
+    const parts = () => {
+      const put: Row[] = [], add: Row[] = [], del: string[] = []
+      const used = new Set<string>()
+      const way = rnd()
+      const present = [...model.keys()].sort()
+      if (way < 0.06) return { put, add, del: present }
+      if (way < 0.16) {
+        // a stretch of neighbours goes
+        const at = int(present.length + 1)
+        return { put, add, del: present.slice(at, at + 1 + int(20)) }
+      }
+      for (let n = 1 + int(pick([2, 8, 40])); n > 0; n--) {
+        const known = present.length > 0 && rnd() < 0.5
+        const k = known ? pick(present) : rnd() < 0.05 ? pick(['a', 'zz']) + int(5) : anyKey()
+        if (used.has(k)) continue
+        used.add(k)
+        if (rnd() < 0.3) del.push(k)
+        else if (model.has(k) || rnd() < 0.5) put.push({ key: k, value: value() })
+        else add.push({ key: k, value: value() })
+      }
+      return { put, add, del }
+    }
+    const apply = (c: { put: Row[]; add: Row[]; del: string[] }) => {
+      for (const r of [...c.put, ...c.add]) model.set(r.key, r.value)
+      for (const k of c.del) model.delete(k)
+    }
+    let v: string
+    let before: string[] = ['']
+    const agree = async (where: string) => {
+      const want = [...model].map(([k, value]) => ({ key: k, value })).sort((a, b) => (a.key < b.key ? -1 : 1))
+      const same = (got: readonly Row[], w: readonly Row[], what: string) => {
+        if (got.length !== w.length || !got.every((r, i) => r.key === w[i]!.key && r.value === w[i]!.value)) throw new Error(`${where}: ${what}: got ${short(got).slice(0, 600)} want ${short(w).slice(0, 600)}`)
+      }
+      const c = pick(conns)
+      same(await everyRow(c, pick([1, 3, 17, 100, 500])), want, 'scan of everything')
+      const ks = [...new Set(Array.from({ length: 12 }, () => (want.length > 0 && rnd() < 0.7 ? pick(want).key : anyKey())))]
+      const g = await c.get(ks, v)
+      if (!g.ok) throw new Error(`${where}: get conflicts`)
+      same(g.rows, ks.flatMap((k) => (model.has(k) ? [{ key: k, value: model.get(k)! }] : [])), 'get')
+      for (let i = 0; i < 3; i++) {
+        const [from, to] = [anyKey(), anyKey()].sort() as [string, string]
+        const after = rnd() < 0.5 ? anyKey() : undefined
+        const limit = 1 + int(30)
+        const range = { from, limit, ...(rnd() < 0.7 ? { to } : {}), ...(after === undefined ? {} : { after }) }
+        const r = await c.scan(range, v)
+        if (!r.ok) throw new Error(`${where}: scan conflicts`)
+        const w = want.filter((x) => x.key >= from && (range.to === undefined || x.key < range.to) && (after === undefined || x.key > after))
+        same(r.rows, w.slice(0, limit), `scan ${JSON.stringify(range)}`)
+        if (r.more !== w.length > limit) throw new Error(`${where}: more is ${r.more}`)
+      }
+      const pages = await s.pages()
+      checkPages(pages)
+      const now = pages.map((p) => p.low)
+      if (now.some((l) => !before.includes(l))) seen.split++
+      if (before.some((l) => !now.includes(l))) seen.merge++
+      if (pages.some((p) => p.size > ROW_ALONE && p.n === 1)) seen.large++
+      if (pages.some((p) => p.n === 1 && p.size <= ROW_ALONE && p.size > 3 * 1024)) seen.resting++
+      if (model.size === 0) seen.empty++
+      before = now
+    }
+    const note = (c: { put: Row[]; add: Row[] }) => {
+      const over = (k: string, x: string) => k.length + new TextEncoder().encode(x).length + ROW_FRAME > ROW_ALONE
+      const ks = [...model.keys()].sort()
+      for (const r of [...c.put, ...c.add]) {
+        const was = model.get(r.key)
+        if (was !== undefined && !over(r.key, was) && over(r.key, r.value)) seen.crossedUp++
+        if (was !== undefined && over(r.key, was) && !over(r.key, r.value)) seen.crossedDown++
+        if (was === undefined && ks.length > 0 && r.key < ks[0]!) seen.front++
+        if (was === undefined && ks.length > 0 && r.key > ks[ks.length - 1]!) seen.back++
+      }
+    }
+    if (seed % 3 === 0) {
+      // a stock that moved: its first rows staged beside the old value, then activated
+      const old = s.oldPort()
+      if (!(await old.commit(null, { codec: 1 } as never)).ok) throw new Error('old port')
+      old.close()
+      v = ((await conns[0]!.readHead()) as { version: string }).version
+      for (let i = 0; i < 5; i++) {
+        const c = parts()
+        v = await ok(pick(conns).commit(v, { kind: 'stage', progress: `p${i}`, ...c }))
+        apply(c)
+        await agree(`stage ${i}`)
+      }
+      const c = parts()
+      v = await ok(pick(conns).commit(v, { kind: 'activate', head: 'h', lock: LOCK, ...c }))
+      apply(c)
+    } else {
+      const { put, add } = parts()
+      v = await ok(conns[0]!.commit(null, { kind: 'create', head: 'h', lock: LOCK, put, add }))
+      apply({ put, add, del: [] })
+    }
+    await agree('the first head')
+    for (let i = 0; i < 25; i++) {
+      const c = parts()
+      note(c)
+      const stale = v
+      v = await ok(pick(conns).commit(v, write(`h${i}`, c)))
+      apply(c)
+      await agree(`commit ${i}`)
+      if (rnd() < 0.1) expect(await pick(conns).commit(stale, write('stale', parts()))).toEqual({ ok: false, reason: 'conflict' })
+      if (rnd() < 0.15) {
+        for (const x of conns) x.close()
+        conns = [s.connect(), s.connect()]
+        await agree(`reopened after commit ${i}`)
+      }
+    }
+    for (const x of conns) x.close()
+    conns = [s.connect()]
+    await agree('reopened at the end')
+  }
+
+  it('random sequences of commits: get and scan agree with the map and the page rules hold after every commit and reopening', { timeout: 600_000 }, async () => {
+    const one = process.env.WOT_PAGES_SEED
+    const seeds = one !== undefined ? [Number(one)] : Array.from({ length: Number(process.env.WOT_PAGES_RUNS ?? 60) }, (_, i) => i + 1)
+    for (const seed of seeds) {
+      try {
+        await sequence(seed)
+      } catch (e) {
+        throw new Error(`WOT_PAGES_SEED=${seed}: ${e instanceof Error ? e.message : String(e)}`, { cause: e })
+      }
+    }
+    // the sequences reach what they are for
+    if (one === undefined) for (const [what, n] of Object.entries(seen)) expect(n, `${what}: ${JSON.stringify(seen)}`).toBeGreaterThan(10)
+  })
+
+  it('two orders of the same changes: the reads agree, whatever the pages', async () => {
+    for (let seed = 1; seed <= 20; seed++) {
+      const rnd = random(seed * 1000)
+      const rows = Array.from({ length: 90 }, (_, i) => ({ key: key(i), value: String(i).repeat(Math.ceil((rnd() < 0.2 ? 3000 + rnd() * 4000 : rnd() * 1500) / String(i).length)) }))
+      const gone = rows.filter(() => rnd() < 0.3).map((r) => r.key)
+      const inOrder = async (order: Row[], step: number) => {
+        const s = await stock()
+        const a = s.connect()
+        let v = await ok(a.commit(null, { kind: 'create', head: 'h', lock: LOCK }))
+        for (let i = 0; i < order.length; i += step) v = await ok(a.commit(v, write('h', { add: order.slice(i, i + step) })))
+        for (let i = 0; i < gone.length; i += step) v = await ok(a.commit(v, write('h', { del: gone.slice(i, i + step) })))
+        checkPages(await s.pages())
+        return { a, pages: (await lows(s)).join() }
+      }
+      const shuffled = [...rows].map((r) => [rnd(), r] as const).sort((x, y) => x[0] - y[0]).map((x) => x[1])
+      const [x, y, z] = [await inOrder(rows, 90), await inOrder([...rows].reverse(), 7), await inOrder(shuffled, 3)]
+      const want = rows.filter((r) => !gone.includes(r.key))
+      for (const o of [x, y, z]) {
+        const got = await everyRow(o.a, 13)
+        expect(got.length === want.length && got.every((r, i) => r.key === want[i]!.key && r.value === want[i]!.value), `seed ${seed}`).toBe(true)
+        const g = await o.a.get(rows.map((r) => r.key))
+        expect(g.ok && short(g.rows), `seed ${seed}`).toBe(short(want))
+      }
+    }
+  })
+})

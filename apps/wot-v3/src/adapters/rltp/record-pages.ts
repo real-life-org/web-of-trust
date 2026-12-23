@@ -1,0 +1,314 @@
+// The pages of the record store over IndexedDB (record-store-idb.ts): how rows are packed into pages, how a page
+// is written as text, and what a commit rewrites. Pure of IndexedDB and of sealing: the adapter reads, opens,
+// seals and writes; everything that decides the shape of the pages is here.
+//
+// A page covers a range of keys [low, high) and holds every row of it, in key order. The pages of a stock are
+// one unbroken chain: the first has the low '' (no row key is empty), each `high` is the next page's `low`, the
+// last has `high` null (no end). A stock without rows is one empty page. `low` is where the page is stored,
+// `high` stands inside its text: so a missing page, a page put in between, and a page of an earlier cut of the
+// chain are found by whoever reads the page and the low of the next one.
+//
+// Sizes. A row counts its key, its value (UTF-8) and ROW_FRAME for what stands around it in the page's text; a page
+// counts its rows.
+//   - a row over ROW_ALONE is large: it stands in a page of its own, whatever its size;
+//   - every other page holds at most PAGE_TARGET.
+//
+// Split. A page over PAGE_TARGET, or one that mixes a large row with others, is cut again: large rows alone, the
+// small rows between them packed in key order up to PAGE_FILL, below the target.
+//
+// Merge. Take a window of 2 to WINDOW neighbouring pages without a large one. If its rows, packed up to
+// PAGE_FILL, need fewer pages than they stand in, they are packed anew. After every commit no such window is
+// left (the window rule), and no page is empty unless it is the only one.
+//
+// Hysteresis. Both ways between one page and two take a change of some size, never a small one back and forth:
+//   - a merge leaves no page over PAGE_FILL, so PAGE_TARGET - PAGE_FILL (2 KiB) have to be added to a page
+//     before it splits again;
+//   - a row that shrank under ROW_ALONE but is still over ROW_RESTS (3 KiB) keeps the page it has alone (it
+//     "rests"), unless a second such page stands in the same window.
+//
+// Bound on the number of pages. Of W = WINDOW pages in a row without a large or a resting one, the first W - 1
+// of their packing are each fuller than PAGE_FILL minus one row. So a run of small rows between two large ones,
+// S bytes in total, none of its rows over r, stands in fewer than
+//     W / (W - 1) * (S / (PAGE_FILL - r) + 1)
+// pages; for the largest r (ROW_ALONE) that is 2.14 * S / PAGE_TARGET + 1.34, for rows of 1 KiB
+// 1.64 * S / PAGE_TARGET + 1.34. With resting pages (rows between 3 and 4 KiB) four in a row hold over 13 KiB:
+// fewer than 4.93 * S / PAGE_TARGET + 4. A large row adds its own page. No sequence of commits goes over it,
+// because every commit restores the window rule wherever it could have broken it.
+//
+// Which windows a commit has to look at: only those with a page that lost something. The least number of pages
+// that rows need in order never falls when rows are added or grow, so a window that kept the rule keeps it; a
+// commit that only adds to pages reads no neighbour.
+
+import type { RecordKey } from '@real-life/trust-protocol'
+
+const KIB = 1024
+/** what a page of small rows holds at most */
+export const PAGE_TARGET = 16 * KIB
+/** what a cut or a merge fills a page to */
+export const PAGE_FILL = 14 * KIB
+/** a row over this stands alone in its page */
+export const ROW_ALONE = 4 * KIB
+/** a row over this that stands alone already stays so */
+export const ROW_RESTS = 3 * KIB
+/** how many neighbouring pages a merge looks at together */
+export const WINDOW = 4
+/** a row's part of the page's text beside its key and value: quotes, commas, a length (escapes in the value are
+ *  not counted: a page of JSON values is a little longer as text) */
+export const ROW_FRAME = 16
+
+export interface PageRow {
+  readonly key: RecordKey
+  readonly value: string
+  /** the UTF-8 length of `value` */
+  readonly bytes: number
+}
+export const rowSize = (r: PageRow): number => r.key.length + r.bytes + ROW_FRAME
+const sizeOf = (rows: readonly PageRow[]): number => rows.reduce((n, r) => n + rowSize(r), 0)
+
+/** A page as a commit works on it. `S`: what the adapter keeps of the stored record. */
+export interface Page<S> {
+  readonly low: string
+  readonly high: string | null
+  /** number of rows, and their size: of a page not opened yet as its record says */
+  readonly n: number
+  readonly size: number
+  /** the rows, once opened (or cut) */
+  readonly rows: readonly PageRow[] | null
+  /** the record it was read from, while it stands as it is stored; null for one to be written */
+  readonly stored: S | null
+}
+
+export const isLarge = (p: { n: number; size: number }): boolean => p.n === 1 && p.size > ROW_ALONE
+export const isResting = (p: { n: number; size: number }): boolean => p.n === 1 && p.size > ROW_RESTS && p.size <= ROW_ALONE
+
+/** rows packed in order, each part at most `fill` (a larger row alone in its part) */
+export function pack(rows: readonly PageRow[], fill: number): PageRow[][] {
+  const parts: PageRow[][] = []
+  let part: PageRow[] = []
+  let size = 0
+  for (const r of rows) {
+    const s = rowSize(r)
+    if (part.length > 0 && size + s > fill) {
+      parts.push(part)
+      part = []
+      size = 0
+    }
+    part.push(r)
+    size += s
+  }
+  if (part.length > 0) parts.push(part)
+  return parts
+}
+
+/** the parts as pages over [low, high): the first keeps `low`, every other begins at its first key */
+function pagesOver<S>(low: string, high: string | null, parts: readonly (readonly PageRow[])[]): Page<S>[] {
+  const lowOf = (i: number): string => (i === 0 ? low : (parts[i]![0] as PageRow).key)
+  return parts.map((rows, i) => ({ low: lowOf(i), high: i + 1 < parts.length ? lowOf(i + 1) : high, n: rows.length, size: sizeOf(rows), rows, stored: null }))
+}
+
+/** the rows of one page's range as pages that keep to the sizes: one where they fit, else cut */
+export function cut<S>(low: string, high: string | null, rows: readonly PageRow[]): Page<S>[] {
+  const parts: PageRow[][] = []
+  let run: PageRow[] = []
+  const endRun = () => {
+    if (run.length > 0) parts.push(...(sizeOf(run) <= PAGE_TARGET ? [run] : pack(run, PAGE_FILL)))
+    run = []
+  }
+  for (const r of rows) {
+    if (rowSize(r) > ROW_ALONE) {
+      endRun()
+      parts.push([r])
+    } else run.push(r)
+  }
+  endRun()
+  return pagesOver(low, high, parts.length === 0 ? [[]] : parts)
+}
+
+/** neighbours a commit asks for: `count` pages before the page at `low`, or from the page at `from` on */
+export type Near = { readonly before: string; readonly count: number } | { readonly from: string; readonly count: number }
+
+export interface PageSource<S> {
+  /** stored pages, unopened; null when the stock is no longer the one the commit reads */
+  near(asks: readonly Near[]): Promise<Page<S>[] | null>
+  /** the rows of a stored page, opened and checked */
+  open(page: Page<S>): Promise<readonly PageRow[]>
+}
+
+export interface RowChanges {
+  readonly set: ReadonlyMap<RecordKey, PageRow>
+  readonly del: ReadonlySet<RecordKey>
+}
+
+/** the changes on the rows of one page, whether anything changed, and whether something was lost (a row gone or
+ *  smaller) */
+function changed(rows: readonly PageRow[], within: (key: string) => boolean, c: RowChanges): { rows: PageRow[]; any: boolean; lost: boolean } {
+  let any = false
+  let lost = false
+  const seen = new Set<string>()
+  const out: PageRow[] = []
+  for (const r of rows) {
+    if (c.del.has(r.key)) {
+      any = lost = true
+      continue
+    }
+    const next = c.set.get(r.key)
+    if (next) {
+      seen.add(r.key)
+      any = true
+      if (next.bytes < r.bytes) lost = true
+    }
+    out.push(next ?? r)
+  }
+  for (const [key, r] of c.set)
+    if (!seen.has(key) && within(key)) {
+      any = true
+      out.push(r)
+    }
+  out.sort((a, b) => (a.key < b.key ? -1 : 1))
+  return { rows: out, any, lost }
+}
+
+type Work<S> = Page<S> & {
+  /** may break the window rule: windows with it are looked at */
+  readonly lost: boolean
+}
+
+/**
+ * The pages after a commit's changes, from the stored pages its keys fall in (`touched`, opened, in key order).
+ * Answers every page looked at, in key order: those with `stored` null are to be written, a page looked at that
+ * is not in the answer is gone. Null when the source says the stock moved.
+ */
+export async function changePages<S>(touched: readonly Page<S>[], changes: RowChanges, source: PageSource<S>): Promise<Page<S>[] | null> {
+  let strip: Work<S>[] = touched.flatMap((p) => {
+    const { rows, any, lost } = changed(p.rows as readonly PageRow[], (k) => k >= p.low && (p.high === null || k < p.high), changes)
+    // a deletion of keys without a row: the page stands as it is
+    if (!any) return [{ ...p, lost: false }]
+    const parts = cut<S>(p.low, p.high, rows)
+    // kept whole and nothing lost: the window rule holds as before, unless the page rests or rested alone
+    const dirty = lost || parts.length > 1 || isResting(p) || isResting(parts[0]!)
+    return parts.map((x) => ({ ...x, lost: dirty }))
+  })
+  const joined = (i: number): boolean => i >= 0 && i + 1 < strip.length && strip[i]!.high === strip[i + 1]!.low
+
+  /** neighbours still unknown that a window with a lost page could take in */
+  const missing = (): Near[] => {
+    const asks = new Map<string, Near>()
+    strip.forEach((p, at) => {
+      if (!p.lost || isLarge(p)) return
+      for (const step of [-1, 1] as const) {
+        let i = at
+        for (let left = WINDOW - 1; left > 0; left--) {
+          const edge = strip[i]!
+          if (step < 0 ? edge.low === '' : edge.high === null) break
+          if (!joined(step < 0 ? i - 1 : i)) {
+            const id = step < 0 ? `<${edge.low}` : `>${edge.high}`
+            if ((asks.get(id)?.count ?? 0) < left) asks.set(id, step < 0 ? { before: edge.low, count: left } : { from: edge.high as string, count: left })
+            break
+          }
+          i += step
+          // a large page ends every window; an empty page still needs its direct neighbour, which is this one
+          if (isLarge(strip[i]!)) break
+        }
+      }
+    })
+    return [...asks.values()]
+  }
+  const opened = async (i: number): Promise<Work<S>> => {
+    const p = strip[i]!
+    if (p.rows !== null) return p
+    return (strip[i] = { ...p, rows: await source.open(p) })
+  }
+  const replace = (at: number, len: number, by: Page<S>[]) => {
+    const old = strip.slice(at, at + len)
+    // a part that is a stored page as it stands is not written again
+    const kept = by.map((p) => {
+      const same = old.find((o) => o.stored !== null && o.low === p.low && o.high === p.high && o.n === p.n && o.rows!.every((r, i) => r === p.rows![i]))
+      return { ...(same ?? p), lost: true }
+    })
+    strip.splice(at, len, ...kept)
+  }
+
+  /** an empty page goes into the smaller of its neighbours (the cheaper one to write); true when one did */
+  const absorbEmpty = async (): Promise<boolean> => {
+    const at = strip.findIndex((p) => p.n === 0 && !(p.low === '' && p.high === null))
+    if (at < 0) return false
+    const sides = [at - 1, at + 1].filter((i) => joined(Math.min(i, at)))
+    const into = sides.sort((a, b) => strip[a]!.size - strip[b]!.size)[0]!
+    const first = Math.min(at, into)
+    const { rows } = await opened(into)
+    replace(first, 2, pagesOver(strip[first]!.low, strip[first + 1]!.high, [rows!]))
+    return true
+  }
+  /** one window that packs into fewer pages is packed; true when one was */
+  const mergeOne = async (): Promise<boolean> => {
+    for (let len = WINDOW; len >= 2; len--)
+      for (let at = 0; at + len <= strip.length; at++) {
+        const w = strip.slice(at, at + len)
+        if (!w.some((p) => p.lost) || !w.every((_, i) => i === len - 1 || joined(at + i)) || !mayMerge(w)) continue
+        for (let i = 0; i < len; i++) await opened(at + i)
+        const parts = pack(strip.slice(at, at + len).flatMap((p) => p.rows!), PAGE_FILL)
+        if (parts.length >= len) continue
+        replace(at, len, pagesOver(w[0]!.low, w[len - 1]!.high, parts))
+        return true
+      }
+    return false
+  }
+
+  for (;;) {
+    const asks = missing()
+    if (asks.length > 0) {
+      const got = await source.near(asks)
+      if (got === null) return null
+      const covered = (low: string) => strip.some((p) => p.low <= low && (p.high === null || low < p.high))
+      const fresh = new Map(got.filter((p) => !covered(p.low)).map((p) => [p.low, { ...p, lost: false }]))
+      if (fresh.size === 0) throw new Error('record pages: a neighbour asked for did not come')
+      strip = [...strip, ...fresh.values()].sort((a, b) => (a.low < b.low ? -1 : 1))
+      continue
+    }
+    if (await absorbEmpty()) continue
+    if (await mergeOne()) continue
+    return strip
+  }
+}
+
+/** Whether a window may be packed anew, by its sizes alone: no large page, not one resting page, and few enough
+ *  bytes for one page less. (The packing itself decides: rows do not divide.) */
+export function mayMerge(w: readonly { n: number; size: number }[]): boolean {
+  if (w.some(isLarge) || w.filter(isResting).length === 1) return false
+  return w.reduce((n, p) => n + p.size, 0) <= (w.length - 1) * PAGE_FILL
+}
+
+// ---------------------------------------------------------------------------------------------------
+// A page as text: JSON of [high, key, value, bytes, key, value, bytes, ...] (`bytes` the UTF-8 length of the value).
+// Parsing makes every value a string of its own. Cut out of the page's text instead, each would keep the whole page
+// in memory for as long as anyone holds it, in the representation of the page (two bytes a character as soon as one
+// row of the page needs them), and what the library does with the values afterwards would pay for that.
+
+export function encodePage(high: string | null, rows: readonly PageRow[]): string {
+  const out: Array<string | number | null> = [high]
+  for (const r of rows) out.push(r.key, r.value, r.bytes)
+  return JSON.stringify(out)
+}
+
+/** The rows of the page [low, high) from its text, held to what its record and the next page say of it (`high`,
+ *  `n`, `size`). Throws an Error with what differs. */
+export function decodePage(text: string, at: { readonly low: string; readonly high: string | null; readonly n: number; readonly size: number }): PageRow[] {
+  const page = JSON.parse(text) as unknown
+  if (!Array.isArray(page) || page.length % 3 !== 1) throw new Error('it is no page')
+  const high = page[0] as unknown
+  if (high !== at.high) throw new Error(`it ends at ${high === null ? 'the end' : String(high)}, the next page begins at ${at.high ?? 'the end'}`)
+  const rows: PageRow[] = []
+  let last: string | null = null
+  let size = 0
+  for (let i = 1; i < page.length; i += 3) {
+    const [key, value, bytes] = [page[i], page[i + 1], page[i + 2]] as [unknown, unknown, unknown]
+    if (typeof key !== 'string' || typeof value !== 'string' || !Number.isInteger(bytes) || (bytes as number) < value.length) throw new Error('it holds a row that is not one')
+    if (key < at.low || (at.high !== null && key >= at.high) || (last !== null && key <= last)) throw new Error('a row stands outside its range or order')
+    const row: PageRow = { key, value, bytes: bytes as number }
+    last = key
+    size += rowSize(row)
+    rows.push(row)
+  }
+  if (rows.length !== at.n || size !== at.size) throw new Error('its record names another number or size of rows')
+  return rows
+}

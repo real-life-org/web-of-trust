@@ -59,6 +59,21 @@ test('the library contract suite against the adapter on Chromium IndexedDB', asy
   expect(results.filter((r) => r.skipped !== null).map((r) => r.name)).toEqual([])
 })
 
+test('the pages under the port on Chromium IndexedDB: the stress of split and merge, and a commit aborted at every write', async ({ context }) => {
+  test.setTimeout(600_000)
+  await serve(context)
+  const page = await open(context)
+  type Fns = { pagesStress(n: number): Promise<{ counts: number[]; rows: number }>; pagesAbort(): Promise<{ writes: number; out: { at: number; error: string; unchanged: boolean; rows: number }[] }> }
+  const stress = await page.evaluate(() => (globalThis as unknown as Fns).pagesStress(14))
+  console.log(`pages per round: ${stress.counts.join(', ')} (least possible 100)`)
+  expect(stress.rows).toBe(1600)
+  expect(Math.max(...stress.counts)).toBeLessThanOrEqual(120)
+  const abort = await page.evaluate(() => (globalThis as unknown as Fns).pagesAbort())
+  console.log(`aborted at ${abort.out.length} points of a commit of ${abort.writes} writes`)
+  expect(abort.writes).toBeGreaterThanOrEqual(6)
+  expect(abort.out).toEqual(Array.from({ length: abort.writes + 2 }, (_, at) => ({ at, error: 'failed', unchanged: true, rows: 1600 })))
+})
+
 test('smoke: pages, a compare-and-swap across two tabs, reload, 2,000 rows and 4 MiB in one commit, durability', async ({ context }) => {
   test.setTimeout(600_000)
   await serve(context)

@@ -12,9 +12,10 @@
 // completes: everything stands).
 import type { RecordStock } from '@real-life/trust-protocol/testing'
 import type { Store } from '@real-life/trust-protocol'
-import { idbRecordStore, type RecordStoreSeams } from '../../src/adapters/rltp/record-store-idb'
+import { idbRecordStore, LAYOUT, type RecordStoreSeams } from '../../src/adapters/rltp/record-store-idb'
+import { decodePage, isLarge, isResting, pack, PAGE_FILL, PAGE_TARGET, ROW_ALONE, rowSize, WINDOW, type PageRow } from '../../src/adapters/rltp/record-pages'
 import { idbHolderStore } from '../../src/adapters/rltp/store-idb'
-import { createSealer } from '../../src/adapters/rltp/sealed'
+import { createSealer, type SealedBlob } from '../../src/adapters/rltp/sealed'
 
 const dek = new Uint8Array(32).fill(9)
 const sealerP = createSealer(dek)
@@ -110,10 +111,95 @@ export async function stock(idb: IDBFactory, keyRange: typeof IDBKeyRange, name 
     async damage(what) {
       if (what === 'drop-lock') await raw((os) => os.delete('state'))
       else if (what === 'drop-head') await raw((os) => os.delete(['m', 'head']))
-      else await raw((os) => os.put({ blob: { iv: new Uint8Array(12), ct: new Uint8Array(16) }, bytes: 1 }, ['r', 'stray']))
+      else await raw((os) => os.put({ blob: { iv: new Uint8Array(12), ct: new Uint8Array(16) }, n: 1, size: 1 }, ['p', '']))
     },
   }
-  return { idb, name, sealer, connect, oldPort, raw, driver, faults, seams }
+  /** every record of the database, key and content: what an aborted or refused commit must leave as it was */
+  const dump = async (): Promise<string> => {
+    let recs: unknown[] = []
+    const keys = await raw((os) => {
+      const all = os.getAll()
+      all.onsuccess = () => (recs = all.result)
+      return os.getAllKeys()
+    })
+    return JSON.stringify([keys, recs], (_k, v: unknown) => (v instanceof Uint8Array ? Array.from(v, (x) => x.toString(16).padStart(2, '0')).join('') : v))
+  }
+  /** the pages as stored, opened here on their own (the layout, the seal and the additional data spelled out) */
+  const pages = async (): Promise<StoredPage[]> => {
+    const range = keyRange.bound(['p'], ['p', []])
+    let recs: { blob: SealedBlob; n: number; size: number }[] = []
+    const keys = (await raw((os) => {
+      const all = os.getAll(range)
+      all.onsuccess = () => (recs = all.result as typeof recs)
+      return os.getAllKeys(range)
+    })) as [string, string][]
+    return Promise.all(
+      recs.map(async (rec, i) => {
+        const low = keys[i]![1]
+        const high = keys[i + 1]?.[1] ?? null
+        const text = await sealer.openText(`record-pages/1\u0000${name}\u0000page\u0000${low}`, rec.blob)
+        return { low, high, n: rec.n, size: rec.size, rows: decodePage(text.slice(1), { low, high, n: rec.n, size: rec.size }) }
+      }),
+    )
+  }
+  return { idb, name, sealer, connect, oldPort, raw, driver, faults, seams, dump, pages, layout: LAYOUT }
+}
+
+export interface StoredPage {
+  readonly low: string
+  readonly high: string | null
+  readonly n: number
+  readonly size: number
+  readonly rows: readonly PageRow[]
+}
+
+/** What holds of the pages of a records stock after every commit (record-pages.ts, its head); throws with the
+ *  first rule broken. The chain, the order and the clear counts are checked where the pages are read
+ *  (`pages()`, decodePage). */
+export function checkPages(pages: readonly StoredPage[]): void {
+  const fail = (why: string): never => {
+    throw new Error(`page rule: ${why}\n${pages.map((p) => `[${p.low || "''"}, ${p.high ?? 'end'}) ${p.n} rows ${p.size}`).join('\n').slice(0, 4000)}`)
+  }
+  if (pages[0]?.low !== '') fail('the first page is not at the start')
+  for (const p of pages) {
+    if (p.n === 0 && pages.length > 1) fail(`an empty page at ${p.low}`)
+    if (p.n > 1 && p.size > PAGE_TARGET) fail(`a page over the target at ${p.low}`)
+    if (p.n > 1 && p.rows.some((r) => rowSize(r) > ROW_ALONE)) fail(`a large row not alone at ${p.low}`)
+  }
+  for (let len = 2; len <= WINDOW; len++)
+    for (let at = 0; at + len <= pages.length; at++) {
+      const w = pages.slice(at, at + len)
+      if (w.some(isLarge) || w.filter(isResting).length === 1) continue
+      if (pack(w.flatMap((p) => p.rows), PAGE_FILL).length < len) fail(`${len} pages from ${w[0]!.low} fit into fewer`)
+    }
+  if (pages.length > pageBound(pages.flatMap((p) => p.rows))) fail(`${pages.length} pages, over the bound`)
+}
+
+/** the bound on the number of pages for these rows in order (record-pages.ts, its head) */
+export function pageBound(rows: readonly PageRow[]): number {
+  let bound = 0
+  let size = 0
+  let largest = 0
+  let any = false
+  const endRun = () => {
+    // rows between 3 and 4 KiB may rest alone: the wider bound
+    if (any) bound += largest > 3 * 1024 ? (4 * size) / (13 * 1024) + 4 : (WINDOW / (WINDOW - 1)) * (size / (PAGE_FILL - largest) + 1)
+    size = largest = 0
+    any = false
+  }
+  for (const r of rows) {
+    const s = rowSize(r)
+    if (s > ROW_ALONE) {
+      endRun()
+      bound++
+    } else {
+      any = true
+      size += s
+      largest = Math.max(largest, s)
+    }
+  }
+  endRun()
+  return Math.max(1, bound)
 }
 
 /** the suite's harness over a test function: strict equality with a short message, large texts are

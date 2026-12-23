@@ -3,7 +3,7 @@
 // fake-indexeddb cannot show (real transaction lifetimes, durability, sizes, timings, other tabs).
 import { recordStoreContract } from '@real-life/trust-protocol/testing'
 import type { RecordChange, RecordCommitResult } from '@real-life/trust-protocol'
-import { LOCK, stock, strictAssert } from '../../tests/rltp/record-store-idb.driver'
+import { checkPages, LOCK, stock, strictAssert } from '../../tests/rltp/record-store-idb.driver'
 import { idbRecordStore } from '../../src/adapters/rltp/record-store-idb'
 import { createSealer } from '../../src/adapters/rltp/sealed'
 
@@ -33,6 +33,61 @@ async function runContract(): Promise<CaseResult[]> {
     }
   }
   return out
+}
+
+// --- the pages under the port -----------------------------------------------------------------------
+const cKey = (i: number) => `c/${String(i).padStart(4, '0')}`
+/** 1,600 rows of 1,000 characters; `rounds` times a fourteenth of them grown to 5,000 and shrunk back: the number
+ *  of pages after each round, the page rules held, and every row read back */
+async function pagesStress(rounds: number) {
+  const s = await stock(indexedDB, IDBKeyRange)
+  const a = s.connect()
+  const put = (is: number[], n: number) => is.map((i) => ({ key: cKey(i), value: String(i % 10).repeat(n) }))
+  const all = Array.from({ length: 1600 }, (_, i) => i)
+  let v = unwrap(await a.commit(null, { kind: 'create', head: 'h', lock: LOCK, put: put(all, 1000) }))
+  const counts = [(await s.pages()).length]
+  for (let r = 0; r < rounds; r++) {
+    for (const n of [5000, 1000]) v = unwrap(await a.commit(v, { kind: 'write', head: 'h', put: put(all.filter((i) => i % 14 === r % 14), n) }))
+    counts.push((await s.pages()).length)
+  }
+  checkPages(await s.pages())
+  let rows = 0
+  for (const i of [0, 500, 1000, 1500]) {
+    const r = await a.scan({ from: cKey(i), limit: 500 }, v)
+    if (r.ok) rows += r.rows.filter((x, k) => x.key === cKey(i + k) && x.value === String((i + k) % 10).repeat(1000)).length
+  }
+  return { counts, rows }
+}
+/** a commit that splits, merges and appends, aborted before every write, after the last, and once every write was
+ *  accepted: how it ended, and whether the database is what it was, record by record */
+async function pagesAbort() {
+  const out: { at: number; error: string; unchanged: boolean; rows: number }[] = []
+  let writes = Infinity
+  for (let n = 0; n <= writes + 1; n++) {
+    const s = await stock(indexedDB, IDBKeyRange)
+    const v = unwrap(await s.connect().commit(null, { kind: 'create', head: 'h0', lock: LOCK, put: Array.from({ length: 1600 }, (_, i) => ({ key: cKey(i), value: 'x'.repeat(1000) })) }))
+    const before = await s.dump()
+    const a = s.connect({
+      atWrite: (at) => {
+        if (at.last) writes = at.writes
+        if (at.writes === n) {
+          at.tx.abort()
+          return true
+        }
+        if (at.last) at.os.count().onsuccess = () => at.tx.abort()
+      },
+    })
+    const change: RecordChange = { kind: 'write', head: 'h1', put: [{ key: cKey(3), value: 'y'.repeat(5000) }], add: [{ key: 'l/1', value: 'entry' }], del: Array.from({ length: 18 }, (_, i) => cKey(30 + i)) }
+    const error = await a.commit(v, change).then(() => 'none', (e: { code?: string }) => String(e.code))
+    const c = s.connect()
+    let rows = 0
+    for (const i of [0, 500, 1000, 1500]) {
+      const r = await c.scan({ from: cKey(i), limit: 500 }, v)
+      if (r.ok) rows += r.rows.filter((x) => x.value === 'x'.repeat(1000)).length
+    }
+    out.push({ at: n, error, unchanged: (await s.dump()) === before, rows })
+  }
+  return { writes, out }
 }
 
 // --- smoke on one database shared by every page of the origin -----------------------------------
@@ -156,5 +211,5 @@ const smoke = {
   },
 }
 
-Object.assign(globalThis, { runContract, smoke })
+Object.assign(globalThis, { runContract, pagesStress, pagesAbort, smoke })
 document.title = 'ready'

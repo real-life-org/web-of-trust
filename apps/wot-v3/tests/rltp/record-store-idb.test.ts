@@ -256,15 +256,11 @@ describe('seals', () => {
     expect(text).not.toContain('secret')
   })
 
-  it('a row moved to another key, a head copied into another database: damaged, never read as another row', async () => {
+  it('a head copied into another database: damaged, nothing written over it', async () => {
     const s = await stock()
     const a = s.connect()
     const c = await a.commit(null, { kind: 'create', head: 'h', lock: LOCK, put: [{ key: 's/1', value: 'one' }, { key: 's/2', value: 'two' }] })
     if (!c.ok) throw new Error('create')
-    const one = await s.raw((os) => os.get(['r', 's/1']))
-    await s.raw((os) => void os.put(one, ['r', 's/2']))
-    await rejectsWith(a.get(['s/2']), 'damaged')
-    await rejectsWith(a.scan({ from: 's/', limit: 5 }), 'damaged')
     // the head of this database in another one, beside its own lock
     const t = await stock(s.idb)
     const tc = await t.connect().commit(null, { kind: 'create', head: 'other', lock: LOCK })
@@ -284,12 +280,12 @@ describe('seals', () => {
     const hold = s.driver.hold!('commit')
     const p = a.commit(c.version, write('h2', { put: [{ key: 's/1', value: 'two' }] }))
     await hold.reached
-    // the same token, another sealing (here the row's blob): no writer of this store does that
-    const row = (await s.raw((os) => os.get(['r', 's/1']))) as { blob: unknown }
-    await s.raw((os) => void os.put({ version: c.version, blob: row.blob }, ['m', 'head']))
+    // the same token, another sealing (here the page's blob): no writer of this store does that
+    const page = (await s.raw((os) => os.get(['p', '']))) as { blob: unknown }
+    await s.raw((os) => void os.put({ layout: s.layout, version: c.version, blob: page.blob }, ['m', 'head']))
     hold.release()
     await rejectsWith(p, 'damaged')
-    expect(await s.raw((os) => os.get(['r', 's/1']))).toEqual(row)
+    expect(await s.raw((os) => os.get(['p', '']))).toEqual(page)
   })
 
   it('a leading U+FEFF and an empty text are kept through the seal', async () => {
@@ -303,7 +299,7 @@ describe('seals', () => {
 })
 
 
-describe('a scan reads in chunks (getAll and getAllKeys of 100 rows): pages across chunk boundaries', () => {
+describe('a scan reads whole pages in chunks: limits and ranges across their boundaries', () => {
   const key = (i: number) => `c/${String(i).padStart(4, '0')}`
   const seed = async (n: number, value: (i: number) => string) => {
     const s = await stock()
@@ -323,7 +319,7 @@ describe('a scan reads in chunks (getAll and getAllKeys of 100 rows): pages acro
     }
     return b
   }
-  test('every limit around the chunk size, paged to the end, against the model', { timeout: 120_000 }, async () => {
+  test('every limit, continued to the end, against the model', { timeout: 120_000 }, async () => {
     const n = 350
     const b = await seed(n, (i) => `v${i}`)
     for (const limit of [1, 99, 100, 101, 199, 200, 201, 349, 350, 351, 500]) {
@@ -353,7 +349,7 @@ describe('a scan reads in chunks (getAll and getAllKeys of 100 rows): pages acro
     expect(r.rows.map((x) => x.key)).toEqual(Array.from({ length: 210 }, (_, i) => key(50 + i)))
     expect(r.more).toBe(false)
   })
-  test('a page stops before the row that would take it over 4 MiB, inside a chunk, the first row always', { timeout: 120_000 }, async () => {
+  test('an answer stops before the row that would take it over 4 MiB, the first row always', { timeout: 120_000 }, async () => {
     // 60 rows of 100 000 bytes: 41 rows are 4 100 000 + keys bytes, under 4 MiB (4 194 304); the 42nd is over
     const b = await seed(60, (i) => String(i % 10).repeat(100_000))
     const r1 = await b.scan({ from: 'c/', limit: 500 })
