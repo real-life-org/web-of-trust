@@ -886,6 +886,8 @@ export const en = {
     empty: 'No entries.',
     clear: 'Clear',
     share: 'Share diagnostics',
+    stock: 'Stock in numbers',
+    stockLead: 'Counts, versions and broken rules of the stored stock. No names, identifiers or texts. Shared with the diagnostics.',
     copied: 'Copied to the clipboard.',
     shareFailed: 'Sharing is not possible here.',
   },

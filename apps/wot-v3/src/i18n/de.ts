@@ -884,6 +884,8 @@ export const de: Translations = {
     empty: 'Keine Einträge.',
     clear: 'Leeren',
     share: 'Diagnose teilen',
+    stock: 'Bestand in Zahlen',
+    stockLead: 'Anzahlen, Versionen und verletzte Regeln des gespeicherten Bestands. Keine Namen, Kennungen oder Texte. Wird mit der Diagnose geteilt.',
     copied: 'In die Zwischenablage kopiert.',
     shareFailed: 'Teilen ist hier nicht möglich.',
   },

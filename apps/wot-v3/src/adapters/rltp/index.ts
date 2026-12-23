@@ -79,8 +79,9 @@ export interface RltpDeps {
 
 export interface RltpPort extends AppPort {
   readonly runtime: IdentityRuntime
-  /** what the adapter met, codes only (tests and the harness, architecture §2.6) */
-  readonly diagnostics: DiagnosticLog
+  /** what the adapter met, codes only (tests and the harness, architecture §2.6), and the stock of the
+   *  open session in numbers (null when none is open) */
+  readonly diagnostics: DiagnosticLog & { stock(): Promise<readonly string[] | null> }
   /** the open session (tests and the harness) */
   session(): Session | null
 }
@@ -338,6 +339,6 @@ export function createRltpPort(deps: RltpDeps): RltpPort {
     ...(deps.interop ? { interop: deps.interop } : {}),
     runtime,
     session: () => session,
-    diagnostics,
+    diagnostics: { ...diagnostics, stock: async () => (session ? session.stockReport() : null) },
   }
 }

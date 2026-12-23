@@ -12,6 +12,9 @@ import { FlowPage } from '../ui/components'
 export interface DiagnosticReader {
   list(): readonly DiagnosticEntry[]
   clear(): void
+  /** the stock in numbers, as lines (the library's field report: counts, versions, names of broken rules;
+   *  no identifiers); null when no identity is open */
+  stock?(): Promise<readonly string[] | null>
 }
 
 let reader: DiagnosticReader | null = null
@@ -33,17 +36,28 @@ export function DiagnosticsScreen({ onBack }: { onBack: () => void }) {
     const id = setInterval(() => setEntries(reader?.list() ?? []), 1000)
     return () => clearInterval(id)
   }, [])
+  // the stock is read when the screen opens and again for every share
+  const [stock, setStock] = useState<readonly string[] | null>(null)
+  useEffect(() => {
+    let on = true
+    void reader?.stock?.().then((s) => on && setStock(s), () => undefined)
+    return () => {
+      on = false
+    }
+  }, [])
   const newestFirst = [...entries].reverse()
   /** the report as text: build, time, connectivity, every entry; nothing a diagnostic entry does not hold */
-  const report = () =>
+  const report = (lines: readonly string[] | null) =>
     [
       `web-of-trust v3 diagnostics · ${new Date().toISOString()}`,
       `build ${import.meta.env.VITE_TARGET ?? 'unknown'} · carrier ${connectivity.carrier} · network ${connectivity.network} · queued ${connectivity.queued} · open ${connectivity.open}`,
       '',
+      ...(lines ? ['stock', ...lines, ''] : []),
       ...entries.map((e) => `${new Date(e.at).toISOString()} ${e.code}${e.ref ? ` [${e.ref}]` : ''}${e.detail ? ` ${e.detail}` : ''}`),
     ].join('\n')
   const share = async () => {
-    const text = report()
+    const lines = (await reader?.stock?.().catch(() => null)) ?? stock
+    const text = report(lines)
     const name = `wot-diagnostics-${new Date().toISOString().replace(/[:.]/g, '-')}.txt`
     let r = await platform.share.shareFile({ name, text, title: x.title })
     if (r === 'unsupported') r = await platform.share.share({ text })
@@ -52,6 +66,17 @@ export function DiagnosticsScreen({ onBack }: { onBack: () => void }) {
   return (
     <FlowPage title={x.title} onBack={onBack}>
       <p className="m-0 text-sm text-pretty text-muted-foreground">{x.lead}</p>
+      {stock ? (
+        <section className="flex flex-col gap-2">
+          <h2 className="m-0 text-sm font-medium">{x.stock}</h2>
+          <p className="m-0 text-sm text-pretty text-muted-foreground">{x.stockLead}</p>
+          <ul className="m-0 flex list-none flex-col gap-1 rounded-lg border border-border bg-card px-3 py-2 font-mono text-xs break-words" data-testid="diagnostics-stock">
+            {stock.map((l) => (
+              <li key={l}>{l}</li>
+            ))}
+          </ul>
+        </section>
+      ) : null}
       {newestFirst.length === 0 ? (
         <p className="m-0 text-sm text-muted-foreground">{x.empty}</p>
       ) : (
