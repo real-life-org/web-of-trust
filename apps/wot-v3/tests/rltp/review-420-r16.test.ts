@@ -14,7 +14,7 @@ const tclock = transportClock(0, 'UTC')
 
 interface HolderProbe {
   readonly closed: boolean
-  receive(env: unknown, when: number): Promise<unknown>
+  receive(env: unknown, when: number, ...rest: unknown[]): Promise<unknown>
   setProfile(...args: unknown[]): Promise<unknown>
 }
 const hooks = vi.hoisted(() => ({
@@ -30,13 +30,13 @@ vi.mock('@real-life/trust-protocol', async importOriginal => {
     return {
       ...h,
       get closed() { return h.closed },
-      async receive(env: unknown, when: number) {
+      async receive(env: unknown, when: number, ...rest: unknown[]) {
         if (hooks.transient) {
           const reason = hooks.transient
           hooks.transient = null
           return { disposition: 'failed', reason, stage: 8 }
         }
-        const result = await h.receive(env, when)
+        const result = await h.receive(env, when, ...rest)
         const hold = hooks.receiveHold
         hooks.received?.()
         await hold
@@ -81,8 +81,8 @@ it('R16 withdraw: a one-shot withdrawal fault is retried before the old deposit 
 it('R16 receive: rate-limited must retain the carrier copy', async () => {
   const answers: string[] = []
   const p = await pair(t => ({ ...t, start(h) {
-    t.start({ ...h, async envelope(env) {
-      const a = await h.envelope(env)
+    t.start({ ...h, async envelope(env, via) {
+      const a = await h.envelope(env, via)
       answers.push(a)
       return a
     } })

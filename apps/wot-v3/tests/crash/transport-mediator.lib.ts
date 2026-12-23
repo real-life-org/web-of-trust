@@ -46,7 +46,7 @@ interface Rel {
 }
 export interface HolderLike {
   readonly closed: boolean
-  receive(env: unknown, when: number): Promise<unknown>
+  receive(env: unknown, when: number, ...rest: unknown[]): Promise<unknown>
   report(r: unknown, when: number): Promise<unknown>
   counter(contactId: string, opts: unknown): Promise<unknown>
   contacts(): Promise<{ id: string; relationships: Rel[] }[]>
@@ -87,7 +87,8 @@ export async function mockLib(importOriginal: <T>() => Promise<T>) {
         get closed() {
           return h.closed
         },
-        receive: async (env: unknown, when: number): Promise<unknown> => {
+        // every further argument (the options with the line, `via`) reaches the holder unchanged
+        receive: async (env: unknown, when: number, ...rest: unknown[]): Promise<unknown> => {
           const held = mlib.holdReceive
           if (tag === 'A' && held && (env as { rkid?: unknown } | null)?.rkid === held.rkid) {
             held.entered = true
@@ -100,7 +101,7 @@ export async function mockLib(importOriginal: <T>() => Promise<T>) {
             if (f === 'throws') return Promise.reject(new real.InfraError('storage', 'injected receive failure'))
             return Promise.resolve({ disposition: 'failed', reason: 'rate-limited', stage: 8 })
           }
-          return h.receive(env, when).then((r) => {
+          return h.receive(env, when, ...rest).then((r) => {
             const x = r as { digest?: string; disposition?: string; reason?: string; events?: { type: string; status?: string }[] }
             if (tag !== 'A' && x.digest && !(x.disposition === 'failed' && x.reason === 'rate-limited')) mlib.received.add(x.digest)
             if (tag === 'A') mlib.afterReceive?.(x)

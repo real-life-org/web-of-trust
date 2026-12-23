@@ -20,8 +20,9 @@ export function envelopeKey(env: unknown): string | null {
 function watchHandlers(id: string, h: TransportHandlers, tell: (e: DeviceEvent) => void): TransportHandlers {
   return {
     ...h,
-    async envelope(env) {
-      const answer = await h.envelope(env)
+    async envelope(env, via) {
+      // the line the envelope arrived on passes through unchanged: the holder keeps it with what it owes
+      const answer = await h.envelope(env, via)
       const key = envelopeKey(env)
       if (key && answer !== 'not-mine') tell({ kind: 'received', to: id, key, answer })
       return answer

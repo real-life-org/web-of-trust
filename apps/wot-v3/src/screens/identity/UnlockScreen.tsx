@@ -89,21 +89,25 @@ export function UnlockScreen({ state: s, send, notice = null }: { state: UnlockS
           <Hero icon={<AlertIcon />} tone="warning" title={t.unlock.unsupportedTitle} body={t.unlock.unsupportedBody} />
         </FlowPage>
       )
-    case 'stateUnreadable':
+    case 'stateUnreadable': {
+      // stored by a newer version (this bundle fell back behind it): the way on is the update, which reads
+      // the stock again. Restoring and deleting stay possible, neither is the recommended step
+      const newer = s.cause === 'newer'
       return (
         <FlowPage
           title={title}
           footer={
             <>
-              <PrimaryAction label={t.unlock.recoverLink} onClick={() => send({ type: 'recover' })} />
+              {newer ? <QuietAction label={t.unlock.recoverLink} onClick={() => send({ type: 'recover' })} /> : <PrimaryAction label={t.unlock.recoverLink} onClick={() => send({ type: 'recover' })} />}
               <QuietAction label={t.unlock.deleteButton} onClick={() => send({ type: 'delete' })} />
             </>
           }
         >
           <Hero icon={<AlertIcon />} tone="warning" title={t.stateUnreadable.title} body={t.stateUnreadable[s.cause]} />
-          <Callout tone="warning">{t.stateUnreadable.unlockActions}</Callout>
+          <Callout tone="warning">{newer ? t.stateUnreadable.newerActions : t.stateUnreadable.unlockActions}</Callout>
         </FlowPage>
       )
+    }
     case 'passphrase': {
       const value = s.value.reveal()
       const submit = () => send({ type: 'submit' })

@@ -562,11 +562,11 @@ export function shareTransport(t: Transport, clock: DeviceTimers): SharedTranspo
       const g: Gen = { lease: want, registration: null }
       current = g
       const registration: TransportHandlers = {
-        envelope: async (env) => {
+        envelope: async (env, via) => {
           const h = g.lease.h
           if (!live(g) || !h) return 'later'
           // a receive that failed proves nothing: the carrier keeps the document (rules 1, 2)
-          const a = await h.envelope(env).catch((e: unknown) => {
+          const a = await h.envelope(env, via).catch((e: unknown) => {
             note('receive', e)
             return 'later' as const
           })

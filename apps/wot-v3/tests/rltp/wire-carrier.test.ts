@@ -669,7 +669,8 @@ describe('the custody lease of the VTI mediator', () => {
     const Bl = await side(med.did, 2)
     const kept = { concluded: [], pending: [] }
     const connOf = async (x: Side) => (await deriveWireIdentities(x.root, med.did, x.nonce)).conn.did
-    const store = new Map<string, unknown>([['r-later', kept], ['r-gone', kept]])
+    // the later line's stored state is one a fresh instance would not have: its send state in mode direct
+    const store = new Map<string, unknown>([['r-later', { ...kept, send: { mode: 'direct', open: [] } }], ['r-gone', kept]])
     const lease = mediatorTransport({ did: med.did, clock, net: med.net }).lease()
     const { o } = opening(A.root, clock, store)
     lease.start(handlers().h, o)
@@ -682,6 +683,10 @@ describe('the custody lease of the VTI mediator', () => {
     // both lines run: one wire each
     expect([med.openSockets(await connOf(A)), med.openSockets(await connOf(later))]).toEqual([1, 1])
     await lease.stop()
+    // the later line's instance was restored from its stored state, not begun fresh (routed): what the
+    // close wrote is still in the mode the store held
+    expect((store.get('r-later') as AckState).send?.mode).toBe('direct')
+    expect((store.get('r-first') as AckState).send?.mode).toBe('routed')
   })
 
   it('a restore never reads behind a write: deactivate and activate while the close’s write is still held, the next instance reads what that write stored', async () => {

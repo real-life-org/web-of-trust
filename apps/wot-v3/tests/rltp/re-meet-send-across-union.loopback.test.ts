@@ -23,7 +23,7 @@ const isMessage = (e: { readonly type: string; readonly kind: string }) => e.kin
  *  cannot unite), and only then A's message goes out, on
  *  F's line, which B fetches as a binding of the united relationship. Then the recognition completes at A
  *  too. `atB`: the texts of the messages B shows */
-async function strandedMessage(restartB = false) {
+async function strandedMessage(restartB = false, ackAcrossRestart = false) {
   heldViews.keepOut = null
   heldViews.beforeSend = null
   const a = heldViews.created
@@ -43,7 +43,9 @@ async function strandedMessage(restartB = false) {
   // Held at the holders, not cut at some moment: B's recognition documents stay with B (A cannot unite yet),
   // and A's message stays with A until B has united F's relationship with K's and shows it
   let holdMessage = true
-  heldViews.keepOut = (who, e) => (who === b && recognitionFrom(e)) || (who === a && holdMessage && isMessage(e))
+  // from the message on, B's acknowledgements stay with B: what it owes for it is still in its custody
+  let holdAck = false
+  heldViews.keepOut = (who, e) => (who === b && (recognitionFrom(e) || (holdAck && e.kind === 'ack'))) || (who === a && holdMessage && isMessage(e))
   const line = () => conversationOf(w.A, fresh)?.items.find((i): i is MessageItem => i.kind === 'message' && i.text === 'Held for now')
   try {
     w.online(true)
@@ -69,12 +71,40 @@ async function strandedMessage(restartB = false) {
       expect(chainedAtB()).toBe(true)
     }
     // now A's message goes out, on F's relationship, the only one A knows for F
+    holdAck = ackAcrossRestart
     holdMessage = false
     // taken by the carrier: deposited at the mediator for B's side of F's line
     const out = () => ['accepted', 'delivered'].includes(line()?.delivery?.phase ?? '')
     for (let i = 0; i < 12 && !out(); i++) await w.pass(CARRIER_TICK_MS)
     expect(out()).toBe(true)
     expect(messagesHanded()).toBe(1)
+    if (ackAcrossRestart) {
+      // B took the message on the later line and owes its acknowledgement: the entry names that line, the
+      // binding of the united relationship that no longer sends, and still does in the opening after B's
+      // app was closed (the line is kept with what is owed, not in the carrier)
+      type Line = { domain: string; carrierNonce: { nonce: string }; sends: boolean }
+      const owed = async () => {
+        const h = heldViews.real.get(b)!
+        const lines = ((await (h.contacts as () => Promise<{ relationships: { bindings: Line[] }[] }[]>)()).flatMap((c) => c.relationships.flatMap((r) => r.bindings)))
+        const later = lines.find((l) => !l.sends)!
+        const view = (await (h.pendingTransport as (when: number) => Promise<{ entries: { kind: string; via?: unknown }[] }>)(w.clock.now()))
+        return { vias: view.entries.filter((e) => e.kind === 'ack').map((e) => e.via), later: { domain: later.domain, nonce: later.carrierNonce.nonce }, lines: lines.length }
+      }
+      const named = (o: Awaited<ReturnType<typeof owed>>) => o.vias.filter((v) => JSON.stringify(v) === JSON.stringify(o.later)).length
+      for (let i = 0; i < 12 && named(await owed()) === 0; i++) await w.pass(CARRIER_TICK_MS)
+      const before = await owed()
+      // one acknowledgement is owed, the message's, on the later line
+      expect({ lines: before.lines, vias: before.vias }).toEqual({ lines: 2, vias: [before.later] })
+      expect(line()?.delivery?.phase).toBe('accepted')
+      await w.B.port.runtime.lock('user')
+      expect((await w.B.port.runtime.unlock.passphrase(secret('harness passphrase'))).ok).toBe(true)
+      expect((await w.B.port.runtime.unlock.open()).ok).toBe(true)
+      b = heldViews.created - 1
+      await w.settle()
+      expect(await owed()).toEqual(before)
+      expect(line()?.delivery?.phase).toBe('accepted')
+      holdAck = false
+    }
   } finally {
     heldViews.keepOut = null
     heldViews.beforeSend = null
@@ -89,10 +119,11 @@ async function strandedMessage(restartB = false) {
 
 describe('a message sent on the later relationship after the counterpart united it', () => {
   it.each([
-    ['', false],
-    [', also by an opening of the counterpart’s app that began after it united', true],
-  ])('is received once and shows delivered at the sender, under the person once the sender united too%s', async (_, restartB) => {
-    const { w, known, line, atB } = await strandedMessage(restartB)
+    ['', false, false],
+    [', also by an opening of the counterpart’s app that began after it united', true, false],
+    [', also where the counterpart’s app was closed while it still owed the acknowledgement: the entry names the later line before and after', false, true],
+  ])('is received once and shows delivered at the sender, under the person once the sender united too%s', async (_, restartB, ackAcrossRestart) => {
+    const { w, known, line, atB } = await strandedMessage(restartB, ackAcrossRestart)
     await w.settle()
     await w.pass(60_000)
     expect(atB().filter((t) => t === 'Held for now')).toEqual(['Held for now'])
