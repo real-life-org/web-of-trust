@@ -1,0 +1,4 @@
+* Two encounters with the same person become one contact, on both sides. Messages under way meanwhile arrive.
+* Contacts can be given a name of your own.
+* The code for connecting is smaller and scans faster.
+* Tapping and sending respond much faster.
