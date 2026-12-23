@@ -68,7 +68,7 @@ export VITE_TARGET=play
 echo "==> 2/7 dependencies (frozen lockfile)"
 pnpm install --frozen-lockfile --filter wot-v3
 
-echo "==> 3/7 Play web bundle (no live update) + store-build check"
+echo "==> 3/7 Play web bundle (live-update channel v3-android) + store-build check"
 ( cd "$APP_DIR" && pnpm build:play )
 
 echo "==> 4/7 cap sync android + store-build check on the synced assets"

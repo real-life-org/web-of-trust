@@ -100,7 +100,7 @@ fi
 echo "==> 2/7 dependencies (frozen lockfile)"
 pnpm install --frozen-lockfile --filter wot-v3
 
-echo "==> 3/7 App Store web bundle (no live update) + store-build check"
+echo "==> 3/7 App Store web bundle (live-update channel v3-ios) + store-build check"
 ( cd "$APP_DIR" && pnpm build:appstore )
 
 echo "==> 4/7 cap sync ios + store-build check on the synced assets + plugin completeness"
@@ -199,14 +199,14 @@ require("fs").writeFileSync(process.argv[1], JSON.stringify({
   versionName: e.BI_VNAME, buildNumber: Number(e.BI_BUILD),
   platform: "ios",
   artifacts: { [e.BI_KIND]: e.BI_FILE },
-  otaChannels: { [e.BI_KIND]: "disabled" },
+  otaChannels: { [e.BI_KIND]: "v3-ios" },
   mediator: e.BI_MEDIATOR,
   toolchain: { node: e.BI_NODE, pnpm: e.BI_PNPM, xcode: e.BI_XCODE },
   signed: e.BI_SIGNED === "true",
   signing: e.BI_SIGNED === "true" ? { teamId: e.BI_TEAM, profile: e.BI_PROFILE, certificate: "Apple Distribution" } : null,
   note: e.BI_SIGNED === "true"
-    ? "v3 app (apps/wot-v3): IPA for App Store Connect / TestFlight, no live update, signed in CI with the distribution certificate of the workflow secrets."
-    : "v3 app (apps/wot-v3): unsigned archive, no live update. No signing material in this run; nothing to upload."
+    ? "v3 app (apps/wot-v3): IPA for App Store Connect / TestFlight, live-update channel v3-ios, signed in CI with the distribution certificate of the workflow secrets."
+    : "v3 app (apps/wot-v3): unsigned archive, live-update channel v3-ios. No signing material in this run; nothing to upload."
 }, null, 2) + "\n");
 ' "$OUT/build-info.json"
 node -e 'JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"))' "$OUT/build-info.json"

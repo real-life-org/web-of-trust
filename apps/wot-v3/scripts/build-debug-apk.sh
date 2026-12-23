@@ -22,7 +22,7 @@ export VITE_TARGET=play
 echo "==> 1/5 web bundle (play) + store-build check"
 pnpm build:play
 
-echo "==> 2/5 cap sync android (play: no live-update plugin)"
+echo "==> 2/5 cap sync android (play: with the live-update plugin)"
 pnpm exec cap sync android
 
 echo "==> 3/5 store-build check on the synced assets"
@@ -35,7 +35,7 @@ rm -rf "$OUT_DIR"
 APK="$APP_DIR/$OUT_DIR/app-debug.apk"
 [ -f "$APK" ] || abort "no APK at $APK"
 
-echo "==> 5/5 native artifact check (no live update)"
+echo "==> 5/5 native artifact check (live update present)"
 scripts/check-native-artifact.sh "$APK" ota
 
 echo "size: $(du -h "$APK" | cut -f1) ($(stat -c %s "$APK") bytes)"

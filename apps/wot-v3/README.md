@@ -1,10 +1,15 @@
 # Web of Trust v3
 
-The store app on the Real Life Trust Protocol (`@real-life/trust-protocol`, pinned 0.9.0). Layers,
-app port, simulation, the real adapter (encounter, 1:1 messages, report and block so far), identity,
-verify, conversation and report screens, boundary checks. It is not shipped.
-Until the cutover it lives next to `apps/demo`, so merges here trigger no web deploy, no OTA
-update and no app release.
+The store app on the Real Life Trust Protocol (`@real-life/trust-protocol`, the version in
+`package.json`). Layers, app port, simulation, the real adapter, identity, verify, conversation and
+report screens, boundary checks.
+
+What a merge to `main` ships, and what it does not:
+
+- **The web app**: a merge that touches `apps/wot-v3` deploys it to `web-of-trust.de/app/`
+  (`.github/workflows/deploy.yml`). A change of the stored state reaches its users with the merge.
+- **Native apps, over the air**: only a tag `ota-v3-<n>` and the signing that follows (see "Live update").
+- **Native apps, as a release**: only a tag `app-v3.x.y` (`build-on-tag.yml`).
 
 ## Run
 
@@ -334,7 +339,7 @@ feedback). `tests/boundaries/fixtures/` holds one file per forbidden pattern; ea
 | `pnpm check:boundaries:negative` | every negative fixture must be reported |
 | `pnpm test` | Vitest: port contract on the simulation, port rules and the encounter on the real adapter (loopback over fake-indexeddb, `tests/rltp/`), the wire and the mediator carrier over the double, the transport injection matrices (`tests/crash/transport-*`), flow transitions incl. verify, hooks, nav, Secret, port purity, i18n, build check; `RLTP_LIVE_MEDIATOR=1` with `MEDIATOR_DID` (a TSP 1.0 mediator, 0.45 or later; `MEDIATOR_ALLOW_INSECURE=1` for a local one) adds the live run |
 | `pnpm build:web` | web build plus store-build check (`scripts/check-build.mjs`): no simulation in the module graph, no source maps, no scenario data, no live-update code. Published at https://web-of-trust.de/app/ by `deploy.yml` (`VITE_BASE_PATH=/app/`, the mediator of the store builds) with every merge that touches `apps/wot-v3` |
-| `pnpm build:fdroid`, `build:play`, `build:appstore` | the web bundle of a native target plus the same check; live update (OTA) only in `fdroid` with `VITE_UPDATE_CHANNEL` set, never with `VITE_DISABLE_LIVE_UPDATE=true` (always set for Play and App Store) |
+| `pnpm build:fdroid`, `build:play`, `build:appstore` | the web bundle of a native target plus the same check; each sets its live-update (OTA) channel: `v3-android` for `fdroid` and `play`, `v3-ios` for `appstore`. `VITE_DISABLE_LIVE_UPDATE=true` leaves live update out; only `scripts/fdroid-prepare.sh` sets it, for the APK the official F-Droid repository builds |
 | `pnpm e2e` | Playwright against the built harness: scaffold screens, every identity and verify screen light and dark, the two-phones encounter on the real library, the workbench (three phones, cameras, wire, dock), the two phones over the VTI mediator double (encounter with delivery hints, a message each way, a block; `e2e/live-mediator.spec.ts` against a TSP 1.0 mediator with `RLTP_LIVE_MEDIATOR=1` and `MEDIATOR_DID`, `MEDIATOR_ALLOW_INSECURE=1` for a local one), the scenario player (not in CI; `WOT_CHROME_PATH` for a local Chromium, `WOT_E2E_DIAG=<file>` logs failed requests). No retries. On the development host of 18.10. the sandboxed Chromium aborts requests under parallel load with `net::ERR_INSUFFICIENT_RESOURCES` or `net::ERR_NETWORK_CHANGED`, reproduced with a static page and no app code; run there with `--workers=1` |
 
 ## Build targets
@@ -359,8 +364,10 @@ state, back button, deep links and live update over the Capacitor plugins of `ap
 
 ## Live update
 
-Every native build (Play, App Store, the APK) takes signed web bundles over the air
-(`@capawesome/capacitor-live-update`, `src/platform/capacitor/live-update.ts`); the web build does not.
+Every native build we publish (Play, App Store, the APK) takes signed web bundles over the air
+(`@capawesome/capacitor-live-update`, `src/platform/capacitor/live-update.ts`). The web build does not,
+and neither does the APK the official F-Droid repository builds from source
+(`scripts/fdroid-prepare.sh` sets `VITE_DISABLE_LIVE_UPDATE=true`); it is updated through F-Droid only.
 
 - **Channels**: `v3-android` (Play AAB and APK, the web bundle of `VITE_TARGET=play`) and `v3-ios`
   (`VITE_TARGET=appstore`). The Gen-2 channels (`ios`, `android`, `android-foss`, `android-box`) are
@@ -394,9 +401,9 @@ Every native build (Play, App Store, the APK) takes signed web bundles over the 
 the F-Droid flavor. Application id `org.reallife.weboftrust` (the Gen-2 app's), in the debug build
 `org.reallife.weboftrust.debug` named "Web of Trust v3 (debug)", so a test APK installs next to the
 Gen-2 app. Version from `android/version.properties` (3.0.0 → versionCode 30000, formula of
-`apps/demo`), bumped before every release tag (`scripts/build-android.sh` checks that both agree). `capacitor.config.ts` needs `VITE_TARGET`: `play` and
-`appstore` list every plugin in `includePlugins` except `@capawesome/capacitor-live-update`, `fdroid`
-adds it with a `readyTimeout`.
+`apps/demo`), bumped before every release tag (`scripts/build-android.sh` checks that both agree). `capacitor.config.ts` needs `VITE_TARGET`: every target
+lists `@capawesome/capacitor-live-update` in `includePlugins`, with a `readyTimeout`, unless
+`VITE_DISABLE_LIVE_UPDATE=true` is set.
 
 Own plugins (Java, `android/app/src/main/java/org/reallife/weboftrust/`): `BiometricKeystore` (from
 Gen 2, one Keystore key and entry per identity namespace `wot_v3_<ns>`, prompt texts from the app,
@@ -455,9 +462,9 @@ Limits of the shell:
 
 | Command | What it does |
 |---|---|
-| `VITE_MEDIATOR_DID=did:… JAVA_HOME=<JDK 21> scripts/build-debug-apk.sh` | play bundle, store-build check on the bundle and on the synced assets, `cap sync android`, `testDebugUnitTest` (JUnit of `BiometricPolicy`), `assembleDebug`, native artifact check (no live-update plugin in the dex or the Capacitor configuration); prints the APK path |
-| `scripts/build-android.sh app-v3.x.y` | release build from a tag (`build-on-tag.yml` on `app-v3.*`): unsigned Play AAB and APK (both without live update), `build-info.json`, `SHA256SUMS` in `out/release/` in the format of the Gen-2 build, signed and uploaded by the signing service. No F-Droid APK before the cutover |
-| `scripts/check-native-artifact.sh <apk/aab/ipa/.app> no-ota/ota` | the OTA check on a native artifact (architecture §8.2 step 3); `ota` is Android only |
+| `VITE_MEDIATOR_DID=did:… JAVA_HOME=<JDK 21> scripts/build-debug-apk.sh` | play bundle, store-build check on the bundle and on the synced assets, `cap sync android`, `testDebugUnitTest` (JUnit of `BiometricPolicy`), `assembleDebug`, native artifact check (`check-native-artifact.sh ota`: the live-update plugin is in the dex and in the Capacitor configuration); prints the APK path |
+| `scripts/build-android.sh app-v3.x.y` | release build from a tag (`build-on-tag.yml` on `app-v3.*`): unsigned Play AAB and APK (both with the live-update plugin, channel `v3-android`; `check-native-artifact.sh ota`) and the APK for the official F-Droid repository (without it; `no-ota`), `build-info.json`, `SHA256SUMS` in `out/release/` in the format of the Gen-2 build, signed and uploaded by the signing service |
+| `scripts/check-native-artifact.sh <apk/aab/ipa/.app> no-ota/ota` | the OTA check on a native artifact (architecture §8.2 step 3): `ota` for every build we publish (Android and iOS) and for the debug APK, `no-ota` for the APK of the official F-Droid repository |
 
 The CI job `android` in `wot-v3.yml` builds the debug APK as the artifact `wot-v3-debug-apk` (skipped
 with a notice when `VITE_MEDIATOR_DID` is empty).

@@ -3,12 +3,12 @@
 # plugin is in an APK, AAB, IPA or .app bundle, in its code and in its Capacitor configuration.
 #
 # Usage: scripts/check-native-artifact.sh <file.apk|file.aab|file.ipa|Name.app> <no-ota|ota>
-#   no-ota (play, appstore, the debug APK): no class of io.capawesome.capacitorjs.plugins.liveupdate in
+#   no-ota (the APK of the official F-Droid repository, scripts/fdroid-prepare.sh): no class of io.capawesome.capacitorjs.plugins.liveupdate in
 #           any dex, no LiveUpdate in assets/capacitor.config.json or assets/capacitor.plugins.json.
 #           iOS: no LiveUpdatePlugin / CapawesomeCapacitorLiveUpdate in the executable, no LiveUpdate in
 #           capacitor.config.json (plugins or packageClassList, the iOS plugin registry); the bundle
 #           carries PrivacyInfo.xcprivacy with the file-timestamp reason of the filesystem plugin.
-#   ota    (every v3 release build): the plugin is in the dex and in capacitor.plugins.json (Android), or
+#   ota    (every other v3 build: Play, App Store, the APK, the debug APK): the plugin is in the dex and in capacitor.plugins.json (Android), or
 #           LiveUpdatePlugin is in the executable and in packageClassList (iOS); in both the Capacitor
 #           configuration carries LiveUpdate with a readyTimeout and WITHOUT a publicKey: with one set the
 #           plugin checks only the zip's signature and skips the checksum, which binds the zip to the
