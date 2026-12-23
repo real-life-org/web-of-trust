@@ -1,10 +1,15 @@
 # Web of Trust v3
 
-The store app on the Real Life Trust Protocol (`@real-life/trust-protocol`, pinned 0.9.0). Layers,
-app port, simulation, the real adapter (encounter, 1:1 messages, report and block so far), identity,
-verify, conversation and report screens, boundary checks. It is not shipped.
-Until the cutover it lives next to `apps/demo`, so merges here trigger no web deploy, no OTA
-update and no app release.
+The store app on the Real Life Trust Protocol (`@real-life/trust-protocol`, the version in
+`package.json`). Layers, app port, simulation, the real adapter, identity, verify, conversation and
+report screens, boundary checks.
+
+What a merge to `main` ships, and what it does not:
+
+- **The web app**: a merge that touches `apps/wot-v3` deploys it to `web-of-trust.de/app/`
+  (`.github/workflows/deploy.yml`). A change of the stored state reaches its users with the merge.
+- **Native apps, over the air**: only a tag `ota-v3-<n>` and the signing that follows (see "Live update").
+- **Native apps, as a release**: only a tag `app-v3.x.y` (`build-on-tag.yml`).
 
 ## Run
 
@@ -456,7 +461,7 @@ Limits of the shell:
 | Command | What it does |
 |---|---|
 | `VITE_MEDIATOR_DID=did:… JAVA_HOME=<JDK 21> scripts/build-debug-apk.sh` | play bundle, store-build check on the bundle and on the synced assets, `cap sync android`, `testDebugUnitTest` (JUnit of `BiometricPolicy`), `assembleDebug`, native artifact check (no live-update plugin in the dex or the Capacitor configuration); prints the APK path |
-| `scripts/build-android.sh app-v3.x.y` | release build from a tag (`build-on-tag.yml` on `app-v3.*`): unsigned Play AAB and APK (both without live update), `build-info.json`, `SHA256SUMS` in `out/release/` in the format of the Gen-2 build, signed and uploaded by the signing service. No F-Droid APK before the cutover |
+| `scripts/build-android.sh app-v3.x.y` | release build from a tag (`build-on-tag.yml` on `app-v3.*`): unsigned Play AAB and APK (both with the live-update plugin, channel `v3-android`; `check-native-artifact.sh ota`) and the APK for the official F-Droid repository (without it; `no-ota`), `build-info.json`, `SHA256SUMS` in `out/release/` in the format of the Gen-2 build, signed and uploaded by the signing service |
 | `scripts/check-native-artifact.sh <apk/aab/ipa/.app> no-ota/ota` | the OTA check on a native artifact (architecture §8.2 step 3); `ota` is Android only |
 
 The CI job `android` in `wot-v3.yml` builds the debug APK as the artifact `wot-v3-debug-apk` (skipped
