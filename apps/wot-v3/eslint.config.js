@@ -101,6 +101,12 @@ export default defineConfig([
     },
   },
   {
+    // the harness opens a holder on the rows of the library's testing entry over the app's record store
+    // (harness.html?measure=gestures&holder=rows): this one module, never src/
+    files: ['harness/holder-rows.ts'],
+    rules: restrict(CAPACITOR, HTML5_QRCODE),
+  },
+  {
     // the record store's tests run the library's own contract suite (`recordStoreContract`, from the
     // testing entry, which src/ may not import) against the adapter, in vitest and in Chromium: the
     // adapter's contract is with the library's port and suite

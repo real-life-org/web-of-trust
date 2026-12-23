@@ -4,7 +4,7 @@
 // per HolderHost.open and drives its shutdown phases.
 
 import { cardOk, CHALLENGE_MAX_AGE, createHolder, CryptoUnavailableError, InfraError, sharedConnect as sc } from '@real-life/trust-protocol'
-import type { ActResult, ContactView, DeliveryReport, GroupView, PendingJoinView, Holder, HolderEvent, ProfileView, PromptView, ReceiveResult, RetryPolicy, SharedConnectView, Via } from '@real-life/trust-protocol'
+import type { ActResult, ContactView, DeliveryReport, GroupView, PendingJoinView, Holder, HolderEvent, HolderOptions, ProfileView, PromptView, ReceiveResult, RetryPolicy, SharedConnectView, Via } from '@real-life/trust-protocol'
 import { concludable } from '@real-life/trust-protocol/adapters/vti-mediator'
 import type { ActId, AppError, AppEvent, BackRead, CardPreview, ConnectionId, ContactId, DecisionResolution, EncounterOutcome, IntentHandle, LoginAnswer, LoginServiceView, MessageId, Result } from '../../port'
 import { revision, writableStore, type ReadStore } from '../../port'
@@ -21,12 +21,12 @@ import { applyEncounterEvents, connectedContact, heldByBlock, ingest, statusFina
 import { DONE_RETENTION_MS, isOpen, RETRY_HORIZON_MS, type IntentRecord } from './journal'
 import { project, relayCache, type ProjectionInput, type ReadModels } from './projection'
 import { inSpan, mark, startSpan, type PerfProbe } from './perf'
-import { createSealer } from './sealed'
+import { createSealer, type Sealer } from './sealed'
 import { createSharedConnectCarriage, type SharedConnectCarriage } from './shared-connect-carriage'
 import { keysFromRootIkm } from './keys'
 import { loginDesk, loginTransport, servicesOf, type LoginDesk } from './login'
 import { LOGIN_APP_LINK } from '../../lib/login-link'
-import { idbHolderStore, type HolderStore } from './store-idb'
+import { idbHolderStore } from './store-idb'
 import { stockReport } from './stock-report'
 import { entryDedupe, entryIds, entryInput, entryKey, type Entries } from './entries'
 import { challengeEnd, challengeOpen, depositKey, DRAIN_LIMIT_MS, type AnyLease, type Carriage, type CarrierOpening, type DisplayedCard } from './transport'
@@ -76,6 +76,9 @@ export interface SessionDeps {
   /** a real exclusive writer lock covers this opening from before its store opens until after it
    *  closed (host.ts): the holder store answers reads from memory (store-idb.ts). Default false */
   readonly exclusive?: boolean
+  /** the harness only (harness.html?measure=gestures&holder=rows; the app passes none): opens the holder on a
+   *  store of its own (harness/holder-rows.ts) instead of on the one value */
+  readonly holderOpener?: HolderOpener
   publish(models: ReadModels): void
   emit(e: AppEvent): void
 }
@@ -203,7 +206,7 @@ export async function openSession(deps: SessionDeps): Promise<Session> {
   const owner = { of: (): string | null => null }
   // a store instance per opening: it starts with nothing held, also beside an older opening (staged
   // restore, another database) or after one of the same namespace (a new generation)
-  const store: HolderStore = idbHolderStore({ idb: deps.idb, name: holderDbName(deps.ns), sealer, uuid: () => deps.entropy.uuid(), seal, exclusive: deps.exclusive === true, ...probe, ...(deps.perf ? { owner: () => owner.of() } : {}) })
+  const store = holderStoreOf(deps, sealer, seal, owner)
   const app: AppDb = idbAppDb({ idb: deps.idb, name: appDbName(deps.ns), sealer, seal, ...probe })
   // from the first store on, a failed opening leaves nothing open (review 420 R1-3, R2 R1-3): every
   // later step registers its own undo, run in reverse when the opening fails
@@ -240,7 +243,59 @@ export async function openSession(deps: SessionDeps): Promise<Session> {
   }
 }
 
-async function build(deps: SessionDeps, r: { store: HolderStore; app: AppDb; seal: { sealed: boolean }; owner: { of: () => string | null }; unclosed: null | (() => Promise<void>) }, undo: (() => void | Promise<void>)[]): Promise<Session> {
+interface HolderPorts {
+  readonly keys: ReturnType<typeof keysFromRootIkm>
+  readonly retry?: Partial<RetryPolicy>
+}
+/** What a session hands over to a `HolderOpener`. */
+export interface HolderOpening {
+  readonly idb: IDBFactory
+  readonly ns: string
+  /** the database of the one value of `ns` (store-idb.ts) */
+  readonly oneValueName: string
+  readonly sealer: Sealer
+  readonly uuid: () => string
+  readonly perf?: PerfProbe
+  /** the holder call a store call runs in */
+  readonly owner: () => string
+}
+/** Opens the holder of a session on another store than the one value: the holder, and the close of its store. */
+export type HolderOpener = (at: HolderOpening, ports: HolderPorts, opts: HolderOptions) => Promise<{ readonly holder: Holder; readonly store: { close(): void } }>
+
+/** The holder's store of an opening and the holder on it: the one place that chooses between the one value
+ *  (store-idb.ts) and the store of a `holderOpener` handed in. The store closes after the holder did
+ *  (openSession's undo). */
+interface HolderStoreOf {
+  open(ports: HolderPorts, opts: HolderOptions): Promise<Holder>
+  /** the stored state for the stock report; null where the store does not hand out the whole state */
+  state(): Promise<unknown>
+  close(): void
+}
+function holderStoreOf(deps: SessionDeps, sealer: Sealer, seal: { sealed: boolean }, owner: { of: () => string | null }): HolderStoreOf {
+  const probe = deps.perf ? { perf: deps.perf } : {}
+  const { holderOpener } = deps
+  if (!holderOpener) {
+    const store = idbHolderStore({ idb: deps.idb, name: holderDbName(deps.ns), sealer, uuid: () => deps.entropy.uuid(), seal, exclusive: deps.exclusive === true, ...probe, ...(deps.perf ? { owner: () => owner.of() } : {}) })
+    return { open: (ports, opts) => createHolder({ store, ...ports }, opts), state: async () => (await store.read()).state, close: () => store.close() }
+  }
+  let opened: { close(): void } | null = null
+  let closed = false
+  return {
+    async open(ports, opts) {
+      const r = await holderOpener({ idb: deps.idb, ns: deps.ns, oneValueName: holderDbName(deps.ns), sealer, uuid: () => deps.entropy.uuid(), ...probe, owner: () => `in ${owner.of() ?? 'no holder call'}` }, ports, opts)
+      opened = r.store
+      if (closed) r.store.close()
+      return r.holder
+    },
+    state: async () => null,
+    close() {
+      closed = true
+      opened?.close()
+    },
+  }
+}
+
+async function build(deps: SessionDeps, r: { store: HolderStoreOf; app: AppDb; seal: { sealed: boolean }; owner: { of: () => string | null }; unclosed: null | (() => Promise<void>) }, undo: (() => void | Promise<void>)[]): Promise<Session> {
   const { ns, clock, entropy } = deps
   const { store, app, seal } = r
   // effectiveNow (§3.4 N11): never behind a time this device already used, across restarts; the high
@@ -250,10 +305,7 @@ async function build(deps: SessionDeps, r: { store: HolderStore; app: AppDb; sea
   const now = () => clock.now()
   const when = () => (highWhen = Math.max(highWhen, now()))
   // the login at services reads the same clock as every act (`when`): one time base, as the library asks
-  const holder: Holder = await createHolder(
-    { store, keys: keysFromRootIkm(deps.rootIkm), ...(deps.retry ? { retry: deps.retry } : {}) },
-    { login: { transport: loginTransport(), now: when, appLink: LOGIN_APP_LINK } },
-  )
+  const holder: Holder = await store.open({ keys: keysFromRootIkm(deps.rootIkm), ...(deps.retry ? { retry: deps.retry } : {}) }, { login: { transport: loginTransport(), now: when, appLink: LOGIN_APP_LINK } })
   const perf = deps.perf
   const gate: Gate<Holder> = createGate(holder, deps.generation, perf)
   if (perf) r.owner.of = () => gate.inHolder()
@@ -2237,7 +2289,7 @@ async function build(deps: SessionDeps, r: { store: HolderStore; app: AppDb; sea
     entryOf: (contactId: string) => entries(contactId),
     stockReport: async () => {
       try {
-        return stockReport((await r.store.read()).state)
+        return stockReport(await r.store.state())
       } catch {
         return null
       }

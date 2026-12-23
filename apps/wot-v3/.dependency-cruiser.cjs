@@ -24,9 +24,9 @@ module.exports = {
   forbidden: [
     {
       name: 'lib-only-in-rltp-adapter',
-      comment: 'Only src/adapters/rltp may import @real-life/trust-protocol (architecture §0, §1.1).',
+      comment: 'Only src/adapters/rltp may import @real-life/trust-protocol (architecture §0, §1.1); beside it the harness module that opens a holder on the rows of its testing entry.',
       severity: 'error',
-      from: { pathNot: `${P}adapters/rltp/` },
+      from: { pathNot: [`${P}adapters/rltp/`, '^harness/holder-rows\\.ts$'] },
       to: { path: LIB },
     },
     {
