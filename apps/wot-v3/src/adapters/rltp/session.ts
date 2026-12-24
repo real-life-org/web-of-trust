@@ -747,6 +747,8 @@ async function build(deps: SessionDeps, r: { store: HolderStoreOf; app: AppDb; s
   /** set at a due time: what was handed over and not answered goes over again (a lost or late report
    *  is `later`, TRANSPORT.md rule 1; the carrier takes a digest once) */
   let resend = false
+  /** digests whose last report the holder could not record */
+  const unrecorded = new Set<string>()
   const offerOnce = async (): Promise<void> => {
     const again = resend
     resend = false
@@ -777,6 +779,8 @@ async function build(deps: SessionDeps, r: { store: HolderStoreOf; app: AppDb; s
     for (const d of parked) if (!digests.has(d)) parked.delete(d)
     if (ended.length > 0) transport.end(ended)
     if (gone.length > 0) transport.withdraw(gone)
+    for (const d of unrecorded) if (!digests.has(d)) unrecorded.delete(d)
+    let [taken, refused] = [false, false]
     for (const entry of view.entries) {
       const k = depositKey(entry)
       if ((filed.has(k) && !again) || parked.has(entry.digest) || stopped) continue
@@ -791,15 +795,18 @@ async function build(deps: SessionDeps, r: { store: HolderStoreOf; app: AppDb; s
         filed.add(k)
         if (transport.submit([entry])) {
           handed.add(k)
+          taken = true
           return true
         }
         filed.delete(k)
         // `later`: the timer offers again, no user action needed
-        schedule(now() + 1000)
+        refused = true
+        failedNow('carrier')
         return false
       }
       await gate.run((h) => h.handOver(entry, when(), outMarked(entry, start)), 'transport handOver').catch(() => false)
     }
+    if (taken && !refused) worked('carrier')
   }
   // one pass at a time; a request meanwhile runs one more pass after it
   let offering: Promise<void> | null = null
@@ -851,14 +858,20 @@ async function build(deps: SessionDeps, r: { store: HolderStoreOf; app: AppDb; s
    *  is not run in it (`mayRun`), and brings the next one at its end. So no time named anywhere can make a
    *  failing call run more often than its pauses allow.
    *
+   *  The calls: the holder's `tick` and `resume`; the `journal` (expiry and replay of the open records, the app's
+   *  own store); and two that have no turn of their own, because every round and every commit offers what is
+   *  unanswered: the `carrier` that refused a document, and a `report` the holder could not record. Of these a
+   *  failure only names the next round. (`catchUpGroups` keeps longer pauses of its own.)
+   *
    *  The first pause is short: most failures pass at once (a store busy, a transaction aborted). It doubles with
    *  every further failure in a row: a store that is full stays full. The cap is what a person waits at most,
    *  without coming back to the app, once the cause is gone. The first success, a return to the foreground and a
    *  new opening begin anew. */
   const DUE_RETRY_MS = 1000
   const DUE_RETRY_MAX_MS = 60_000
-  const pauses = { tick: { failures: 0, until: 0 }, resume: { failures: 0, until: 0 } }
-  type Retried = keyof typeof pauses
+  type Retried = 'tick' | 'resume' | 'journal' | 'carrier' | 'report'
+  const fresh = () => ({ failures: 0, until: 0 })
+  const pauses: Record<Retried, { failures: number; until: number }> = { tick: fresh(), resume: fresh(), journal: fresh(), carrier: fresh(), report: fresh() }
   /** a pause is never longer than the cap: a longer one means the device's clock was set back, and it is over */
   const pausing = (call: Retried): boolean => {
     const left = pauses[call].until - now()
@@ -879,7 +892,7 @@ async function build(deps: SessionDeps, r: { store: HolderStoreOf; app: AppDb; s
     schedule(p.until)
   }
   const worked = (call: Retried): void => {
-    pauses[call] = { failures: 0, until: 0 }
+    pauses[call] = fresh()
   }
   /** A due time: the holder's tick, then its resume, each by the rule above. Neither waits for the other to
    *  succeed: a tick that fails (a store that takes no more, say) does not stop the sending, which only the
@@ -921,9 +934,13 @@ async function build(deps: SessionDeps, r: { store: HolderStoreOf; app: AppDb; s
     await offer()
     if (deregOnly) return
     await catchUpGroups()
-    // a failed expiry or replay is tried again shortly, without activation or network (R10-3)
-    await expireOpen().catch(() => schedule(now() + 1000))
-    await replayOpen().catch(() => schedule(now() + 1000))
+    // a failed expiry or replay is tried again, without activation or network (R10-3)
+    if (!mayRun('journal')) return
+    const { until } = pauses.journal
+    await expireOpen().catch(() => failedNow('journal'))
+    await replayOpen().catch(() => failedNow('journal'))
+    // a record that could not be settled said so itself (`settleAtLimit`, `expire`)
+    if (pauses.journal.until === until) worked('journal')
   }
 
   undo.push(() => {
@@ -1056,10 +1073,15 @@ async function build(deps: SessionDeps, r: { store: HolderStoreOf; app: AppDb; s
       void gate
         .run((h) => h.report(r, when()), `transport report ${r.status}`)
         .then((x) => {
+          unrecorded.delete(r.digest)
+          if (unrecorded.size === 0) worked('report')
           if (x.ok) schedule(x.nextDueAt)
         })
         // a report the holder could not record is `later`: the next due time hands the document over again
-        .catch(() => schedule(now() + 1000))
+        .catch(() => {
+          unrecorded.add(r.digest)
+          failedNow('report')
+        })
     },
   }, carrierOpening)
 
@@ -1592,7 +1614,7 @@ async function build(deps: SessionDeps, r: { store: HolderStoreOf; app: AppDb; s
     return p
   }
   const planJournal = () => {
-    if (!stopped && !deregOnly) void track(expireOpen()).catch(() => schedule(now() + 1000))
+    if (!stopped && !deregOnly && mayRun('journal')) void track(expireOpen()).catch(() => failedNow('journal'))
   }
   /** a write whose content is known, tried again shortly until it holds (no user action needed) */
   const persistLater = (write: () => Promise<void>) => {
@@ -1610,7 +1632,7 @@ async function build(deps: SessionDeps, r: { store: HolderStoreOf; app: AppDb; s
     try {
       known = await gate.run((h) => h.replay(rec.actId, when()), 'intent replay (at limit)')
     } catch {
-      schedule(now() + 1000)
+      failedNow('journal')
       return { ok: false, error: { kind: 'infra', code: 'unknown-outcome', retryable: true } }
     }
     if (known.ok) return finishOk<T>(rec, { ...rec, state: 'running' }, spec, known.result.events)
@@ -1618,7 +1640,7 @@ async function build(deps: SessionDeps, r: { store: HolderStoreOf; app: AppDb; s
   }
   /** An open record that cannot settle (past its limit, or unknown to the library's journal): the text
    *  stays in the conversation as expired, "send as a new message"; a failed write is tried again
-   *  shortly (R10-3) */
+   *  after a pause (R10-3) */
   const expire = async <T>(rec: IntentRecord): Promise<Result<T>> => {
     try {
       await queue(async () => {
@@ -1629,7 +1651,7 @@ async function build(deps: SessionDeps, r: { store: HolderStoreOf; app: AppDb; s
       })
       await sync('intent expired').catch(() => undefined)
     } catch {
-      schedule(now() + 1000)
+      failedNow('journal')
     }
     return { ok: false, error: { kind: 'unavailable', reason: 'later' } }
   }
