@@ -128,7 +128,8 @@ async function aheadBound() {
 // --- smoke on one database shared by every page of the origin -----------------------------------
 const NAME = 'wot-v3-holder-smoke'
 const sealer = createSealer(new Uint8Array(32).fill(9))
-const store = async () => idbRecordStore({ idb: indexedDB, keyRange: IDBKeyRange, name: NAME, sealer: await sealer, uuid: () => crypto.randomUUID(), clock: realClock })
+const storeOpts = async () => ({ idb: indexedDB, keyRange: IDBKeyRange, name: NAME, sealer: await sealer, uuid: () => crypto.randomUUID(), clock: realClock })
+const store = async () => idbRecordStore(await storeOpts())
 const timed = async <T>(f: () => Promise<T>): Promise<{ ms: number; value: T }> => {
   const t0 = performance.now()
   const value = await f()
@@ -139,6 +140,13 @@ const unwrap = (r: RecordCommitResult): string => {
   return r.version
 }
 const key = (prefix: string, i: number) => `${prefix}/${String(i).padStart(6, '0')}`
+
+/** the commit of 4 MiB in 16 rows the crash test ends */
+const bigCommit = (tag: string): RecordChange => ({
+  kind: 'write',
+  head: `h-crash-${tag}`,
+  put: Array.from({ length: 16 }, (_, i) => ({ key: `crash/${tag}/${String(i).padStart(2, '0')}`, value: 'z'.repeat(256 * 1024 - 64) })),
+})
 
 const smoke = {
   async create() {
@@ -243,11 +251,47 @@ const smoke = {
     const ok = r.value.ok && r.value.rows.length === 16 && r.value.rows.every((x, i) => x.value === put[i]!.value)
     return { version: w.value, commitMs: w.ms, readMs: r.ms, ok }
   },
-  /** a commit of 4 MiB started and not awaited: the crash test crashes the page under it */
-  async startBig(token: string, tag: string) {
-    const s = await store()
-    const put = Array.from({ length: 16 }, (_, i) => ({ key: `crash/${tag}/${String(i).padStart(2, '0')}`, value: 'z'.repeat(256 * 1024 - 64) }))
-    ;(globalThis as { pending?: Promise<unknown> }).pending = s.commit(token, { kind: 'write', head: `h-crash-${tag}`, put }).then(
+  /** how many writes the commit of `startBig` has, from one that is aborted before its end */
+  async countBig(token: string, tag: string) {
+    let writes = 0
+    const s = idbRecordStore({ ...(await storeOpts()), seams: { atWrite: (at) => (at.last ? ((writes = at.writes), at.tx.abort(), true) : undefined) } })
+    const end = await s.commit(token, bigCommit(tag)).then(() => 'written', () => 'aborted')
+    s.close()
+    return { writes, end }
+  },
+  /** A commit of 4 MiB started and not awaited: the crash test kills the page under it. `stop`: where the page stops
+   *  and tells the test, before its write of that number or as soon as a transaction of it is complete. It stops in a
+   *  synchronous request the test never answers: until the page is killed its thread runs nothing further, so the
+   *  transaction gets no further write and cannot end. */
+  async startBig(token: string, tag: string, stop: number | 'complete' | null) {
+    let writes = 0
+    let completed = 0
+    const tell = () => {
+      const x = new XMLHttpRequest()
+      x.open('POST', '/stopped', false)
+      x.send(JSON.stringify({ writes, completed }))
+    }
+    // told by the transactions themselves, not by the adapter: what it says of its commit is what is tested
+    const begin = IDBDatabase.prototype.transaction
+    IDBDatabase.prototype.transaction = function (this: IDBDatabase, ...args: Parameters<typeof begin>) {
+      const tx = begin.apply(this, args)
+      if (args[1] === 'readwrite')
+        tx.addEventListener('complete', () => {
+          completed++
+          if (stop === 'complete') tell()
+        })
+      return tx
+    }
+    const s = idbRecordStore({
+      ...(await storeOpts()),
+      seams: {
+        atWrite: (at) => {
+          writes = at.writes
+          if (at.writes === stop) tell()
+        },
+      },
+    })
+    ;(globalThis as { pending?: Promise<unknown> }).pending = s.commit(token, bigCommit(tag)).then(
       (r) => ((globalThis as { outcome?: unknown }).outcome = r),
       (e: unknown) => ((globalThis as { outcome?: unknown }).outcome = String(e)),
     )
