@@ -3,6 +3,7 @@
 // the rows; acts and messages work and stay, and the one value is not written any more. And the app has no way
 // there: none of its sources hands the option over.
 // @vitest-environment node
+import { createHash } from 'node:crypto'
 import { readdirSync, readFileSync } from 'node:fs'
 import path from 'node:path'
 import { expect, it } from 'vitest'
@@ -15,6 +16,22 @@ import { LOOPBACK_PHRASES, loopbackDevice, meetOverCeremony, type LoopbackDevice
 import { untilCalm } from '../../harness/gesture-timing'
 import { DOUBLE_DID, mediatorDouble, phoneNet } from '../../harness/mediator-double'
 import { sealedStateBytes } from '../../harness/stock-snapshot'
+
+/** the one value's record as it is stored: its version, and its seal in hex (a new commit changes both) */
+async function oneValueRecord(idb: globalThis.IDBFactory, name: string): Promise<{ version: string; iv: string; sha256: string }> {
+  const req = <T>(r: IDBRequest<T>) =>
+    new Promise<T>((resolve, reject) => {
+      r.onsuccess = () => resolve(r.result)
+      r.onerror = () => reject(r.error)
+    })
+  const db = await req(idb.open(name))
+  try {
+    const row = (await req(db.transaction('holder', 'readonly').objectStore('holder').get('state'))) as { version: string; blob: { iv: Uint8Array; ct: Uint8Array } }
+    return { version: row.version, iv: Buffer.from(row.blob.iv).toString('hex'), sha256: createHash('sha256').update(row.blob.ct).digest('hex') }
+  } finally {
+    db.close()
+  }
+}
 
 it('the first opening on rows copies the one value, the next opens the rows; what is done on rows stays, the one value is left as it was', async () => {
   const med = mediatorDouble(DOUBLE_DID, () => Date.now(), { log: false })
@@ -44,6 +61,8 @@ it('the first opening on rows copies the one value, the next opens the rows; wha
   await A.port.runtime.lock('user')
   await settle(B)
   const oneValue = await sealedStateBytes(A.idb, holderDbName(A.ns))
+  const record = await oneValueRecord(A.idb, holderDbName(A.ns))
+  expect(record.version).toMatch(/^.{8,}$/)
 
   const conversions: RowsConversion[] = []
   const holderOpener = holderOnRows({ keyRange: IDBKeyRange as unknown as typeof globalThis.IDBKeyRange, onConversion: (c) => void conversions.push(c) })
@@ -81,7 +100,8 @@ it('the first opening on rows copies the one value, the next opens the rows; wha
   expect(conversions).toHaveLength(1)
   expect(texts(again.d, bAtA)).toEqual(['on the one value', 'on rows'])
   await again.d.port.runtime.lock('user')
-  expect(await sealedStateBytes(A.idb, holderDbName(A.ns))).toBe(oneValue)
+  // the very record: a commit of the unchanged state would keep its size, not its version nor its seal
+  expect(await oneValueRecord(A.idb, holderDbName(A.ns))).toEqual(record)
   await B.port.runtime.lock('user')
 }, 60_000)
 
