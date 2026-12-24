@@ -23,9 +23,19 @@ export function openDb(idb: IDBFactory, name: string, stores: readonly string[])
     r.onupgradeneeded = () => {
       for (const s of stores) if (!r.result.objectStoreNames.contains(s)) r.result.createObjectStore(s)
     }
-    r.onsuccess = () => resolve(r.result)
+    // a blocked request is answered as a failure at once, but the request lives on: when it succeeds
+    // after all, nobody holds its connection, so it is closed here. Left open it would block every later
+    // deletion or upgrade of the database
+    let refused = false
+    r.onsuccess = () => {
+      if (refused) r.result.close()
+      else resolve(r.result)
+    }
     r.onerror = () => reject(r.error ?? new Error(`cannot open ${name}`))
-    r.onblocked = () => reject(new Error(`opening ${name} is blocked`))
+    r.onblocked = () => {
+      refused = true
+      reject(new Error(`opening ${name} is blocked`))
+    }
   })
 }
 

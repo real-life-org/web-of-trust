@@ -216,4 +216,35 @@ describe('the database cannot be opened for a while', () => {
     await expect(s.read()).rejects.toBeInstanceOf(StoreSealedError)
     expect(at.asked).toBe(2)
   })
+  it('an opening answered as blocked that succeeds after all leaves no connection behind: the database can be deleted', async () => {
+    const idb = new IDBFactory()
+    const first = await make(idb)
+    const c = await first.commit(null, { v: 'A' } as never)
+    if (!c.ok) throw new Error('commit A')
+    first.close()
+    const real = idb.open.bind(idb)
+    let asked = 0
+    let late: Promise<void> = Promise.resolve()
+    idb.open = ((name: string, version?: number) => {
+      const r = real(name, version)
+      // the first real request is told it is blocked before it succeeds, and then succeeds as it would have
+      if (asked++ === 0) {
+        late = new Promise((resolve) => r.addEventListener('success', () => resolve()))
+        queueMicrotask(() => r.onblocked?.(new Event('blocked') as IDBVersionChangeEvent))
+      }
+      return r
+    }) as IDBFactory['open']
+    const s = await make(idb)
+    await expect(s.read()).rejects.toThrow(/is blocked/)
+    await late
+    expect(await s.read()).toMatchObject({ version: c.version })
+    s.close()
+    const outcome = await new Promise<string>((resolve) => {
+      const d = idb.deleteDatabase('wot-v3-holder-t')
+      d.onsuccess = () => resolve('deleted')
+      d.onerror = () => resolve('error')
+      d.onblocked = () => resolve('blocked')
+    })
+    expect(outcome).toBe('deleted')
+  })
 })
