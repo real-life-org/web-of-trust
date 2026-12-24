@@ -92,8 +92,8 @@
 //
 // A commit prepares first (WebCrypto cannot run inside a transaction): it reads in readonly transactions what it
 // stands on, the head records, the pages its keys fall in and, where a page lost something, the neighbours it might
-// merge with, all under the expected token; it opens every one of them, forms the new pages and seals everything. Then in one
-// readwrite transaction with `durability: 'strict'` it reads the head records and the pages it replaces
+// merge with, all under the expected token; it opens every one of them, forms the new pages and seals everything.
+// Then in one readwrite transaction with `durability: 'strict'` it reads the head records and the pages it replaces
 // again, checks state, token, kind, that the pages are the ones it prepared from, and adds, and writes the head,
 // every new page and the deletion of every page that is gone. Its outcome is decided from the
 // transaction's events by `commitOutcome` (table at the function). Before an `unknown` answer the
@@ -101,8 +101,8 @@
 // connection, after it, so no later read or commit overtakes it.
 //
 // Connections, closing and GC follow store-idb.ts: the database is opened lazily with version 1 (an opening
-// that fails fails the calls that wait for it, the next call opens anew); a
-// connection the browser closes retires the store (every later call rejects `failed`); a versionchange
+// that fails fails the calls that wait for it, the next call opens anew); a connection the browser closes
+// retires the store (every later call rejects `failed`); a versionchange
 // is not answered; on close the `onclose` handler is taken off before `close()`, so the handler does
 // not keep the store reachable from the database.
 
@@ -1006,7 +1006,8 @@ export function idbRecordStore(opts: { idb: IDBFactory; keyRange: typeof IDBKeyR
           // at the expected token the records are those seen before: one not seen was replaced in place
           if (sealedOn.includes(undefined)) return answer({ error: damaged('a head or progress replaced under its token') })
           if (!recordKindFits(q.kind, st.kind)) return answer({ error: refuseRequest(`a ${q.kind} does not fit a ${st.kind} stock`) })
-          // the token is the expected one, but no page was read under it: an adapter gives no token twice
+          // the token is the expected one, but no page was read under it: it went away and came back
+          // meanwhile, which only an old head put back does
           if (plan.token === undefined || plan.token !== st.token) return answer({ error: new RecordStoreError('failed', 'record store: the stock moved while the commit was prepared; nothing was written') })
           if (plan.damage !== null) return answer({ error: plan.damage })
           // the pages it stands on are those it opened, byte for byte, and no other stands in their range

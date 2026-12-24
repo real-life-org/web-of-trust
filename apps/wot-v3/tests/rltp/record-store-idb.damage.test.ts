@@ -4,7 +4,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { IDBFactory, IDBKeyRange } from 'fake-indexeddb'
 import { RecordStoreError, type RecordChange, type RecordStore } from '@real-life/trust-protocol'
-import { ROW_FRAME } from '../../src/adapters/rltp/record-pages'
+import { encodePage, ROW_FRAME } from '../../src/adapters/rltp/record-pages'
 import { idbRecordStore } from '../../src/adapters/rltp/record-store-idb'
 import type { Sealer } from '../../src/adapters/rltp/sealed'
 import { checkPages, LOCK, realClock, stock as stockOn } from './record-store-idb.driver'
@@ -110,6 +110,29 @@ describe('the number and size of rows in the clear on a page', () => {
     }
   })
 
+  it.each(forged)('%s: a walk with a read-ahead answers the rows before the page and says damaged at it; so do short scans', async (_what, f) => {
+    const x = await paged(14 * 30)
+    await x.change(x.at[20]!, f)
+    for (const limit of [100, 10]) {
+      const a = x.s.connect()
+      let rows = 0
+      let last: string | undefined
+      for (;;) {
+        const r = await a.scan(last === undefined ? { from: 'c/', limit } : { from: 'c/', after: last, limit }, x.v).catch((e: unknown) => (e as RecordStoreError).code)
+        if (typeof r === 'string') {
+          expect(r).toBe('damaged')
+          break
+        }
+        if (!r.ok || !r.more || !r.rows.every((y, i) => y.key === key(rows + i))) throw new Error('not the rows of this scan')
+        rows += r.rows.length
+        last = r.rows[r.rows.length - 1]!.key
+      }
+      // the page begins at row 280; a scan looks one row past its last to answer `more`, so the last one before it may fail
+      expect(rows).toBeGreaterThanOrEqual(280 - limit)
+      expect(rows).toBeLessThanOrEqual(280)
+    }
+  })
+
   it('a page the commit does not look at stays as it is, forged count and all, and is found by whoever reads it', async () => {
     const x = await paged(14 * 9)
     await x.change(x.at[7]!, (r) => ({ ...r, n: 0 }))
@@ -140,9 +163,47 @@ describe('the number and size of rows in the clear on a page', () => {
     expect(await end(p)).toBe('damaged')
     expect(await y.s.dump()).toBe(before)
     await y.s.raw((os) => void os.delete(['p', 'zzz']))
+    // an empty page among others, which no commit leaves: the one more it opens holds no row, and more pages stand
+    const z = await moving()
+    const [low, high] = [z.at[1]!, z.at[2]!]
+    const blob = await z.s.sealer.sealBytes(`${z.s.layout}\u0000${z.s.name}\u0000page\u0000${low}`, encodePage(high, []))
+    await z.change(low, () => ({ blob, n: 0, size: 0 }))
+    const was = await z.s.dump()
+    expect(await end(z.s.connect().commit(z.v, { kind: 'discard', progress: null, del: all.slice(0, 14) }))).toBe('damaged')
+    expect(await z.s.dump()).toBe(was)
     await ok(y.s.connect().commit(y.v, { kind: 'discard', progress: null, del: all }))
     expect((await y.s.connect().readHead()).kind).toBe('legacy')
     expect(await y.s.pages()).toEqual([])
+  })
+})
+
+describe('the other fields in the clear, forged to a value of their kind', () => {
+  const calls = (s: Stock, v: string, kind: 'records' | 'moving'): Array<() => Promise<unknown>> => [
+    () => s.connect().readHead(),
+    () => s.connect().get([key(15)]),
+    () => s.connect().get([key(15)], v),
+    () => everything(s),
+    ...[v, 'forged', `forged+${v.split('+')[1]}`, `${v.split('+')[0]}+forged`, null].map((token) => () => s.connect().commit(token, kind === 'records' ? write('h2', { del: [key(0)] }) : { kind: 'activate', head: 'h', lock: LOCK })),
+    () => s.connect().commit(null, { kind: 'create', head: 'h', lock: LOCK }),
+  ]
+  const refused = async (x: { s: Stock; v: string }, kind: 'records' | 'moving', at: IDBValidKey, f: (r: Record<string, unknown>) => unknown) => {
+    const rec = (await x.s.raw((os) => os.get(at))) as Record<string, unknown>
+    await x.s.raw((os) => void os.put(f(rec), at))
+    const before = await x.s.dump()
+    const ends: string[] = []
+    for (const call of calls(x.s, x.v, kind)) ends.push(await end(call()))
+    expect(new Set(ends)).toEqual(new Set(['damaged']))
+    expect(await x.s.dump()).toBe(before)
+  }
+  const unmarked = ({ version, blob }: Record<string, unknown>) => ({ version, blob })
+  it('the token of a head, the meta of a move, their layouts, the mark of the lock taken off or put on the one value: damaged in every call, nothing written', async () => {
+    await refused(await paged(), 'records', ['m', 'head'], (r) => ({ ...r, version: 'forged' }))
+    await refused(await paged(), 'records', ['m', 'head'], (r) => ({ ...r, layout: 'record-pages/2' }))
+    await refused(await paged(), 'records', 'state', unmarked)
+    await refused(await moving(), 'moving', ['m', 'move'], (r) => ({ ...r, meta: 'forged' }))
+    await refused(await moving(), 'moving', ['m', 'move'], (r) => ({ ...r, layout: 'record-pages/2' }))
+    await refused(await moving(), 'moving', ['m', 'move'], (r) => ({ ...r, blob: null }))
+    await refused(await moving(), 'moving', 'state', (r) => ({ ...r, lock: true }))
   })
 })
 
