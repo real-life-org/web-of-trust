@@ -14,8 +14,8 @@
 //
 // With a probe (perf.ts) the record store is counted as the one value is: `store.read` per call (readHead, get,
 // a page of a scan), `store.commit` per commit with `store.commit.chars` (UTF-16 code units of the head and the
-// values written, comparable with the one value's text), `store.commit.bytes` (UTF-8 bytes of keys and values
-// written, as the port measures), `store.commit.rows` (rows put or added) and `store.commit.dels`. A holder call
+// values written, comparable with the one value's text), `store.commit.bytes` (UTF-8 bytes of the head, the lock,
+// the keys and values written and the keys deleted, as the port measures), `store.commit.rows` (rows put or added) and `store.commit.dels`. A holder call
 // refused as `store-capacity` is counted (`rows.capacity`) and marked with the library's message.
 
 import { decodeState, InfraError, recordTextBytes, type Holder, type RecordChange, type RecordStore } from '@real-life/trust-protocol'
@@ -44,23 +44,28 @@ export interface RowsConversion {
   readonly writeMs: number
   readonly commits: number
   readonly rows: number
-  /** UTF-8 bytes of keys and values written */
+  /** UTF-8 bytes of its commits, as the port measures them (`changeSize`) */
   readonly bytes: number
   /** the stock report (stock-report.ts) of the state converted */
   readonly stock: readonly string[] | null
 }
 
-const changeSize = (change: RecordChange) => {
-  const c = change as { head?: string; progress?: string | null; put?: { key: string; value: string }[]; add?: { key: string; value: string }[]; del?: string[] }
+/** The size of a change: `bytes` as the library measures a commit against its limits (`recordCommitMeasure`, in no
+ *  entry of the package: head, lock and progress, every key and value put or added, every key deleted); `chars`
+ *  the head (or progress) and the values only. */
+export const changeSize = (change: RecordChange) => {
+  const c = change as { head?: string; lock?: string; progress?: string | null; put?: { key: string; value: string }[]; add?: { key: string; value: string }[]; del?: string[] }
   const rows = [...(c.put ?? []), ...(c.add ?? [])]
+  const del = c.del ?? []
   const head = c.head ?? c.progress ?? ''
-  let bytes = recordTextBytes(head)
+  let bytes = recordTextBytes(head) + recordTextBytes(c.lock ?? '')
   let chars = head.length
   for (const r of rows) {
     bytes += recordTextBytes(r.key) + recordTextBytes(r.value)
     chars += r.value.length
   }
-  return { rows: rows.length, dels: c.del?.length ?? 0, bytes, chars }
+  for (const key of del) bytes += recordTextBytes(key)
+  return { rows: rows.length, dels: del.length, bytes, chars }
 }
 
 /** the record store, counted on the probe as the one-value store is */
