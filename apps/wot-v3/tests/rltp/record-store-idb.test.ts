@@ -5,7 +5,7 @@
 // transactions), two connections racing on one head in every order, the coexistence with today's
 // one-value store on the same database, and the seals.
 import { describe, expect, it, test, vi } from 'vitest'
-import { IDBFactory, IDBKeyRange, forceCloseDatabase } from 'fake-indexeddb'
+import { IDBFactory, IDBKeyRange, IDBObjectStore, forceCloseDatabase } from 'fake-indexeddb'
 import { recordStoreContract } from '@real-life/trust-protocol/testing'
 import { RecordStoreError, type RecordChange, type RecordStore } from '@real-life/trust-protocol'
 import { commitOutcome, type CommitObservation, type RecordStoreSeams } from '../../src/adapters/rltp/record-store-idb'
@@ -47,7 +47,7 @@ const everyKey = async (s: RecordStore) => {
 }
 
 describe('the outcome of a commit (commitOutcome)', () => {
-  const o = (end: CommitObservation['end'], p: Partial<CommitObservation> = {}): CommitObservation => ({ end, txError: null, requestError: null, accepted: 0, ...p })
+  const o = (end: CommitObservation['end'], p: Partial<CommitObservation> = {}): CommitObservation => ({ end, txError: null, requestError: null, issued: p.accepted ?? 0, accepted: 0, ...p })
   it.each([
     ['complete', o('complete'), 'ok'],
     ['complete after a quota error was seen on a request (the request error was handled)', o('complete', { requestError: 'QuotaExceededError', accepted: 3 }), 'ok'],
@@ -62,6 +62,10 @@ describe('the outcome of a commit (commitOutcome)', () => {
     ['the connection closed first, nothing accepted', o('closed'), 'unknown'],
     ['the page froze first', o('frozen', { accepted: 1 }), 'unknown'],
     ['a write threw and the transaction could not be aborted', o('lost', { accepted: 1 }), 'unknown'],
+    ['the same, a write placed and not answered yet', o('lost', { issued: 1 }), 'unknown'],
+    ['the transaction could not be aborted, no write placed', o('lost'), 'failed'],
+    ['the connection closed, no write placed: one may still follow', o('closed', { issued: 0 }), 'unknown'],
+    ['the page froze, no write placed: one may still follow', o('frozen', { issued: 0 }), 'unknown'],
   ] as const)('%s: %s', (_name, obs, want) => {
     expect(commitOutcome(obs)).toBe(want)
   })
@@ -138,7 +142,7 @@ describe('faults injected into real transactions', () => {
   })
 
   it('a quota error on commit cannot be produced in fake-indexeddb: its row is held by the table, a real end only in Chromium', () => {
-    expect(commitOutcome({ end: 'abort', txError: 'QuotaExceededError', requestError: null, accepted: 1 })).toBe('unknown')
+    expect(commitOutcome({ end: 'abort', txError: 'QuotaExceededError', requestError: null, issued: 1, accepted: 1 })).toBe('unknown')
   })
 
   it('the database closed by force (fake-indexeddb waits for the transaction): the commit completes, the store retires, a new connection reads it', async () => {
@@ -224,6 +228,31 @@ describe('durability and the end of a page', () => {
       expect(await a.commit(v, write('h2'))).toEqual({ ok: false, reason: 'conflict' })
       expect(listening()).toBe(0)
     })
+  })
+
+  it('a read inside the commit\'s own transaction fails and ends it before any write: failed, nothing stands, the next commit succeeds', async () => {
+    for (const how of ['a request error', 'an abort of the database'] as const) {
+      const { s, a, v } = await setup()
+      const before = await s.dump()
+      const real = IDBObjectStore.prototype.get
+      let once = true
+      IDBObjectStore.prototype.get = function (this: IDBObjectStore, key: IDBValidKey) {
+        if (!once || this.transaction.mode !== 'readwrite') return real.call(this, key as never)
+        once = false
+        if (how === 'a request error') return this.add('x', 'state') as never // the lock stands: ConstraintError
+        const r = real.call(this, key as never)
+        queueMicrotask(() => this.transaction.abort())
+        return r
+      } as never
+      try {
+        await rejectsWith(a.commit(v, write('h1')), 'failed')
+      } finally {
+        IDBObjectStore.prototype.get = real
+      }
+      expect(once).toBe(false)
+      expect(await s.dump()).toBe(before)
+      expect((await a.commit(v, write('h1'))).ok).toBe(true)
+    }
   })
 })
 

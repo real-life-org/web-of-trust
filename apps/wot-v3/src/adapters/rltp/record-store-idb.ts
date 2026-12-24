@@ -319,14 +319,16 @@ async function readFrame(os: IDBObjectStore, K: typeof IDBKeyRange): Promise<Fra
 /** What a commit's readwrite transaction showed, in the order it was seen. */
 export interface CommitObservation {
   /** the first end seen: the transaction's `complete` or `abort`; `closed`: the connection's close
-   *  event; `frozen`: the page froze; `lost`: a write threw synchronously and the transaction could
-   *  not be aborted any more */
+   *  event; `frozen`: the page froze; `lost`: the commit ended itself (a read of its transaction failed,
+   *  or a write threw) and the transaction could not be aborted any more */
   end: 'complete' | 'abort' | 'closed' | 'frozen' | 'lost'
   /** the name of the transaction's error at `abort` (null: none, as after `abort()`) */
   txError: string | null
   /** the name of the first request error (a request's `error` event), if any */
   requestError: string | null
-  /** how many of the commit's write requests succeeded before the end */
+  /** how many write requests the commit placed before the end; one that threw is not placed */
+  issued: number
+  /** how many of them succeeded before the end */
   accepted: number
 }
 
@@ -344,7 +346,10 @@ export type CommitOutcome = 'ok' | 'failed' | 'unknown'
  *                                                                                  back as a whole)
  *   closed     the connection closed before complete or abort was seen    unknown
  *   frozen     the page froze before complete or abort was seen           unknown
- *   lost       a write threw and the transaction could not be aborted     unknown
+ *   lost       the transaction could not be aborted, no write was placed  failed   (it had ended or was ending by
+ *                                                                                  itself, and nothing in it
+ *                                                                                  could have been written)
+ *   lost       the same after a write was placed                          unknown
  *
  * `complete` is the only success. Nothing here waits for a second event: what came first decides.
  */
@@ -357,8 +362,10 @@ export function commitOutcome(o: CommitObservation): CommitOutcome {
       return 'failed'
     case 'closed':
     case 'frozen':
-    case 'lost':
       return 'unknown'
+    case 'lost':
+      // whoever ends a commit so places nothing after it (`end`): what was not placed by now never is
+      return o.issued === 0 ? 'failed' : 'unknown'
   }
 }
 
@@ -933,7 +940,7 @@ export function idbRecordStore(opts: { idb: IDBFactory; keyRange: typeof IDBKeyR
     new Promise<RecordCommitResult>((resolve, reject) => {
       const tx = d.transaction(OS, 'readwrite', { durability: 'strict' })
       const os = tx.objectStore(OS)
-      const o: { end: CommitObservation['end'] | null; txError: string | null; requestError: string | null; accepted: number } = { end: null, txError: null, requestError: null, accepted: 0 }
+      const o: { end: CommitObservation['end'] | null; txError: string | null; requestError: string | null; issued: number; accepted: number } = { end: null, txError: null, requestError: null, issued: 0, accepted: 0 }
       /** an answer decided inside the transaction before any write (conflict, exists, a refusal) */
       let early: { result: RecordCommitResult } | { error: unknown } | null = null
       let version = ''
@@ -950,7 +957,7 @@ export function idbRecordStore(opts: { idb: IDBFactory; keyRange: typeof IDBKeyR
         }
         const outcome = commitOutcome({ ...o, end })
         if (outcome === 'ok') resolve({ ok: true, version })
-        else if (outcome === 'failed') reject(new RecordStoreError('failed', `record store: the transaction aborted (${o.requestError ?? o.txError ?? 'aborted'})`, { cause: tx.error }))
+        else if (outcome === 'failed') reject(new RecordStoreError('failed', `record store: the transaction aborted (${o.requestError ?? o.txError ?? tx.error?.name ?? 'aborted'})`, { cause: tx.error }))
         else reject(new RecordStoreError('unknown', `record store: the end of the commit is not known (${end})`))
       }
       tx.oncomplete = () => settle('complete')
@@ -975,7 +982,7 @@ export function idbRecordStore(opts: { idb: IDBFactory; keyRange: typeof IDBKeyR
         unhook.push(() => doc.removeEventListener('freeze', frozen))
       }
       /** ends the transaction: its abort event settles; where it cannot be aborted any more, its end is
-       *  not known (unless an early answer stands: then nothing was written) */
+       *  not known, unless nothing was placed in it. Nothing is placed after it: every caller returns */
       const end = () => {
         try {
           tx.abort()
@@ -1027,7 +1034,7 @@ export function idbRecordStore(opts: { idb: IDBFactory; keyRange: typeof IDBKeyR
     })
 
   /** the writes of a commit in order; a write that throws ends the transaction */
-  const writeAll = (tx: IDBTransaction, os: IDBObjectStore, q: RecordCommitRequest, ids: Ids, b: Blobs, plan: Plan, o: { accepted: number }, end: () => void) => {
+  const writeAll = (tx: IDBTransaction, os: IDBObjectStore, q: RecordCommitRequest, ids: Ids, b: Blobs, plan: Plan, o: { issued: number; accepted: number }, end: () => void) => {
     const writes: Array<() => IDBRequest> = []
     if (b.head !== null) writes.push(() => os.put({ layout: LAYOUT, version: ids.version, blob: b.head } as HeadRec, HEAD))
     if (b.lock !== null) writes.push(() => os.put({ version: ids.lock, blob: b.lock, lock: true } as OldRec, OLD))
@@ -1039,7 +1046,9 @@ export function idbRecordStore(opts: { idb: IDBFactory; keyRange: typeof IDBKeyR
     try {
       for (let i = 0; i < writes.length; i++) {
         if (at(i)) return
-        ;(writes[i] as () => IDBRequest)().addEventListener('success', () => {
+        const r = (writes[i] as () => IDBRequest)()
+        o.issued++
+        r.addEventListener('success', () => {
           o.accepted++
         })
       }
