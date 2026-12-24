@@ -102,9 +102,10 @@ export default defineConfig([
   },
   {
     // the harness opens a holder on the rows of the library's testing entry over the app's record store
-    // (harness.html?measure=gestures&holder=rows): this one module, never src/
-    files: ['harness/holder-rows.ts'],
-    rules: restrict(CAPACITOR, HTML5_QRCODE),
+    // (harness.html?measure=gestures&holder=rows): this one module, never src/, and of the library its root, the
+    // testing entry and dist/core.js (jcs) only
+    files: ['harness/holder-rows.ts', 'tests/boundaries/fixtures/harness/holder-rows.ts'],
+    rules: restrict({ regex: '(^|/)@real-life/trust-protocol/(?!testing$|dist/core\\.js$)', message: 'harness/holder-rows.ts takes the root, /testing and dist/core.js of the core library, nothing else.' }, CAPACITOR, HTML5_QRCODE),
   },
   {
     // the record store's tests run the library's own contract suite (`recordStoreContract`, from the
