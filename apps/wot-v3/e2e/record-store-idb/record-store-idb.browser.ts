@@ -167,6 +167,17 @@ test('a second tab commits during a full load: every scan answers the old stock 
   expect(seen.conflict).toBeGreaterThan(3)
 })
 
+// the harness's holder on rows (harness/holder-rows.ts): its recovery once asked the browser to delete the database,
+// which then ran when the last connection closed, on a stock that was complete by then
+for (const [order, opened] of [['second acts first', [false, true]], ['first finishes first', [true, true]]] as const)
+  test(`an opening on rows finds the conversion another one is still at (${order}): what is changed on the complete stock stays`, async ({ context }) => {
+    await serve(context)
+    const page = await open(context)
+    type Fn = { rowsOverlap(order: string): Promise<{ opened: boolean[]; changed: boolean; after: { contacts: number; named: boolean }; conversions: number }> }
+    const r = await page.evaluate((x) => (globalThis as unknown as Fn).rowsOverlap(x), order)
+    expect(r).toEqual({ opened, changed: true, after: { contacts: 1000, named: true }, conversions: 1 })
+  })
+
 /** how long a page may take to crash once told to */
 const CRASH_WITHIN_MS = 10_000
 

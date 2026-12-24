@@ -4,6 +4,7 @@
 import { recordStoreContract } from '@real-life/trust-protocol/testing'
 import type { RecordChange, RecordCommitResult } from '@real-life/trust-protocol'
 import { checkPages, LOCK, realClock, stock, strictAssert } from '../../tests/rltp/record-store-idb.driver'
+import { overlapping } from '../../tests/harness/holder-rows-recovery.driver'
 import { idbRecordStore } from '../../src/adapters/rltp/record-store-idb'
 import { AHEAD_BYTES, type AheadState } from '../../src/adapters/rltp/record-read-ahead'
 import { createSealer } from '../../src/adapters/rltp/sealed'
@@ -323,5 +324,10 @@ const smoke = {
   },
 }
 
-Object.assign(globalThis, { runContract, pagesStress, pagesAbort, aheadBound, smoke })
+/** two openings of the harness's holder on rows that overlap in the conversion (harness/holder-rows.ts) */
+async function rowsOverlap(order: Parameters<typeof overlapping>[2]) {
+  return overlapping(indexedDB, IDBKeyRange, order)
+}
+
+Object.assign(globalThis, { runContract, pagesStress, pagesAbort, aheadBound, rowsOverlap, smoke })
 document.title = 'ready'

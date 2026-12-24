@@ -112,7 +112,7 @@ export default defineConfig([
     // testing entry, which src/ may not import) against the adapter, in vitest and in Chromium: the
     // adapter's contract is with the library's port and suite; the tests of the harness's holder on rows hold it to
     // the library's measure of a commit and to stocks of the library's builder
-    files: ['tests/rltp/record-store-idb.*', 'tests/rltp/record-pages.test.ts', 'tests/rltp/record-read-ahead.test.ts', 'tests/harness/holder-rows-*.test.ts', 'e2e/record-store-idb/**'],
+    files: ['tests/rltp/record-store-idb.*', 'tests/rltp/record-pages.test.ts', 'tests/rltp/record-read-ahead.test.ts', 'tests/harness/holder-rows-*.ts', 'e2e/record-store-idb/**'],
     rules: {
       'no-restricted-imports': [
         'error',

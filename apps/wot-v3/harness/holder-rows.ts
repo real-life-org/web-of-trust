@@ -7,7 +7,7 @@
 // The rows live in a database of their own (`holderRowsDbName`), not beside the one value: the adapter sees a
 // database that holds the one value as `legacy`, and the library's test format writes into an empty record
 // store only. A session whose rows database is empty, or holds a conversion that never finished (its head says so,
-// `FILLING`, until the last commit), converts first: the unfinished rows are deleted, and it reads the one value of the same
+// `FILLING`, until the last commit), converts first: the unfinished rows are cleared, and it reads the one value of the same
 // namespace through the one-value store (the library's `decodeState` migrates it to the current codec) and
 // writes it as rows (`writeLogicalStockFrom`). That is a copy, not the move of an installation in place; the
 // one value stays as it was. Unlike the one-value store, the record store has no generation seal: a commit
@@ -26,6 +26,7 @@ import type { HolderOpening, HolderOpener } from '../src/adapters/rltp/session'
 import { idbRecordStore, type RecordStoreSeams } from '../src/adapters/rltp/record-store-idb'
 import { idbHolderStore } from '../src/adapters/rltp/store-idb'
 import { stockReport } from '../src/adapters/rltp/stock-report'
+import { done, openDb, req } from '../src/adapters/rltp/idb'
 import { inSpan, mark, type PerfProbe } from '../src/adapters/rltp/perf'
 
 /** the database of the rows of a namespace (beside `wot-v3-holder-<ns>`, never the same) */
@@ -167,20 +168,40 @@ function capacityWatched(holder: Holder, perf: PerfProbe | undefined): Holder {
  *  no entry of the package): no reader opens it, and the writer goes on with none, it only writes an empty store. */
 const FILLING = '{"format":"test-logical-1-filling"}'
 
-const deleteDb = (idb: IDBFactory, name: string): Promise<void> =>
-  new Promise((resolve, reject) => {
-    const r = idb.deleteDatabase(name)
-    r.onsuccess = () => resolve()
-    r.onerror = () => reject(r.error ?? new Error(`holder rows: ${name} was not deleted`))
-    r.onblocked = () => reject(new Error(`holder rows: ${name} is still open elsewhere, its unfinished conversion was not deleted`))
-  })
+/** the object store of a record store and the key of its head, whose `version` is its token (record-store-idb.ts, Layout) */
+const OS = 'holder'
+const HEAD = ['m', 'head']
+
+/** Empties the record store of an unfinished conversion, while it is still at `version`; false: it is not any more,
+ *  and nothing was changed. One transaction checks and clears, so it needs no other connection to be closed: the
+ *  conversion of another opening that has gone on since, or is complete, is never touched, and one that would go on
+ *  after it finds its token gone and ends with a conflict. Not `deleteDatabase`: that one waits for every other
+ *  connection, cannot be taken back, and then deletes whatever stands by the time they have closed. */
+async function clearUnfinished(idb: IDBFactory, name: string, version: string): Promise<boolean> {
+  const db = await openDb(idb, name, [OS])
+  try {
+    const tx = db.transaction(OS, 'readwrite', { durability: 'strict' })
+    const ended = done(tx)
+    // a failed read aborts the transaction, which is what is told
+    ended.catch(() => undefined)
+    const os = tx.objectStore(OS)
+    const head = (await req(os.get(HEAD))) as { version?: unknown } | undefined
+    const same = head?.version === version
+    if (same) os.clear()
+    await ended
+    return same
+  } finally {
+    db.close()
+  }
+}
 
 /** Whether the rows database needs the conversion: it is empty, or a conversion of it never finished (a failed
- *  commit, a page that ended). A complete stock has another head, whatever was written to it since. */
-async function rowsState(records: RecordStore): Promise<'empty' | 'unfinished' | 'complete'> {
+ *  commit, a page that ended, or one another opening is still at). A complete stock has another head, whatever was
+ *  written to it since. */
+async function rowsState(records: RecordStore): Promise<{ is: 'empty' | 'complete' } | { is: 'unfinished'; version: string }> {
   const head = await records.readHead()
-  if (head.kind === 'empty') return 'empty'
-  return head.kind === 'records' && head.head === FILLING ? 'unfinished' : 'complete'
+  if (head.kind === 'empty') return { is: 'empty' }
+  return head.kind === 'records' && head.head === FILLING ? { is: 'unfinished', version: head.version } : { is: 'complete' }
 }
 
 /** the state of the one value of the namespace, which no conversion changes */
@@ -235,26 +256,27 @@ async function convert(at: HolderOpening, records: RecordStore): Promise<RowsCon
 }
 
 /** The `holderOpener` of a session on rows. `keyRange`: IDBKeyRange of the factory the session writes to (the global one when absent);
- *  `onConversion`: what a conversion at an opening did; `seams`: faults of the record store, only for tests. */
-export function holderOnRows(o: { keyRange?: typeof IDBKeyRange; onConversion?(c: RowsConversion): void; seams?: RecordStoreSeams } = {}): HolderOpener {
+ *  `onConversion`: what a conversion at an opening did; only for tests `seams`, faults of the record store, and
+ *  `beforeClear`, which holds an opening that has seen an unfinished conversion and not yet acted on it. */
+export function holderOnRows(o: { keyRange?: typeof IDBKeyRange; onConversion?(c: RowsConversion): void; seams?: RecordStoreSeams; beforeClear?(): Promise<void> } = {}): HolderOpener {
   return {
     databaseNames: (ns) => [holderRowsDbName(ns)],
     namespaceOf: (name) => /^wot-v3-rows-(.+)$/.exec(name)?.[1] ?? null,
     async open(at, ports, opts) {
       const name = holderRowsDbName(at.ns)
-      const connect = () => idbRecordStore({ idb: at.idb, keyRange: o.keyRange ?? globalThis.IDBKeyRange, name, sealer: at.sealer, uuid: at.uuid, clock: at.clock, ...(o.seams ? { seams: o.seams } : {}) })
-      let store = connect()
+      const store = idbRecordStore({ idb: at.idb, keyRange: o.keyRange ?? globalThis.IDBKeyRange, name, sealer: at.sealer, uuid: at.uuid, clock: at.clock, ...(o.seams ? { seams: o.seams } : {}) })
       try {
-        const found = await rowsState(store)
-        if (found === 'unfinished') {
-          // a record store never goes back to empty: the database is deleted, no other connection has it open
-          store.close()
-          await deleteDb(at.idb, name)
-          store = connect()
+        let found = await rowsState(store)
+        let cleared = false
+        // looked at again after every attempt: each one that clears nothing has another writer's commit behind it
+        while (found.is === 'unfinished') {
+          await o.beforeClear?.()
+          if (await clearUnfinished(at.idb, name, found.version)) cleared = true
+          found = await rowsState(store)
         }
-        if (found !== 'complete') {
+        if (found.is === 'empty') {
           const c = await convert(at, store)
-          mark(at.perf, 'rows.convert', () => `${c.rows} rows in ${c.commits} commits, ${c.bytes} bytes; codec ${c.codecBefore} → ${c.codecAfter}${found === 'unfinished' ? '; an unfinished conversion was deleted before' : ''}`)
+          mark(at.perf, 'rows.convert', () => `${c.rows} rows in ${c.commits} commits, ${c.bytes} bytes; codec ${c.codecBefore} → ${c.codecAfter}${cleared ? '; an unfinished conversion was cleared before' : ''}`)
           o.onConversion?.(c)
         }
         // one opening at a time per namespace (host.ts): the opening before this one has ended
