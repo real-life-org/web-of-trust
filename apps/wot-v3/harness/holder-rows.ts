@@ -6,7 +6,8 @@
 //
 // The rows live in a database of their own (`holderRowsDbName`), not beside the one value: the adapter sees a
 // database that holds the one value as `legacy`, and the library's test format writes into an empty record
-// store only. A session whose rows database is empty converts first: it reads the one value of the same
+// store only. A session whose rows database is empty, or holds a conversion that never finished (its head says so,
+// `FILLING`, until the last commit), converts first: the unfinished rows are deleted, and it reads the one value of the same
 // namespace through the one-value store (the library's `decodeState` migrates it to the current codec) and
 // writes it as rows (`writeLogicalStockFrom`). That is a copy, not the move of an installation in place; the
 // one value stays as it was. Unlike the one-value store, the record store has no generation seal: a commit
@@ -21,7 +22,7 @@
 import { decodeState, InfraError, recordTextBytes, type Holder, type RecordChange, type RecordStore } from '@real-life/trust-protocol'
 import { createLogicalHolderOn, writeLogicalStockFrom } from '@real-life/trust-protocol/testing'
 import type { HolderOpening, HolderOpener } from '../src/adapters/rltp/session'
-import { idbRecordStore } from '../src/adapters/rltp/record-store-idb'
+import { idbRecordStore, type RecordStoreSeams } from '../src/adapters/rltp/record-store-idb'
 import { idbHolderStore } from '../src/adapters/rltp/store-idb'
 import { stockReport } from '../src/adapters/rltp/stock-report'
 import { inSpan, mark, type PerfProbe } from '../src/adapters/rltp/perf'
@@ -161,19 +162,42 @@ function capacityWatched(holder: Holder, perf: PerfProbe | undefined): Holder {
   return Object.freeze(out) as unknown as Holder
 }
 
-/** Converts the one value of `ns` into rows when the rows database is empty; null when it was not empty. */
-async function convert(at: HolderOpening, records: RecordStore): Promise<RowsConversion | null> {
+/** The head of a stock the library's `writeLogicalStockFrom` has not finished (rows-logical.ts LOGICAL_FILLING, in
+ *  no entry of the package): no reader opens it, and the writer goes on with none, it only writes an empty store. */
+const FILLING = '{"format":"test-logical-1-filling"}'
+
+const deleteDb = (idb: IDBFactory, name: string): Promise<void> =>
+  new Promise((resolve, reject) => {
+    const r = idb.deleteDatabase(name)
+    r.onsuccess = () => resolve()
+    r.onerror = () => reject(r.error ?? new Error(`holder rows: ${name} was not deleted`))
+    r.onblocked = () => reject(new Error(`holder rows: ${name} is still open elsewhere, its unfinished conversion was not deleted`))
+  })
+
+/** Whether the rows database needs the conversion: it is empty, or a conversion of it never finished (a failed
+ *  commit, a page that ended). A complete stock has another head, whatever was written to it since. */
+async function rowsState(records: RecordStore): Promise<'empty' | 'unfinished' | 'complete'> {
   const head = await records.readHead()
-  if (head.kind !== 'empty') return null
-  const t0 = performance.now()
+  if (head.kind === 'empty') return 'empty'
+  return head.kind === 'records' && head.head === FILLING ? 'unfinished' : 'complete'
+}
+
+/** the state of the one value of the namespace, which no conversion changes */
+async function readOneValue(at: HolderOpening): Promise<unknown> {
   const one = idbHolderStore({ idb: at.idb, name: at.oneValueName, sealer: at.sealer, uuid: at.uuid, seal: { sealed: false } })
-  let raw: unknown
   try {
-    raw = (await one.read()).state
+    const { state } = await one.read()
+    if (state === null) throw new Error('holder rows: no one value to convert')
+    return state
   } finally {
     one.close()
   }
-  if (raw === null) throw new Error('holder rows: no one value to convert')
+}
+
+/** Writes the one value of the namespace as rows into the record store, which must be empty. */
+async function convert(at: HolderOpening, records: RecordStore): Promise<RowsConversion> {
+  const t0 = performance.now()
+  const raw = await readOneValue(at)
   const readMs = performance.now() - t0
   const te = new TextEncoder()
   const bytesBefore = te.encode(JSON.stringify(raw)).byteLength
@@ -210,14 +234,23 @@ async function convert(at: HolderOpening, records: RecordStore): Promise<RowsCon
 }
 
 /** The `holderOpener` of a session on rows. `keyRange`: IDBKeyRange of the factory the session writes to (the global one when absent);
- *  `onConversion`: what a conversion at an opening did. */
-export function holderOnRows(o: { keyRange?: typeof IDBKeyRange; onConversion?(c: RowsConversion): void } = {}): HolderOpener {
+ *  `onConversion`: what a conversion at an opening did; `seams`: faults of the record store, only for tests. */
+export function holderOnRows(o: { keyRange?: typeof IDBKeyRange; onConversion?(c: RowsConversion): void; seams?: RecordStoreSeams } = {}): HolderOpener {
   return async (at, ports, opts) => {
-    const store = idbRecordStore({ idb: at.idb, keyRange: o.keyRange ?? globalThis.IDBKeyRange, name: holderRowsDbName(at.ns), sealer: at.sealer, uuid: at.uuid, clock: at.clock })
+    const name = holderRowsDbName(at.ns)
+    const connect = () => idbRecordStore({ idb: at.idb, keyRange: o.keyRange ?? globalThis.IDBKeyRange, name, sealer: at.sealer, uuid: at.uuid, clock: at.clock, ...(o.seams ? { seams: o.seams } : {}) })
+    let store = connect()
     try {
-      const c = await convert(at, store)
-      if (c) {
-        mark(at.perf, 'rows.convert', () => `${c.rows} rows in ${c.commits} commits, ${c.bytes} bytes; codec ${c.codecBefore} → ${c.codecAfter}`)
+      const found = await rowsState(store)
+      if (found === 'unfinished') {
+        // a record store never goes back to empty: the database is deleted, no other connection has it open
+        store.close()
+        await deleteDb(at.idb, name)
+        store = connect()
+      }
+      if (found !== 'complete') {
+        const c = await convert(at, store)
+        mark(at.perf, 'rows.convert', () => `${c.rows} rows in ${c.commits} commits, ${c.bytes} bytes; codec ${c.codecBefore} → ${c.codecAfter}${found === 'unfinished' ? '; an unfinished conversion was deleted before' : ''}`)
         o.onConversion?.(c)
       }
       // one opening at a time per namespace (host.ts): the opening before this one has ended
