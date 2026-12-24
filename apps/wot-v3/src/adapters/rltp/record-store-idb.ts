@@ -24,8 +24,9 @@
 //
 // Tokens: records `version` (a fresh UUID per commit); legacy and moving `<old version>+<meta>`
 // (`o` for a meta never written), so a write through the old port and every stage or discard each
-// give a token the stock never had. The state of a stock and its token are decided by one function
-// (`stateOf`), used by every read and every commit.
+// give a token the stock never had: no writer through this adapter or the old port brings one back. Someone who
+// puts old records back does (below). The state of a stock and its token are decided by one function (`stateOf`),
+// used by every read and every commit.
 //
 // Sealing. Every text is stored only sealed under the DEK (sealed.ts), bound to what it is by the additional
 // data (AAD): the layout, the database name, the kind of record, and its identity: a page's `low`, the head's
@@ -37,9 +38,27 @@
 // database or another layout (it does not open); a page whose end is not where the next page begins, so a
 // missing page, one put in between, and one from before a split or merge, when the page or the one before it is
 // read (a scan over the range reads both; a `get` reads only the page its key falls in); clear counts that
-// differ from the page. NOT found here: an older sealing of a page put back at its place while its range is the
-// same, and an older state of the whole database. The page and its neighbours then agree with each other; that
-// takes a tree over the stock's state, which is the library's plan.
+// differ from the page.
+//
+// NOT found here. Someone who can write to this IndexedDB but has not the DEK cannot make a row, a head or a value
+// up. But he can put back what he copied earlier, and delete, and this goes unnoticed (each has a test named KNOWN
+// LIMIT, record-store-idb.damage.test.ts and record-pages.test.ts):
+//   1. an older sealing of a page at its place, while its range is the same: its rows are the old ones;
+//   2. the same for a stretch of pages whose outer ends are unchanged, also from before a split or merge inside it;
+//   3. the head as it was, alone, beside newer pages: `readHead` gives the old head under its old token, reads and
+//      commits at that token succeed on the newer rows, and a walk under it goes on. The same for the record of a move;
+//   4. the content of the lock: it is never opened, only its mark is read. Bytes that do not open, or an old one value
+//      marked as the lock, which a build from before the rows would then take for the stock;
+//   5. the whole database as it was at any time, or the one value of before the move with every other record deleted;
+//   6. every record deleted: the stock reads as `empty`, and a create starts a new one. Nothing here tells this from a
+//      database never written to;
+//   7. before the rows are active: a prepared move deleted (the stock is `legacy` under the token it had before it),
+//      and the version of the old value or the `meta` of a discarded move exchanged, which are the token and stand in
+//      no seal (the old value is what its seal holds, whatever the token);
+//   8. records under keys this store does not use.
+// Damage is found by the call that reads it: a page nobody reads, and a page a commit does not look at, stays as it is.
+// 1 to 3 are closed by a tree over the stock's state with its root in the head, which is the library's plan. 5 and 6
+// are not, nor 7 as a whole: that takes something kept outside this database.
 //
 // What stands in the clear, and what may rest on it. Nothing a commit writes and no row a call answers: a commit
 // opens every page it looks at, those beside its own too, and decides by what they hold (`openPage`, `holdToOpened`).
@@ -659,10 +678,11 @@ export function idbRecordStore(opts: { idb: IDBFactory; keyRange: typeof IDBKeyR
    *     others commit.
    *   - The stock of a moment during the call: the first scan creates that transaction itself, within its call. Every
    *     later scan reads the token again in a readonly transaction created within its own call (`tokenNow`), as any
-   *     scan does, and answers only if it is `v`. A token is written once and never comes back, and every commit, of
-   *     this connection or another, and every write of the old port writes a new one. So the same token read later
+   *     scan does, and answers only if it is `v`. Every commit through this adapter, of this connection or another,
+   *     and every write of the old port writes a token that never was. So among these writers the same token read later
    *     says that no commit has ended between the two transactions, and the rows of the first are those the second
-   *     would have read.
+   *     would have read. (Someone who puts an old head back brings its token back: head of this file, NOT found, 3.
+   *     Then the rows are those that belonged to that head, where a scan of its own reads the pages standing now.)
    * So it is no weaker than the check of a scan that reads its own pages: that check too says what the stock was at a
    * moment within the call, and a commit after it, before the answer reaches the caller, is not seen by either. Where
    * it ends: at the first own check that gives another token (`conflict`), and with it goes everything held. Nothing
@@ -855,7 +875,8 @@ export function idbRecordStore(opts: { idb: IDBFactory; keyRange: typeof IDBKeyR
     const after = await changePages(touched, { set: new Map([...q.put, ...q.add].map(row)), del: new Set(q.del) }, {
       near: async (asks) => {
         const { got } = await readTx('pre', async (os, s) => (s.token === st.token ? neighbours(os, asks) : null))
-        // the token moved: the transaction finds out for itself, and answers the conflict
+        // the token moved: the transaction finds out for itself, and answers the conflict (or, should the old token be
+        // there again, `failed`: nothing was read under it)
         if (got === null) return null
         if (typeof got === 'string') throw damaged(got)
         // every one is opened, also one that will stay as it is: whether it does is decided by what it holds

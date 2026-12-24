@@ -364,6 +364,144 @@ describe('records that have not the shape this store writes', () => {
   })
 })
 
+// What the head of record-store-idb.ts lists as not found (its numbers here; 1 stands in record-pages.test.ts). A test
+// that fails because the case is found now is good news: the list and the test go together.
+describe('KNOWN LIMIT: what someone who writes records without the key does unnoticed', () => {
+  const record = (s: Stock, at: IDBValidKey) => s.raw((os) => os.get(at))
+  const everyRecord = async (s: Stock): Promise<Array<[IDBValidKey, unknown]>> => {
+    let recs: unknown[] = []
+    const keys = (await s.raw((os) => {
+      const all = os.getAll()
+      all.onsuccess = () => (recs = all.result)
+      return os.getAllKeys()
+    })) as IDBValidKey[]
+    return keys.map((k, i) => [k, recs[i]])
+  }
+  const putAll = (s: Stock, records: ReadonlyArray<readonly [IDBValidKey, unknown]>) =>
+    s.raw((os) => {
+      os.clear()
+      for (const [k, r] of records) os.put(r, k)
+    })
+  const first = async (s: Stock, k: string, v?: string) => {
+    const r = await s.connect().get([k], v)
+    return r.ok ? r.rows[0]?.value[0] : r.reason
+  }
+
+  it('2: a stretch of pages from before a split', async () => {
+    const x = await paged()
+    const whole = await record(x.s, ['p', x.at[1]!])
+    const v = await ok(x.s.connect().commit(x.v, write('h2', { put: [sized(key(20), 5000, 'y')] })))
+    const now = (await x.s.pages()).map((p) => p.low)
+    expect(now.length).toBe(5)
+    await x.s.raw((os) => {
+      os.put(whole, ['p', x.at[1]!])
+      for (const low of now) if (!x.at.includes(low)) os.delete(['p', low])
+    })
+    const r = await x.s.connect().scan({ from: '-', limit: 500 }, v)
+    expect(r.ok && r.rows.length).toBe(40)
+    expect(await first(x.s, key(20), v)).toBe('x')
+  })
+  it('3: the old head alone, beside newer pages: its token is back, reads and a commit at it succeed', async () => {
+    const x = await paged()
+    const head = await record(x.s, ['m', 'head'])
+    const v2 = await ok(x.s.connect().commit(x.v, write('h2', { put: [sized(key(0), 1024, 'y')] })))
+    await x.s.raw((os) => void os.put(head, ['m', 'head']))
+    expect(await x.s.connect().readHead()).toEqual({ kind: 'records', version: x.v, head: 'h' })
+    expect(await first(x.s, key(0), x.v)).toBe('y')
+    expect(await first(x.s, key(0), v2)).toBe('conflict')
+    await ok(x.s.connect().commit(x.v, write('h3')))
+  })
+  it('3: the old head put back under a walk: the walk goes on over the rows it holds from before', async () => {
+    const x = await paged(14 * 30)
+    const a = x.s.connect()
+    await a.scan({ from: 'c/', limit: 100 }, x.v)
+    await a.scan({ from: 'c/', after: key(99), limit: 100 }, x.v)
+    const head = await record(x.s, ['m', 'head'])
+    await ok(x.s.connect().commit(x.v, write('h2', { put: [sized(key(250), 1024, 'y')] })))
+    await x.s.raw((os) => void os.put(head, ['m', 'head']))
+    const r = await a.scan({ from: 'c/', after: key(199), limit: 100 }, x.v)
+    expect(r.ok && r.rows.find((y) => y.key === key(250))?.value[0]).toBe('x')
+    expect(await first(x.s, key(250), x.v)).toBe('y')
+  })
+  it('3: the old record of a move, beside newer pages', async () => {
+    const x = await moving()
+    const move = await record(x.s, ['m', 'move'])
+    await ok(x.s.connect().commit(x.v, { kind: 'stage', progress: 'p2', put: [sized(key(0), 1024, 'y')] }))
+    await x.s.raw((os) => void os.put(move, ['m', 'move']))
+    expect(await x.s.connect().readHead()).toMatchObject({ kind: 'moving', version: x.v, progress: 'p' })
+    expect(await first(x.s, key(0), x.v)).toBe('y')
+  })
+  it('4: the content of the lock: bytes that do not open, or an old one value, which an old build then takes for the stock', async () => {
+    const x = await paged()
+    const lock = (await record(x.s, 'state')) as { blob: { iv: Uint8Array; ct: Uint8Array } }
+    await x.s.raw((os) => void os.put({ ...lock, blob: { iv: lock.blob.iv, ct: lock.blob.ct.map((b) => b ^ 1) } }, 'state'))
+    const v = await ok(x.s.connect().commit(x.v, write('h2')))
+    const blob = await x.s.sealer.sealText(x.s.name, '{"codec":1,"old":true}')
+    await x.s.raw((os) => void os.put({ version: 'v', blob, lock: true }, 'state'))
+    await ok(x.s.connect().commit(v, write('h3')))
+    const old = x.s.oldPort()
+    expect((await old.read()).state).toEqual({ codec: 1, old: true })
+    old.close()
+  })
+  it('5: the whole database as it was; and the one value of before the move with every other record gone', async () => {
+    const x = await moving()
+    const oneValue = await record(x.s, 'state')
+    const v = await ok(x.s.connect().commit(x.v, { kind: 'activate', head: 'h', lock: LOCK }))
+    const then = await everyRecord(x.s)
+    await ok(x.s.connect().commit(v, write('h2', { del: [key(0)] })))
+    await putAll(x.s, then)
+    expect(await x.s.connect().readHead()).toEqual({ kind: 'records', version: v, head: 'h' })
+    expect(await first(x.s, key(0), v)).toBe('x')
+    await putAll(x.s, [['state', oneValue]])
+    expect(await x.s.connect().readHead()).toMatchObject({ kind: 'legacy', state: { codec: 1 } })
+  })
+  it('6: every record deleted: `empty`, and a create starts a new stock', async () => {
+    const x = await paged()
+    await putAll(x.s, [])
+    expect(await x.s.connect().readHead()).toEqual({ kind: 'empty' })
+    await ok(x.s.connect().commit(null, { kind: 'create', head: 'fresh', lock: LOCK }))
+    expect(await everything(x.s)).toEqual({ ok: true, rows: [], more: false })
+  })
+  it('6: but one record left of it is enough: damaged, or the one value in force', async () => {
+    const x = await paged()
+    for (const [k, r] of await everyRecord(x.s)) {
+      await putAll(x.s, [[k, r]])
+      expect(await end(x.s.connect().readHead())).toBe('damaged')
+      expect(await end(x.s.connect().commit(null, { kind: 'create', head: 'fresh', lock: LOCK }))).toBe('damaged')
+    }
+  })
+  it('7: a prepared move deleted; the version of the old value, and the meta of a discarded move, exchanged', async () => {
+    const x = await moving()
+    const { version } = (await record(x.s, 'state')) as { version: string }
+    await x.s.raw((os) => {
+      os.delete(['m', 'move'])
+      for (const low of x.at) os.delete(['p', low])
+    })
+    expect(await x.s.connect().readHead()).toMatchObject({ kind: 'legacy', version: `${version}+o` })
+    await ok(x.s.connect().commit(`${version}+o`, { kind: 'stage', progress: 'again' }))
+    const y = await moving()
+    await ok(y.s.connect().commit(y.v, { kind: 'discard', progress: null, del: rowsOf(40).map((r) => r.key) }))
+    const [old, move] = [(await record(y.s, 'state')) as object, (await record(y.s, ['m', 'move'])) as object]
+    await y.s.raw((os) => {
+      os.put({ ...old, version: 'any' }, 'state')
+      os.put({ ...move, meta: 'other' }, ['m', 'move'])
+    })
+    expect(await y.s.connect().readHead()).toEqual({ kind: 'legacy', version: 'any+other', state: { codec: 1 } })
+    await ok(y.s.connect().commit('any+other', { kind: 'stage', progress: 'p' }))
+  })
+  it('8: records under keys this store does not use', async () => {
+    const x = await paged()
+    await x.s.raw((os) => {
+      os.put('x', 'other')
+      os.put({ any: 1 }, ['m', 'none'])
+      os.put(null, ['z'])
+    })
+    expect(await end(x.s.connect().readHead())).toBe('answered')
+    await ok(x.s.connect().commit(x.v, write('h2', { del: [key(0)] })))
+    expect(await end(everything(x.s))).toBe('answered')
+  })
+})
+
 describe('a TypeError of a commit is the caller\'s request, nothing else', () => {
   it('one thrown by the sealer or before the transaction is `failed`, nothing written', async () => {
     const x = await paged()
