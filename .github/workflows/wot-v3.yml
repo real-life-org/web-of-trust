@@ -67,9 +67,10 @@ jobs:
 
   # The record store over IndexedDB (src/adapters/rltp/record-store-idb.ts) in real Chromium: the
   # library's contract suite, transactions that end by themselves, two tabs, a tab that crashes during
-  # a commit. Unit tests run it on fake-indexeddb only.
+  # a commit. Unit tests run it on fake-indexeddb only. The runner is pinned: the Playwright of this app
+  # (1.58) installs no Chromium on the image behind ubuntu-latest (26.04).
   record-store-browser:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     defaults:
       run:
         working-directory: apps/wot-v3
