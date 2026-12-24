@@ -17,7 +17,15 @@ const fault = vi.hoisted(() => ({
   purge: false, write: false, read: false,
   /** A's carrier refuses the documents, the holder cannot record a report: of all of them, or of the first one it fails for only */
   submit: null as null | 'all' | 'one', report: null as null | 'all' | 'one', first: null as string | null,
-  calls: [] as string[], opened: 0, expireWrites: 0,
+  calls: [] as string[], opened: 0,
+  /** every attempt that failed, by what it was at (`tick`, `expire`, `submit <digest>`): the operations themselves */
+  tried: [] as string[],
+  /** a call of the holder that waits before it fails */
+  hold: null as Promise<void> | null,
+  /** the next deletion fails, the next reading of the recovery answers, only after this */
+  holdPurge: null as Promise<void> | null, holdRead: null as Promise<void> | null,
+  /** the documents A's carrier was given, and the carrier's way to report on one */
+  sent: [] as string[], report1: null as null | ((digest: string) => void),
 }))
 /** whether the call for this document fails */
 const hit = (how: null | 'all' | 'one', digest: string): boolean => how === 'all' || (how === 'one' && (fault.first ??= digest) === digest)
@@ -32,7 +40,10 @@ vi.mock('@real-life/trust-protocol', async (importOriginal) => {
       const over = (name: string) => (...a: unknown[]) => {
         if (mine !== fault.opened) return h[name]!(...a)
         fault.calls.push(name)
-        return fault.holder.has(name) || (name === 'report' && hit(fault.report, (a[0] as { digest: string }).digest)) ? Promise.reject(Error(`${name}: injected`)) : h[name]!(...a)
+        const digest = name === 'report' ? (a[0] as { digest: string }).digest : ''
+        if (!fault.holder.has(name) && !(name === 'report' && hit(fault.report, digest))) return h[name]!(...a)
+        fault.tried.push(name === 'report' ? `report ${digest}` : name)
+        return (fault.hold ?? Promise.resolve()).then(() => Promise.reject(Error(`${name}: injected`)))
       }
       return { ...h, tick: over('tick'), resume: over('resume'), sendMessage: over('sendMessage'), replay: over('replay'), report: over('report'), get closed() { return h.closed } }
     },
@@ -47,15 +58,35 @@ vi.mock('../../src/adapters/rltp/app-db', async (importOriginal) => {
       if (opts.name.endsWith('-A') && r?.command === 'send') {
         if (fault.running && r.state === 'running') throw Error('running: injected')
         if (fault.expire && r.state === 'expired') {
-          fault.expireWrites++
+          fault.tried.push('expire')
           throw Error('expiry: injected')
         }
       }
-      if (opts.name.endsWith('-A') && (fault.write || (fault.purge && writes.some((w) => w.store === 'intents' && w.value === null)))) throw Error('write: injected')
+      const purge = fault.purge && writes.some((w) => w.store === 'intents' && w.value === null)
+      if (opts.name.endsWith('-A') && (fault.write || purge)) {
+        if (purge) {
+          fault.tried.push('purge')
+          const held = fault.holdPurge
+          fault.holdPurge = null
+          await held
+        }
+        throw Error('write: injected')
+      }
       return db.write(writes)
     }, async readAll() {
-      if (opts.name.endsWith('-A') && fault.read) throw Error('read: injected')
-      return db.readAll()
+      // the journal's recovery is told from the view's own reading (its sync, with a retry of its own) by who calls
+      const recovery = /expireOpen|replayOpen/.test(new Error().stack ?? '')
+      if (opts.name.endsWith('-A') && fault.read) {
+        fault.tried.push(recovery ? 'read' : 'read for the view')
+        throw Error('read: injected')
+      }
+      const all = await db.readAll()
+      if (recovery && fault.holdRead) {
+        const held = fault.holdRead
+        fault.holdRead = null
+        await held
+      }
+      return all
     } }
   } }
 })
@@ -63,11 +94,11 @@ vi.mock('../../src/adapters/rltp/app-db', async (importOriginal) => {
 type Pair = Awaited<ReturnType<typeof pair>>
 const calm = () => {
   fault.holder.clear()
-  Object.assign(fault, { running: false, expire: false, purge: false, write: false, read: false, submit: null, report: null, first: null, expireWrites: 0 })
+  Object.assign(fault, { running: false, expire: false, purge: false, write: false, read: false, submit: null, report: null, first: null, hold: null, holdPurge: null, holdRead: null, tried: [], sent: [] })
 }
 /** a pair in which A wrote a message whose act never started, or whose outcome is not known: its journal record stays open */
 async function withOpenRecord(state: 'journaled' | 'outcome-unknown' = 'journaled'): Promise<Pair> {
-  const p = await pair((t) => ({ ...t, submit(out) { if (hit(fault.submit, out[0]!.digest)) throw Error('submit: injected'); t.submit(out) } }))
+  const p = await pair((t) => ({ ...t, start(h) { fault.report1 = (digest) => h.report({ digest, status: 'accepted' } as never); t.start(h) }, submit(out) { fault.sent.push(out[0]!.digest); if (hit(fault.submit, out[0]!.digest)) { fault.tried.push(`submit ${out[0]!.digest}`); throw Error('submit: injected') } t.submit(out) } }))
   await p.scan()
   await p.settle()
   const bId = p.B().models()!.contacts[0]!.id
@@ -187,4 +218,175 @@ it.each(['submit', 'report'] as const)('once every %s worked again, the next fai
     await unanswered(p, 'three')
     expect((await when(p, 8, 1000, 'resume')).slice(0, 3)).toEqual([1, 3, 7])
   } finally { calm(); await p.close() }
+})
+
+// ── the failing operation itself, counted: whatever happens inside its pause, it is not tried again ──
+const network = async (p: Pair) => {
+  p.carrier.setOnline('A', false)
+  await p.settle()
+  p.carrier.setOnline('A', true)
+  await p.settle()
+}
+/** all that brings a round, a pass or an offer without the clock: the network twice, and a commit of the holder */
+const nudge = async (p: Pair) => {
+  await network(p)
+  await network(p)
+  await p.A().intent('showCard', '', `show|${Math.random()}`, {}).done
+  await p.settle()
+}
+/** one attempt so far; none by anything inside a pause; one more at the end of each */
+async function oncePerPause(p: Pair, tried: () => number): Promise<void> {
+  expect(tried()).toBe(1)
+  let n = 1
+  for (const pause of [1000, 2000, 4000, 8000, 16_000]) {
+    await nudge(p)
+    expect(tried(), `inside the pause of ${pause} ms`).toBe(n)
+    p.clock.advance(pause - 1)
+    await p.settle()
+    await nudge(p)
+    expect(tried(), `just before the end of the pause of ${pause} ms`).toBe(n)
+    p.clock.advance(1)
+    await p.settle()
+    expect(tried(), `at the end of the pause of ${pause} ms`).toBe(++n)
+  }
+  // a person coming back to the app is told apart: tried now, once
+  p.foreground()
+  await p.settle()
+  expect(tried(), 'on a return to the foreground').toBe(n + 1)
+  await nudge(p)
+  expect(tried(), 'after it').toBe(n + 1)
+}
+const count = (what: string) => () => fault.tried.filter((x) => x === what).length
+
+it.each([
+  ['the expiry write', 'expire', undefined, () => { fault.expire = true }],
+  ['the question to the act journal', 'replay', 'outcome-unknown', () => { fault.holder.add('replay') }],
+  ['the deletion', 'purge', undefined, () => { fault.purge = true }],
+  ['the reading', 'read', undefined, () => { fault.read = true }],
+] as const)('journal: %s is tried once, then once at the end of each pause, whatever happens between', async (_, what, state, begin) => {
+  const p = await withOpenRecord(state)
+  try {
+    begin()
+    fault.tried = []
+    p.clock.advance(90 * DAY)
+    await p.settle()
+    await oncePerPause(p, count(what))
+  } finally { calm(); await p.close() }
+})
+
+it('journal: the expiry write of a replay the library does not know, before the limit, is tried once per pause too', async () => {
+  const p = await withOpenRecord('outcome-unknown')
+  try {
+    // the act never ran, and the library says so now
+    fault.holder.clear()
+    fault.expire = true
+    fault.tried = []
+    await network(p)
+    await oncePerPause(p, count('expire'))
+  } finally { calm(); await p.close() }
+})
+
+it.each(['tick', 'resume'] as const)('%s: tried once, then once at the end of each pause, whatever happens between', async (what) => {
+  const p = await withOpenRecord()
+  try {
+    fault.running = false
+    fault.holder.add(what)
+    fault.tried = []
+    await p.reopen(true)
+    await oncePerPause(p, count(what))
+  } finally { calm(); await p.close() }
+})
+
+it.each(['tick', 'resume'] as const)('%s: a round that begins while the call still runs joins it', async (what) => {
+  const p = await withOpenRecord()
+  let release = () => {}
+  try {
+    fault.running = false
+    fault.holder.add(what)
+    fault.tried = []
+    fault.hold = new Promise<void>((r) => { release = r })
+    for (let i = 0; i < 3; i++) p.foreground()
+    for (let i = 0; i < 20; i++) await new Promise((r) => setTimeout(r, 0))
+    expect(count(what)()).toBe(1)
+    release()
+    await p.settle()
+    expect(count(what)()).toBe(1)
+  } finally { release(); calm(); await p.close() }
+})
+
+it.each(['submit', 'report'] as const)('%s: tried once for a document, then once at the end of each pause, whatever happens between; another document is not held up', async (what) => {
+  const p = await withOpenRecord()
+  try {
+    fault.running = false
+    fault[what] = 'one'
+    fault.tried = []
+    await unanswered(p)
+    const doc = fault.first!
+    expect(fault.tried).toEqual([`${what} ${doc}`])
+    fault.calls = []
+    await unanswered(p, 'three')
+    expect(fault.calls, 'the other document went out and was reported').toContain('report')
+    // nor is it handed over inside the pause of a report, which would only be reported again
+    const handedOver = () => fault.sent.filter((d) => d === doc).length
+    let [tries, sent] = [1, handedOver()]
+    await oncePerPause(p, () => {
+      const n = count(`${what} ${doc}`)()
+      if (n === tries) expect(handedOver(), `handed over after attempt ${n}`).toBe(sent)
+      else [tries, sent] = [n, handedOver()]
+      return n
+    })
+  } finally { calm(); await p.close() }
+})
+
+it('report: one that comes by itself inside the pause of the document is not tried', async () => {
+  const p = await withOpenRecord()
+  try {
+    fault.running = false
+    fault.report = 'one'
+    fault.tried = []
+    await unanswered(p)
+    const doc = fault.first!
+    fault.report1!(doc)
+    await p.settle()
+    expect(fault.tried).toEqual([`report ${doc}`])
+  } finally { calm(); await p.close() }
+})
+
+/** A's record is past its limit, and two passes begin together: the network's, and the round's */
+async function twoPasses(p: Pair, meanwhile: () => Promise<void>): Promise<void> {
+  p.carrier.setOnline('A', false)
+  await p.settle()
+  p.clock.advance(90 * DAY)
+  p.carrier.setOnline('A', true)
+  for (let i = 0; i < 60; i++) await new Promise((r) => setTimeout(r, 0))
+  await meanwhile()
+  await p.settle()
+}
+it('journal: a pass that read the record before another one failed to settle it does not try it again', async () => {
+  const p = await withOpenRecord()
+  let release = () => {}
+  try {
+    fault.expire = true
+    fault.tried = []
+    fault.holdRead = new Promise<void>((r) => { release = r })
+    await twoPasses(p, async () => {
+      expect(count('expire')(), 'the other pass tried it').toBe(1)
+      release()
+    })
+    expect(count('expire')()).toBe(1)
+  } finally { release(); calm(); await p.close() }
+})
+it('journal: a deletion queued behind one that failed is not tried', async () => {
+  const p = await withOpenRecord()
+  let release = () => {}
+  try {
+    fault.purge = true
+    fault.tried = []
+    fault.holdPurge = new Promise<void>((r) => { release = r })
+    await twoPasses(p, async () => {
+      expect(count('purge')()).toBe(1)
+      release()
+    })
+    expect(count('purge')()).toBe(1)
+  } finally { release(); calm(); await p.close() }
 })
