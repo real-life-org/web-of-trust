@@ -19,8 +19,9 @@
 // the keys and values written and the keys deleted, as the port measures), `store.commit.rows` (rows put or added) and `store.commit.dels`. A holder call
 // refused as `store-capacity` is counted (`rows.capacity`) and marked with the library's message.
 
-import { decodeState, InfraError, recordTextBytes, type Holder, type RecordChange, type RecordStore } from '@real-life/trust-protocol'
+import { createHolder, decodeState, InfraError, recordTextBytes, type Holder, type RecordChange, type RecordStore } from '@real-life/trust-protocol'
 import { createLogicalHolderOn, writeLogicalStockFrom } from '@real-life/trust-protocol/testing'
+import { HOLDER_CODEC } from '../src/adapters/rltp'
 import type { HolderOpening, HolderOpener } from '../src/adapters/rltp/session'
 import { idbRecordStore, type RecordStoreSeams } from '../src/adapters/rltp/record-store-idb'
 import { idbHolderStore } from '../src/adapters/rltp/store-idb'
@@ -259,6 +260,32 @@ export function holderOnRows(o: { keyRange?: typeof IDBKeyRange; onConversion?(c
         // one opening at a time per namespace (host.ts): the opening before this one has ended
         const holder = await createLogicalHolderOn(counted(store, at.perf, at.owner), ports, opts, { predecessorEnded: true })
         return { holder: capacityWatched(holder, at.perf), store }
+      } catch (e) {
+        store.close()
+        throw e
+      }
+    },
+  }
+}
+
+/** The `holderOpener` of a session on the one value, as the app's, that first migrates and stores a state of an older
+ *  holder codec. The library migrates such a state in memory at every opening and stores it with the next act only,
+ *  so an opening that acts on nothing leaves it as it was and the next one migrates again. The gesture measurement
+ *  opens A with this before the opening it measures; on rows the conversion does the same. */
+export function holderMigrated(): HolderOpener {
+  return {
+    // none beside the session's own two
+    databaseNames: () => [],
+    namespaceOf: () => null,
+    async open(at, ports, opts) {
+      const store = idbHolderStore({ idb: at.idb, name: at.oneValueName, sealer: at.sealer, uuid: at.uuid, seal: { sealed: false } })
+      try {
+        const { version, state } = await store.read()
+        if (state !== null && (state as { codec?: unknown }).codec !== HOLDER_CODEC) {
+          const r = await store.commit(version, decodeState(state))
+          if (!r.ok) throw new Error(`holder: the migrated one value was not stored (${r.reason})`)
+        }
+        return { holder: await createHolder({ store, ...ports }, opts), store }
       } catch (e) {
         store.close()
         throw e

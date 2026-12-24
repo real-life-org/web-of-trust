@@ -3,7 +3,7 @@
 // and the mediator double, writes `msgs` messages with each and gets as many back; the first `pending`
 // people then go offline and A writes each of them 3 more, which stay undelivered. The stock of A is
 // checked; then every phone closes, the contacts the gestures go to that are online are reopened and A is
-// reopened cold (its cold open measured), and the stock is checked again. Then A shows its code, gives trust and sends a message, five times
+// reopened cold twice (the second cold open measured), and the stock is checked again. Then A shows its code, gives trust and sends a message, five times
 // each (as far as there are contacts). Per gesture: the time to its result, the longest block of the main
 // thread meanwhile (the largest gap between two turns of a zero-delay ticker), and what the adapter of A
 // did (perf.ts: counters and spans) until the result and until the phones came to rest; for the code also
@@ -16,7 +16,8 @@
 // (store-idb.ts, exclusive); `reads=row` measures the row check per read instead. `holder=rows` measures A on
 // the library's rows over the IndexedDB record store (holder-rows.ts) instead of on the one value
 // (`holder=one`): the stock is built, grown or restored on the one value, and once it stands A is opened on
-// rows, first not measured (that opening copies the one value), then measured.
+// rows. On either holder A opens once not measured (on rows that opening copies the one value; on both it does
+// a migration of the stored state), then measured.
 // Copies the result as text. Parameters: `peers` (default 8), `msgs` (default 10), `pending` (default 0),
 // `idb` (default real), `reads` (default memory; `row`), `holder` (default one; `rows`), `save=1` (hand the built stock to the driver as a
 // snapshot before measuring), `stock=<name>` (measure on a snapshot the driver hands over, no build),
@@ -39,7 +40,7 @@ import { DOUBLE_DID, mediatorDouble, phoneNet, type MediatorDouble } from './med
 import { appDbName, CARRIER_TICK_MS, createPerfProbe, HOLDER_CODEC, holderDbName, type MemoryPerfProbe, type PerfSnapshot } from '../src/adapters/rltp'
 import { countsText, keptIndices, PENDING_MSGS, peerSeed, RUNS, SEED_A, sealedStateBytes, snapshotLines, snapshotReader, targetsOf, type Restored, type StockCounts, type StockMeta, type StockSession } from './stock-snapshot'
 import { measureScope } from './measure-scope'
-import { holderOnRows, type RowsConversion } from './holder-rows'
+import { holderMigrated, holderOnRows, type RowsConversion } from './holder-rows'
 import type { HolderOpener } from '../src/adapters/rltp/session'
 import { MAX_PEERS, measureCounts, measureHolder, breakdownText, phaseTally, commitRows, commitTableText, conversationStock, spreadText, stockProblems, succeeded, timed, timelineText, untilCalm, watchVisibility, type ConversationStock } from './gesture-timing'
 
@@ -334,8 +335,9 @@ async function coldOpen(w: World, o: Options, existing: { device: FakeDevice; en
   return { A: r.value, open: { ms: r.ms, block: r.block, restMs: performance.now() - start, atDone, atRest: w.probe.snapshot() } }
 }
 
-/** The measured cold open of A, on the holder the run asks for. On rows A opens twice: the first opening copies
- *  the one value into the rows and is not measured; the second finds them, as every later start would. */
+/** The measured cold open of A, on the holder the run asks for. On either holder A opens twice: the first
+ *  opening does what only a first one has to and stores it (a migration of the state to the current codec, on rows
+ *  the copy of the one value) and is not measured; the second finds it done, as every later start would. */
 async function measuredOpen(
   w: World,
   o: Options,
@@ -344,26 +346,23 @@ async function measuredOpen(
   progress: (s: string) => void,
   track: (A: LoopbackDevice) => void,
 ): Promise<{ A: LoopbackDevice; open: ColdOpen; holder: 'one' | 'rows'; source: string[] }> {
-  if (o.holder !== 'rows') {
-    progress('cold open of A')
-    const opened = await coldOpen(w, o, existing, idb, track)
-    return { ...opened, holder: 'one', source: [] }
-  }
+  const holder = o.holder === 'rows' ? 'rows' : 'one'
   const copies: RowsConversion[] = []
-  const opener = holderOnRows({ keyRange: idb instanceof FakeIDBFactory ? (FakeIDBKeyRange as unknown as typeof IDBKeyRange) : globalThis.IDBKeyRange, onConversion: (c) => void copies.push(c) })
-  progress('copying the one value of A into rows')
-  const first = (await coldOpen(w, o, existing, idb, track, opener)).A
+  const opener = holder === 'rows' ? holderOnRows({ keyRange: idb instanceof FakeIDBFactory ? (FakeIDBKeyRange as unknown as typeof IDBKeyRange) : globalThis.IDBKeyRange, onConversion: (c) => void copies.push(c) }) : undefined
+  progress(holder === 'rows' ? 'copying the one value of A into rows' : 'opening A before the measured opening')
+  const first = (await coldOpen(w, o, existing, idb, track, opener ?? holderMigrated())).A
   await first.port.runtime.lock('user')
   await w.settle()
   w.retire(first)
-  progress('cold open of A on rows')
+  progress(holder === 'rows' ? 'cold open of A on rows' : 'cold open of A')
   // on from where the first opening left the device's entropy: no value is drawn twice
   const opened = await coldOpen(w, o, { device: first.device, entropyUsed: first.entropyUsed() }, idb, track, opener)
+  if (holder === 'one') return { ...opened, holder, source: [] }
   const [c] = copies
   if (!c || copies.length !== 1) throw new Error(`holder=rows: the one value was copied ${copies.length} times, expected once, before the measured opening`)
   return {
     ...opened,
-    holder: 'rows',
+    holder,
     source: [`one value of A copied into rows by an opening before the measured one: ${c.rows} rows in ${c.commits} commits, ${c.bytes} bytes, codec ${c.codecBefore} → ${c.codecAfter}; read ${ms(c.readMs)}, migrated ${ms(c.migrateMs)}, written ${ms(c.writeMs)}`],
   }
 }
@@ -737,6 +736,7 @@ export function resultText(
     ...outcome.stock,
     '',
     'cold open of A (a new port on its simulated device and databases: runtime booted, vault opened with the harness passphrase (fake vault, 1000 PBKDF2 rounds, not the app\'s), holder opened, until the first published models; the contacts the gestures go to were reopened before)',
+    '  measured: the second opening of A on its closed databases; the first, on the same holder, was not measured (it does a codec migration, on rows the copy of the one value)',
     `  done     ${ms(op.ms)}, longest block ${ms(op.block)}; until rest ${ms(op.restMs)}`,
     `  store.commit.chars until done ${op.atDone.counts['store.commit.chars'] ?? 0}, until rest ${op.atRest.counts['store.commit.chars'] ?? 0}`,
     ...breakdownText(op.atDone).map((l) => `  until done ${l}`),
