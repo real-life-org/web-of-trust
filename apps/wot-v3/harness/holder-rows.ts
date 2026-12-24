@@ -236,29 +236,33 @@ async function convert(at: HolderOpening, records: RecordStore): Promise<RowsCon
 /** The `holderOpener` of a session on rows. `keyRange`: IDBKeyRange of the factory the session writes to (the global one when absent);
  *  `onConversion`: what a conversion at an opening did; `seams`: faults of the record store, only for tests. */
 export function holderOnRows(o: { keyRange?: typeof IDBKeyRange; onConversion?(c: RowsConversion): void; seams?: RecordStoreSeams } = {}): HolderOpener {
-  return async (at, ports, opts) => {
-    const name = holderRowsDbName(at.ns)
-    const connect = () => idbRecordStore({ idb: at.idb, keyRange: o.keyRange ?? globalThis.IDBKeyRange, name, sealer: at.sealer, uuid: at.uuid, clock: at.clock, ...(o.seams ? { seams: o.seams } : {}) })
-    let store = connect()
-    try {
-      const found = await rowsState(store)
-      if (found === 'unfinished') {
-        // a record store never goes back to empty: the database is deleted, no other connection has it open
+  return {
+    databaseNames: (ns) => [holderRowsDbName(ns)],
+    namespaceOf: (name) => /^wot-v3-rows-(.+)$/.exec(name)?.[1] ?? null,
+    async open(at, ports, opts) {
+      const name = holderRowsDbName(at.ns)
+      const connect = () => idbRecordStore({ idb: at.idb, keyRange: o.keyRange ?? globalThis.IDBKeyRange, name, sealer: at.sealer, uuid: at.uuid, clock: at.clock, ...(o.seams ? { seams: o.seams } : {}) })
+      let store = connect()
+      try {
+        const found = await rowsState(store)
+        if (found === 'unfinished') {
+          // a record store never goes back to empty: the database is deleted, no other connection has it open
+          store.close()
+          await deleteDb(at.idb, name)
+          store = connect()
+        }
+        if (found !== 'complete') {
+          const c = await convert(at, store)
+          mark(at.perf, 'rows.convert', () => `${c.rows} rows in ${c.commits} commits, ${c.bytes} bytes; codec ${c.codecBefore} → ${c.codecAfter}${found === 'unfinished' ? '; an unfinished conversion was deleted before' : ''}`)
+          o.onConversion?.(c)
+        }
+        // one opening at a time per namespace (host.ts): the opening before this one has ended
+        const holder = await createLogicalHolderOn(counted(store, at.perf, at.owner), ports, opts, { predecessorEnded: true })
+        return { holder: capacityWatched(holder, at.perf), store }
+      } catch (e) {
         store.close()
-        await deleteDb(at.idb, name)
-        store = connect()
+        throw e
       }
-      if (found !== 'complete') {
-        const c = await convert(at, store)
-        mark(at.perf, 'rows.convert', () => `${c.rows} rows in ${c.commits} commits, ${c.bytes} bytes; codec ${c.codecBefore} → ${c.codecAfter}${found === 'unfinished' ? '; an unfinished conversion was deleted before' : ''}`)
-        o.onConversion?.(c)
-      }
-      // one opening at a time per namespace (host.ts): the opening before this one has ended
-      const holder = await createLogicalHolderOn(counted(store, at.perf, at.owner), ports, opts, { predecessorEnded: true })
-      return { holder: capacityWatched(holder, at.perf), store }
-    } catch (e) {
-      store.close()
-      throw e
-    }
+    },
   }
 }

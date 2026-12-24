@@ -260,8 +260,16 @@ export interface HolderOpening {
   /** the holder call a store call runs in */
   readonly owner: () => string
 }
-/** Opens the holder of a session on another store than the one value: the holder, and the close of its store. */
-export type HolderOpener = (at: HolderOpening, ports: HolderPorts, opts: HolderOptions) => Promise<{ readonly holder: Holder; readonly store: { close(): void } }>
+/** Opens the holder of a session on another store than the one value, in databases of its own. The host counts
+ *  these among the databases of the namespace (HolderHost.databaseNames, namespaceOf): a delete removes them. */
+export interface HolderOpener {
+  /** the holder, and the close of its store */
+  open(at: HolderOpening, ports: HolderPorts, opts: HolderOptions): Promise<{ readonly holder: Holder; readonly store: { close(): void } }>
+  /** every database it writes for `ns`, beside the session's own two; its names hold `ns` */
+  databaseNames(ns: string): readonly string[]
+  /** the namespace of one of its database names, or null for any other name */
+  namespaceOf(databaseName: string): string | null
+}
 
 /** The holder's store of an opening and the holder on it: the one place that chooses between the one value
  *  (store-idb.ts) and the store of a `holderOpener` handed in. The store closes after the holder did
@@ -283,7 +291,7 @@ function holderStoreOf(deps: SessionDeps, sealer: Sealer, seal: { sealed: boolea
   let closed = false
   return {
     async open(ports, opts) {
-      const r = await holderOpener({ idb: deps.idb, ns: deps.ns, oneValueName: holderDbName(deps.ns), sealer, uuid: () => deps.entropy.uuid(), clock: deps.clock, ...probe, owner: () => `in ${owner.of() ?? 'no holder call'}` }, ports, opts)
+      const r = await holderOpener.open({ idb: deps.idb, ns: deps.ns, oneValueName: holderDbName(deps.ns), sealer, uuid: () => deps.entropy.uuid(), clock: deps.clock, ...probe, owner: () => `in ${owner.of() ?? 'no holder call'}` }, ports, opts)
       opened = r.store
       if (closed) r.store.close()
       return r.holder

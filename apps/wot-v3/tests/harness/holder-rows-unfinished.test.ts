@@ -57,7 +57,7 @@ async function device() {
   one.close()
   const conversions: RowsConversion[] = []
   const open = (seams?: RecordStoreSeams) =>
-    holderOnRows({ keyRange: IDBKeyRange as unknown as typeof globalThis.IDBKeyRange, onConversion: (c) => void conversions.push(c), ...(seams ? { seams } : {}) })(
+    holderOnRows({ keyRange: IDBKeyRange as unknown as typeof globalThis.IDBKeyRange, onConversion: (c) => void conversions.push(c), ...(seams ? { seams } : {}) }).open(
       { idb, ns: NS, oneValueName: holderDbName(NS), sealer, uuid, clock: virtualClock(0, 'UTC'), owner: () => 'in a test' },
       { keys: keysFromRootIkm(new Uint8Array(64).fill(3)) },
       {},

@@ -41,7 +41,8 @@ export interface RltpHostDeps {
   readonly lifecycle?: { onState(cb: (s: 'active' | 'background') => void): () => void; current?(): 'active' | 'background' }
   /** the measuring probe of the harness (perf.ts), handed to every session */
   readonly perf?: PerfProbe
-  /** the harness only: handed to every session (SessionDeps.holderOpener) */
+  /** the harness only: handed to every session (SessionDeps.holderOpener); its databases count among those of
+   *  the namespace */
   readonly holderOpener?: HolderOpener
   /** the current session's models, null when no session is current (stores to LOADING, S5) */
   publish(models: ReadModels | null): void
@@ -257,10 +258,10 @@ export function rltpHolderHost(deps: RltpHostDeps): HolderHost & { current(): Se
 
   return {
     current: () => current?.session ?? null,
-    databaseNames: (ns) => [holderDbName(ns), appDbName(ns)],
+    databaseNames: (ns) => [holderDbName(ns), appDbName(ns), ...(deps.holderOpener?.databaseNames(ns) ?? [])],
     namespaceOf(name) {
       const m = /^wot-v3-(?:holder|app)-(.+)$/.exec(name)
-      return m?.[1] ?? null
+      return m?.[1] ?? deps.holderOpener?.namespaceOf(name) ?? null
     },
     async open(ns, keys, opts) {
       building++
