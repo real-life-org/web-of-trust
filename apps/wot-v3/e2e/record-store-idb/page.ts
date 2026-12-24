@@ -3,8 +3,9 @@
 // fake-indexeddb cannot show (real transaction lifetimes, durability, sizes, timings, other tabs).
 import { recordStoreContract } from '@real-life/trust-protocol/testing'
 import type { RecordChange, RecordCommitResult } from '@real-life/trust-protocol'
-import { checkPages, LOCK, stock, strictAssert } from '../../tests/rltp/record-store-idb.driver'
+import { checkPages, LOCK, realClock, stock, strictAssert } from '../../tests/rltp/record-store-idb.driver'
 import { idbRecordStore } from '../../src/adapters/rltp/record-store-idb'
+import { AHEAD_BYTES, type AheadState } from '../../src/adapters/rltp/record-read-ahead'
 import { createSealer } from '../../src/adapters/rltp/sealed'
 
 interface CaseResult {
@@ -90,10 +91,44 @@ async function pagesAbort() {
   return { writes, out }
 }
 
+/** a stock of three times what a read-ahead may hold, walked by a consumer that pauses, and one that does not: every
+ *  row, and the most that was held */
+async function aheadBound() {
+  const s = await stock(indexedDB, IDBKeyRange)
+  const states: AheadState[] = []
+  const a = s.connect({ ahead: (x) => void states.push(x) })
+  const n = 2000
+  const value = (i: number) => String(i % 10).repeat(13_000)
+  let v: string | null = null
+  for (let i = 0; i < n; i += 250) {
+    const put = Array.from({ length: 250 }, (_, k) => ({ key: cKey(i + k), value: value(i + k) }))
+    v = unwrap(await a.commit(v, v === null ? { kind: 'create', head: 'h', lock: LOCK, put } : { kind: 'write', head: 'h', put }))
+  }
+  const out: { pause: number; right: number; bytes: number; opened: number }[] = []
+  for (const pause of [0, 100]) {
+    states.length = 0
+    let right = 0
+    let after: string | undefined
+    for (let i = 0; ; ) {
+      const r = await a.scan(after === undefined ? { from: 'c/', to: 'c0', limit: 100 } : { from: 'c/', to: 'c0', after, limit: 100 }, v as string)
+      if (!r.ok) throw new Error('conflict')
+      for (const x of r.rows) {
+        if (x.key === cKey(i) && x.value === value(i)) right++
+        i++
+      }
+      if (!r.more) break
+      after = r.rows[r.rows.length - 1]!.key
+      if (pause > 0) await new Promise((ok) => setTimeout(ok, pause))
+    }
+    out.push({ pause, right, bytes: Math.max(...states.map((x) => x.bytes)), opened: Math.max(...states.map((x) => x.opened)) })
+  }
+  return { n, bound: AHEAD_BYTES, out }
+}
+
 // --- smoke on one database shared by every page of the origin -----------------------------------
 const NAME = 'wot-v3-holder-smoke'
 const sealer = createSealer(new Uint8Array(32).fill(9))
-const store = async () => idbRecordStore({ idb: indexedDB, keyRange: IDBKeyRange, name: NAME, sealer: await sealer, uuid: () => crypto.randomUUID() })
+const store = async () => idbRecordStore({ idb: indexedDB, keyRange: IDBKeyRange, name: NAME, sealer: await sealer, uuid: () => crypto.randomUUID(), clock: realClock })
 const timed = async <T>(f: () => Promise<T>): Promise<{ ms: number; value: T }> => {
   const t0 = performance.now()
   const value = await f()
@@ -151,6 +186,39 @@ const smoke = {
       after = r.rows[r.rows.length - 1]!.key
     }
     return { conflict: false, count, pages, ordered }
+  },
+  /** `rows` rows of 1,000 characters under `prefix`, all with the value `tag`, in one commit */
+  async fill(token: string, prefix: string, rows: number, tag: string) {
+    const s = await store()
+    return unwrap(await s.commit(token, { kind: 'write', head: `h-${tag}`, put: Array.from({ length: rows }, (_, i) => ({ key: key(prefix, i), value: tag.repeat(1000) })) }))
+  },
+  /** One load of everything under `prefix` at `token`, a scan after another, `pause` ms between two: per scan when it
+   *  was called and answered (the clock all tabs share), and the letters its values begin with, or 'conflict'. */
+  async walk(prefix: string, token: string, pause: number) {
+    let ahead = 0
+    const s = idbRecordStore({ idb: indexedDB, keyRange: IDBKeyRange, name: NAME, sealer: await sealer, uuid: () => crypto.randomUUID(), clock: realClock, seams: { ahead: () => void ahead++ } })
+    const clock = () => performance.timeOrigin + performance.now()
+    const out: { called: number; answered: number; got: string; rows: number }[] = []
+    let after: string | undefined
+    for (;;) {
+      const called = clock()
+      const r = await s.scan(after === undefined ? { from: `${prefix}/`, to: `${prefix}0`, limit: 100 } : { from: `${prefix}/`, to: `${prefix}0`, after, limit: 100 }, token)
+      const answered = clock()
+      out.push({ called, answered, got: r.ok ? [...new Set(r.rows.map((x) => x.value[0]))].join('') : 'conflict', rows: r.ok ? r.rows.length : 0 })
+      if (!r.ok || !r.more) break
+      after = r.rows[r.rows.length - 1]!.key
+      if (pause > 0) await new Promise((ok) => setTimeout(ok, pause))
+    }
+    s.close()
+    return { scans: out, ahead }
+  },
+  /** a small commit `delay` ms from now, and when its end was known here */
+  async commitAfter(token: string, prefix: string, delay: number) {
+    const s = await store()
+    await new Promise((ok) => setTimeout(ok, delay))
+    // a row of every answer of the load
+    const version = unwrap(await s.commit(token, { kind: 'write', head: 'h-late', put: Array.from({ length: 19 }, (_, i) => ({ key: key(prefix, i * 100 + 50), value: 'B'.repeat(1000) })) }))
+    return { version, ended: performance.timeOrigin + performance.now() }
   },
   async commitOn(token: string, tag: string) {
     const s = await store()
@@ -211,5 +279,5 @@ const smoke = {
   },
 }
 
-Object.assign(globalThis, { runContract, pagesStress, pagesAbort, smoke })
+Object.assign(globalThis, { runContract, pagesStress, pagesAbort, aheadBound, smoke })
 document.title = 'ready'

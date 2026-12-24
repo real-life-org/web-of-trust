@@ -255,6 +255,7 @@ export interface HolderOpening {
   readonly oneValueName: string
   readonly sealer: Sealer
   readonly uuid: () => string
+  readonly clock: ClockPort
   readonly perf?: PerfProbe
   /** the holder call a store call runs in */
   readonly owner: () => string
@@ -282,7 +283,7 @@ function holderStoreOf(deps: SessionDeps, sealer: Sealer, seal: { sealed: boolea
   let closed = false
   return {
     async open(ports, opts) {
-      const r = await holderOpener({ idb: deps.idb, ns: deps.ns, oneValueName: holderDbName(deps.ns), sealer, uuid: () => deps.entropy.uuid(), ...probe, owner: () => `in ${owner.of() ?? 'no holder call'}` }, ports, opts)
+      const r = await holderOpener({ idb: deps.idb, ns: deps.ns, oneValueName: holderDbName(deps.ns), sealer, uuid: () => deps.entropy.uuid(), clock: deps.clock, ...probe, owner: () => `in ${owner.of() ?? 'no holder call'}` }, ports, opts)
       opened = r.store
       if (closed) r.store.close()
       return r.holder

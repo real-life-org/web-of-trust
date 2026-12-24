@@ -14,6 +14,7 @@ import type { RecordStock } from '@real-life/trust-protocol/testing'
 import type { Store } from '@real-life/trust-protocol'
 import { idbRecordStore, LAYOUT, type RecordStoreSeams } from '../../src/adapters/rltp/record-store-idb'
 import { decodePage, isLarge, isResting, pack, PAGE_FILL, PAGE_TARGET, ROW_ALONE, rowSize, WINDOW, type PageRow } from '../../src/adapters/rltp/record-pages'
+import type { ClockPort } from '../../src/platform/ports'
 import { idbHolderStore } from '../../src/adapters/rltp/store-idb'
 import { createSealer, type SealedBlob } from '../../src/adapters/rltp/sealed'
 
@@ -21,6 +22,15 @@ const dek = new Uint8Array(32).fill(9)
 const sealerP = createSealer(dek)
 let n = 0
 export const LOCK = '{"lock":"wot-v3 record store test"}'
+
+/** the time of the machine: for the browser run, and where no test asks about time */
+export const realClock: Pick<ClockPort, 'now' | 'setTimer'> = {
+  now: () => Date.now(),
+  setTimer(at, cb) {
+    const t = setTimeout(cb, Math.max(0, at - Date.now()))
+    return () => clearTimeout(t)
+  },
+}
 
 type Fault = { end: 'failed' } | { end: 'unknown'; written: boolean } | { end: 'abort'; after: number } | { end: 'full' }
 type Hold = { reached: Promise<void>; release(): void }
@@ -76,7 +86,7 @@ export async function stock(idb: IDBFactory, keyRange: typeof IDBKeyRange, name 
       }
     },
   }
-  const connect = (s: RecordStoreSeams | undefined = seams) => idbRecordStore({ idb, keyRange, name, sealer, uuid: () => crypto.randomUUID(), seams: s })
+  const connect = (s: RecordStoreSeams | undefined = seams, clock = realClock) => idbRecordStore({ idb, keyRange, name, sealer, uuid: () => crypto.randomUUID(), clock, seams: s })
   const oldPort = (): Store & { close(): void } => idbHolderStore({ idb, name, sealer, uuid: () => crypto.randomUUID(), seal: { sealed: false } })
   const raw = async <T>(fn: (os: IDBObjectStore) => IDBRequest<T> | void): Promise<T | undefined> => {
     const d = await new Promise<IDBDatabase>((ok, no) => {

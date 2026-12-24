@@ -49,8 +49,11 @@
 //
 // One transaction per read call. A read takes the head records and its pages in one readonly transaction (with
 // `version`, the token read there is compared there); a scan reads pages by getAll/getAllKeys in chunks and stops
-// at the limit or at 4 MiB, never the whole store. No memory of pages is kept between calls: every call finds its
-// pages by their keys in its own transaction, so there is nothing a foreign write could make stale.
+// at the limit or at 4 MiB, never the whole store. No memory of pages is kept between calls, with one exception: the
+// read-ahead of a consumer that walks the stock scan by scan (record-read-ahead.ts). What it holds is answered only
+// under the token of its transaction, and only when a transaction begun within the call reads that token again; the
+// argument stands at `scanAhead`. Every other call finds its pages by their keys in its own transaction, so there is
+// nothing a foreign write could make stale.
 //
 // A commit prepares first (WebCrypto cannot run inside a transaction): it reads in readonly transactions what it
 // stands on, the head records, the pages its keys fall in and, where a page lost something, neighbours it may
@@ -86,9 +89,11 @@ import {
   type RecordScanResult,
   type RecordStore,
 } from '@real-life/trust-protocol'
+import type { ClockPort } from '../../platform/ports'
 import { openDb, req } from './idb'
 import type { SealedBlob, Sealer } from './sealed'
 import { changePages, decodePage, encodePage, ROW_FRAME, type Near, type Page, type PageRow } from './record-pages'
+import { AHEAD_PAGES, readAhead, type AheadState, type Answer, type ReadAhead } from './record-read-ahead'
 
 const OS = 'holder'
 const OLD = 'state'
@@ -104,6 +109,10 @@ const oldRows = (K: typeof IDBKeyRange): IDBKeyRange => K.bound(['r'], ['r', []]
 /** pages a scan reads per getAll/getAllKeys pair; the smaller for a scan of few rows */
 const SCAN_CHUNK = 16
 const SCAN_CHUNK_FEW = 2
+/** a scan of at most this many rows is a short one: it reads few pages at a time, and nothing is read ahead for it */
+const FEW_ROWS = 32
+/** a read-ahead no scan came for in this time is let go */
+export const AHEAD_IDLE_MS = 2000
 
 interface OldRec {
   readonly version: string
@@ -268,6 +277,8 @@ export interface RecordStoreSeams {
   /** before each write of a commit and once after the last; `true`: the hook ended the transaction
    *  (aborted it), issue nothing more */
   atWrite?(at: CommitAt): boolean | void
+  /** what the read-ahead holds, at every change */
+  ahead?(s: AheadState): void
 }
 
 export interface IdbRecordStore extends RecordStore {
@@ -276,9 +287,9 @@ export interface IdbRecordStore extends RecordStore {
 
 /** `idb` and `keyRange` the factory and its key ranges (the browser's, or fake-indexeddb's in tests);
  *  `name` the holder database (the same as store-idb.ts's); `sealer` the DEK's sealer; `uuid` fresh
- *  tokens; `seams` only for tests. */
-export function idbRecordStore(opts: { idb: IDBFactory; keyRange: typeof IDBKeyRange; name: string; sealer: Sealer; uuid: () => string; seams?: RecordStoreSeams }): IdbRecordStore {
-  const { name, sealer, seams, keyRange: K } = opts
+ *  tokens; `clock` the device clock, for letting go of a read-ahead no scan comes for; `seams` only for tests. */
+export function idbRecordStore(opts: { idb: IDBFactory; keyRange: typeof IDBKeyRange; name: string; sealer: Sealer; uuid: () => string; clock: Pick<ClockPort, 'now' | 'setTimer'>; seams?: RecordStoreSeams }): IdbRecordStore {
+  const { name, sealer, clock, seams, keyRange: K } = opts
   const sealPrefix = 'v'
   const aad = (what: string, id: string): string => `${LAYOUT}\u0000${name}\u0000${what}\u0000${id}`
   const seal = (what: 'head' | 'progress', id: string, text: string): Promise<SealedBlob> => sealer.sealText(aad(what, id), sealPrefix + text)
@@ -300,6 +311,7 @@ export function idbRecordStore(opts: { idb: IDBFactory; keyRange: typeof IDBKeyR
   const retire = () => {
     if (closed) return
     closed = true
+    letAheadGo()
     for (const f of [...onLost]) f()
     void db
       ?.then((d) => {
@@ -439,11 +451,161 @@ export function idbRecordStore(opts: { idb: IDBFactory; keyRange: typeof IDBKeyR
     }
   }
 
+  type Scan = ReturnType<typeof recordScanRequest>['range']
+  /** where a scan begins: at `from`, or after a key at or past it */
+  const lowerOf = (q: Scan): { readonly key: RecordKey; readonly onward: boolean } =>
+    q.after !== undefined && q.after >= q.from ? { key: q.after, onward: true } : { key: q.from, onward: false }
+
+  /** the answer of a scan from the rows of its pages in key order: which of them belong to it and where it ends */
+  const answerOf = (q: Scan): Answer<Extract<RecordScanResult, { ok: true }>> => {
+    const { key: lower, onward } = lowerOf(q)
+    const rows: RecordRow[] = []
+    let bytes = 0
+    let more = false
+    return {
+      take(r) {
+        if (onward ? r.key <= lower : r.key < lower) return 'next'
+        if (q.to !== undefined && r.key >= q.to) return 'done'
+        const size = r.key.length + r.bytes
+        // the answer ends at its limit or before the row that would take it over pageBytes (the first row always)
+        if (rows.length === q.limit || (rows.length > 0 && bytes + size > RECORD_LIMITS.pageBytes)) {
+          more = true
+          return 'done'
+        }
+        rows.push({ key: r.key, value: r.value })
+        bytes += size
+        return 'next'
+      },
+      result: () => ({ ok: true, rows, more }),
+    }
+  }
+
+  // --- the read-ahead ---------------------------------------------------------------------------------
+  // When. A consumer that walks the stock shows it with its second scan: the same range and token, `after` the last
+  // key of the answer before, which said `more`. That scan starts the read-ahead, over the rest of its own range. Not
+  // the first scan, whatever its bounds: a loop that clears a stock scans the front of it each time and commits, and
+  // looks the same until then. Not a scan without `version`, which promises no one stock over several calls; and not
+  // a short one. There is one read-ahead at a time.
+  //
+  // Let go: by a scan that does not go on where the last answer ended, by any own commit (before it does anything,
+  // and at its end), by an error, by closing, and after AHEAD_IDLE_MS without a scan.
+
+  /** Where a walk through the stock stands: the scan that goes on from here is the one with `after` = `last`. Taken
+   *  by the call that goes on, so two calls never answer from one read-ahead. */
+  interface Walk {
+    readonly version: string
+    readonly from: RecordKey
+    readonly to: RecordKey | undefined
+    readonly last: RecordKey
+    readonly ahead: ReadAhead | null
+  }
+  let walk: Walk | null = null
+  /** the one read-ahead there is, taken by a call or waiting in `walk` */
+  let ahead: ReadAhead | null = null
+  /** takes back the timer of a read-ahead waiting in `walk` */
+  let awake: () => void = () => undefined
+  /** counts what ends every walk: own commits and closing */
+  let ends = 0
+  const letAheadGo = () => {
+    ends++
+    walk = null
+    awake()
+    ahead?.drop()
+    ahead = null
+  }
+  const leave = (a: ReadAhead | null) => {
+    a?.drop()
+    if (ahead === a) ahead = null
+  }
+
   const scan = async (range: RecordScanRange, version?: string): Promise<RecordScanResult> => {
     ensureOpen()
     const { range: q, version: v } = recordScanRequest(range, version)
-    const onward = q.after !== undefined && q.after >= q.from
-    const lower = onward ? (q.after as string) : q.from
+    const since = ends
+    const on = walk
+    walk = null
+    awake()
+    const goesOn = on !== null && on.version === v && on.from === q.from && on.to === q.to && on.last === q.after && q.limit > FEW_ROWS
+    if (!goesOn) leave(on?.ahead ?? null)
+    let mine = goesOn ? on.ahead : null
+    try {
+      let r: RecordScanResult | null = null
+      if (goesOn && (mine !== null || ahead === null)) {
+        const first = mine === null
+        mine ??= ahead = readAhead<PageRec>({ open: (low, high, rec) => openPage(pageOf(low, high, rec)), watch: seams?.ahead?.bind(seams) })
+        r = await scanAhead(q, on.version, mine, first)
+        if (r === null || !r.ok || !r.more) {
+          leave(mine)
+          mine = null
+        }
+      }
+      // what the read-ahead could not answer, whatever the reason, is read here, and what is wrong is found here
+      r ??= await scanPages(q, v)
+      if (r.ok && r.more && v !== undefined && q.limit > FEW_ROWS && since === ends && walk === null) {
+        walk = { version: v, from: q.from, to: q.to, last: (r.rows[r.rows.length - 1] as RecordRow).key, ahead: mine }
+        if (mine !== null) awake = clock.setTimer(clock.now() + AHEAD_IDLE_MS, letAheadGo)
+      } else leave(mine)
+      return r
+    } catch (e) {
+      leave(mine)
+      throw e
+    }
+  }
+
+  /**
+   * The answer of a scan from the read-ahead `a`, under the token `v`; null when `a` cannot give it.
+   *
+   * Why it is an answer the port promises. The port wants of a scan with `version` that its rows are those of one
+   * complete stock, the one of some moment during the call, and a conflict unless that stock is at `version`.
+   *   - One stock, and at `v`: every page of `a` was read in one readonly transaction in which the head records were
+   *     read too and gave the token `v` (`first`, below). A readonly transaction sees one state throughout, whatever
+   *     others commit.
+   *   - The stock of a moment during the call: the first scan creates that transaction itself, within its call. Every
+   *     later scan reads the token again in a readonly transaction created within its own call (`tokenNow`), as any
+   *     scan does, and answers only if it is `v`. A token is written once and never comes back, and every commit, of
+   *     this connection or another, and every write of the old port writes a new one. So the same token read later
+   *     says that no commit has ended between the two transactions, and the rows of the first are those the second
+   *     would have read.
+   * So it is no weaker than the check of a scan that reads its own pages: that check too says what the stock was at a
+   * moment within the call, and a commit after it, before the answer reaches the caller, is not seen by either. Where
+   * it ends: at the first own check that gives another token (`conflict`), and with it goes everything held. Nothing
+   * rests on the first transaction being still open: it may have ended, and a commit of another tab may have ended
+   * before this call, which then finds its token. Nor is anything taken from the order in which events of different
+   * transactions or tabs arrive. Not seen, as by a scan of its own: records changed without a new token, which no
+   * writer of this store does; for pages still held it is noticed later here than there.
+   */
+  const scanAhead = async (q: Scan, v: string, a: ReadAhead, first: boolean): Promise<RecordScanResult | null> => {
+    const answer = () => a.answer(answerOf(q))
+    if (!first) {
+      // side by side: the check waits for reads asked for before it, the answer for pages
+      const [token, r] = await Promise.all([tokenNow(), answer()])
+      return token === v ? r : { ok: false, reason: 'conflict' }
+    }
+    const { f, got } = await readTx('read', async (os, st) => {
+      if (st.token !== v) return 'conflict'
+      const { key: lower } = lowerOf(q)
+      if (!hasPages(st) || (q.to !== undefined && lower >= q.to)) return null
+      const low = await lowAt(os, lower)
+      if (low === null) return null
+      const lows = (await req(os.getAllKeys(K.bound(PAGE(low), q.to === undefined ? ['p', []] : PAGE(q.to), false, true), AHEAD_PAGES + 1))).map(lowOf)
+      const whole = lows.length <= AHEAD_PAGES
+      const end = whole ? await lowAfter(os, lows[lows.length - 1] as string) : (lows.pop() as string)
+      if (a.dropped) return null
+      a.start({ os, keyOf: PAGE, range: (from, to) => K.bound(PAGE(from), PAGE(to)), lows, end, whole })
+      return 'started'
+    })
+    const [, r] = await Promise.all([openFrame(f, false), got === 'started' ? answer() : null])
+    return got === 'conflict' ? { ok: false, reason: 'conflict' } : r
+  }
+  /** the token of the stock, from a transaction of its own, everything a scan checks beside its pages checked */
+  const tokenNow = async (): Promise<string | null> => {
+    const { f, st } = await readTx('read', async () => undefined)
+    await openFrame(f, false)
+    return st.token
+  }
+
+  const scanPages = async (q: Scan, v: string | undefined): Promise<RecordScanResult> => {
+    const { key: lower } = lowerOf(q)
     const { f, got } = await readTx('read', async (os, st) => {
       if (v !== undefined && st.token !== v) return null
       const pages: Page<StoredPage>[] = []
@@ -452,7 +614,7 @@ export function idbRecordStore(opts: { idb: IDBFactory; keyRange: typeof IDBKeyR
       if (first === null) return NO_FIRST
       // Whole pages, until those after the first hold one row more than the limit, or more than a scan may carry:
       // of the first page alone it is not known how many of its rows lie in the range
-      const chunk = q.limit <= 32 ? SCAN_CHUNK_FEW : SCAN_CHUNK
+      const chunk = q.limit <= FEW_ROWS ? SCAN_CHUNK_FEW : SCAN_CHUNK
       const upper = q.to === undefined ? ['p', []] : PAGE(q.to)
       const read: StoredPage[] = []
       let n = 0
@@ -478,19 +640,9 @@ export function idbRecordStore(opts: { idb: IDBFactory; keyRange: typeof IDBKeyR
     await openFrame(f, false)
     if (got === null) return { ok: false, reason: 'conflict' }
     if (typeof got === 'string') throw damaged(got)
-    const rows: RecordRow[] = []
-    let bytes = 0
-    for (const r of (await Promise.all(got.map(openPage))).flat()) {
-      if (onward ? r.key <= lower : r.key < lower) continue
-      if (q.to !== undefined && r.key >= q.to) break
-      const size = r.key.length + r.bytes
-      // the page of the answer ends at its limit or before the row that would take it over pageBytes (the first
-      // row always)
-      if (rows.length === q.limit || (rows.length > 0 && bytes + size > RECORD_LIMITS.pageBytes)) return { ok: true, rows, more: true }
-      rows.push({ key: r.key, value: r.value })
-      bytes += size
-    }
-    return { ok: true, rows, more: false }
+    const answer = answerOf(q)
+    for (const r of (await Promise.all(got.map(openPage))).flat()) if (answer.take(r) === 'done') break
+    return answer.result()
   }
 
   type Ids = { readonly version: string; readonly lock: string; readonly meta: string }
@@ -519,6 +671,8 @@ export function idbRecordStore(opts: { idb: IDBFactory; keyRange: typeof IDBKeyR
     ensureOpen()
     // copied and checked before the first wait
     const q = recordCommitRequest(expected, change)
+    // nothing read before it is answered after it, and its transaction waits for no read-ahead
+    letAheadGo()
     const ids: Ids = { version: opts.uuid(), lock: opts.uuid(), meta: opts.uuid() }
     try {
       const [blobs, plan] = await Promise.all([sealFrame(q, ids), prepare(q)])
@@ -530,6 +684,8 @@ export function idbRecordStore(opts: { idb: IDBFactory; keyRange: typeof IDBKeyR
       if (e instanceof RecordStoreError || e instanceof TypeError) throw e
       // nothing was written: sealing, opening the database or the transaction itself failed first
       throw new RecordStoreError('failed', 'record store: the commit failed before its transaction', { cause: e })
+    } finally {
+      letAheadGo()
     }
   }
 

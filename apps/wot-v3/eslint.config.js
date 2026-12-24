@@ -110,7 +110,7 @@ export default defineConfig([
     // the record store's tests run the library's own contract suite (`recordStoreContract`, from the
     // testing entry, which src/ may not import) against the adapter, in vitest and in Chromium: the
     // adapter's contract is with the library's port and suite
-    files: ['tests/rltp/record-store-idb.*', 'tests/rltp/record-pages.test.ts', 'e2e/record-store-idb/**'],
+    files: ['tests/rltp/record-store-idb.*', 'tests/rltp/record-pages.test.ts', 'tests/rltp/record-read-ahead.test.ts', 'e2e/record-store-idb/**'],
     rules: {
       'no-restricted-imports': [
         'error',

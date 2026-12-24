@@ -208,7 +208,7 @@ async function convert(at: HolderOpening, records: RecordStore): Promise<RowsCon
  *  `onConversion`: what a conversion at an opening did. */
 export function holderOnRows(o: { keyRange?: typeof IDBKeyRange; onConversion?(c: RowsConversion): void } = {}): HolderOpener {
   return async (at, ports, opts) => {
-    const store = idbRecordStore({ idb: at.idb, keyRange: o.keyRange ?? globalThis.IDBKeyRange, name: holderRowsDbName(at.ns), sealer: at.sealer, uuid: at.uuid })
+    const store = idbRecordStore({ idb: at.idb, keyRange: o.keyRange ?? globalThis.IDBKeyRange, name: holderRowsDbName(at.ns), sealer: at.sealer, uuid: at.uuid, clock: at.clock })
     try {
       const c = await convert(at, store)
       if (c) {

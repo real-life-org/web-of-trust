@@ -121,6 +121,50 @@ test('smoke: pages, a compare-and-swap across two tabs, reload, 2,000 rows and 4
   console.log(`a 1 KiB readwrite transaction, median of 30: relaxed ${dur.relaxed} ms, strict ${dur.strict} ms, default ${dur.default} ms`)
 })
 
+test('the read-ahead: a stock three times its bound, walked with and without pauses', async ({ context }) => {
+  test.setTimeout(600_000)
+  await serve(context)
+  const page = await open(context)
+  type Fn = { aheadBound(): Promise<{ n: number; bound: number; out: { pause: number; right: number; bytes: number; opened: number }[] }> }
+  const r = await page.evaluate(() => (globalThis as unknown as Fn).aheadBound())
+  for (const x of r.out) {
+    console.log(`pause ${x.pause} ms: ${x.right} rows right, at most ${x.bytes} bytes counted, ${x.opened} pages open`)
+    expect(x.right).toBe(r.n)
+    expect(x.bytes).toBeLessThanOrEqual(r.bound)
+  }
+  // the pause lets the read-ahead reach its bound
+  expect(r.out[1]!.bytes).toBeGreaterThan(r.bound / 2)
+})
+
+test('a second tab commits during a full load: every scan answers the old stock or conflicts, and conflicts once that commit had ended before it was called', async ({ context }) => {
+  test.setTimeout(600_000)
+  await serve(context)
+  const [p1, p2] = [await open(context), await open(context)]
+  let token = (await call<{ value: string }>(p1, 'create')).value
+  const seen = { before: 0, conflict: 0, whole: 0 }
+  for (const pause of [0, 5])
+    for (const delay of [0, 2, 5, 8, 12, 16, 20, 25, 30, 40, 60, 90]) {
+      token = await call<string>(p1, 'fill', token, 'w', 1900, 'A')
+      const [walk, late] = await Promise.all([
+        call<{ scans: { called: number; answered: number; got: string; rows: number }[]; ahead: number }>(p1, 'walk', 'w', token, pause),
+        call<{ version: string; ended: number }>(p2, 'commitAfter', token, 'w', delay),
+      ])
+      token = late.version
+      for (const [i, s] of walk.scans.entries()) {
+        expect(['A', 'conflict'], `delay ${delay}, scan ${i}`).toContain(s.got)
+        if (s.got === 'A') expect(s.rows).toBe(100)
+        // the clocks of two tabs are one clock to a fraction of a millisecond
+        if (s.called > late.ended + 1) expect(s.got, `delay ${delay}, scan ${i}, called ${s.called - late.ended} ms after the commit`).toBe('conflict')
+      }
+      const last = walk.scans[walk.scans.length - 1]!
+      if (last.got !== 'conflict') seen.whole++
+      else if (walk.ahead > 0) seen.conflict++
+      else seen.before++
+    }
+  console.log(`loads ended whole ${seen.whole}, in a conflict with a read-ahead under way ${seen.conflict}, before one began ${seen.before}`)
+  expect(seen.conflict).toBeGreaterThan(3)
+})
+
 test('a tab that crashes during a 4 MiB commit: a new tab reads the stock before it or after it, never a part', async ({ context }) => {
   test.setTimeout(600_000)
   await serve(context)
