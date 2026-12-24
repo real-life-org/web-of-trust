@@ -315,13 +315,15 @@ const published = (s: { get(): { status: string }; subscribe(cb: () => void): ()
 
 /** A reopened on its databases, as the app starts cold: a new port on its simulated device, the runtime
  *  booted, the vault opened, the holder opened, until the first published models (`done`); then until the
- *  phones came to rest (`rest`). The probe counts from the reopening on. */
-async function coldOpen(w: World, o: Options, existing: { device: FakeDevice; entropyUsed: EntropyUsed }, idb: IDBFactory, holderOpener?: HolderOpener): Promise<{ A: LoopbackDevice; open: ColdOpen }> {
+ *  phones came to rest (`rest`). The probe counts from the reopening on. The A made is told to `track` before
+ *  anything else is waited for: a failure from here on leaves no A open that the cleanup does not know. */
+async function coldOpen(w: World, o: Options, existing: { device: FakeDevice; entropyUsed: EntropyUsed }, idb: IDBFactory, track: (A: LoopbackDevice) => void, holderOpener?: HolderOpener): Promise<{ A: LoopbackDevice; open: ColdOpen }> {
   w.probe.reset()
   w.probe.mark('open.start')
   const start = performance.now()
   const r = await timed(async () => {
     const A = await w.make('A', LOOPBACK_PHRASES[0], SEED_A, { measured: { exclusive: o.memoryReads, ...(holderOpener ? { holderOpener } : {}) }, existing, idb })
+    track(A)
     await published(A.port.stores.contacts)
     return A
   })
@@ -344,22 +346,19 @@ async function measuredOpen(
 ): Promise<{ A: LoopbackDevice; open: ColdOpen; holder: 'one' | 'rows'; source: string[] }> {
   if (o.holder !== 'rows') {
     progress('cold open of A')
-    const opened = await coldOpen(w, o, existing, idb)
-    track(opened.A)
+    const opened = await coldOpen(w, o, existing, idb, track)
     return { ...opened, holder: 'one', source: [] }
   }
   const copies: RowsConversion[] = []
   const opener = holderOnRows({ keyRange: idb instanceof FakeIDBFactory ? (FakeIDBKeyRange as unknown as typeof IDBKeyRange) : globalThis.IDBKeyRange, onConversion: (c) => void copies.push(c) })
   progress('copying the one value of A into rows')
-  const first = (await coldOpen(w, o, existing, idb, opener)).A
-  track(first)
+  const first = (await coldOpen(w, o, existing, idb, track, opener)).A
   await first.port.runtime.lock('user')
   await w.settle()
   w.retire(first)
   progress('cold open of A on rows')
   // on from where the first opening left the device's entropy: no value is drawn twice
-  const opened = await coldOpen(w, o, { device: first.device, entropyUsed: first.entropyUsed() }, idb, opener)
-  track(opened.A)
+  const opened = await coldOpen(w, o, { device: first.device, entropyUsed: first.entropyUsed() }, idb, track, opener)
   const [c] = copies
   if (!c || copies.length !== 1) throw new Error(`holder=rows: the one value was copied ${copies.length} times, expected once, before the measured opening`)
   return {
@@ -692,7 +691,7 @@ async function measureGestures(w: World, A: LoopbackDevice, meta: StockMeta, liv
  *  when it was set up (its session closes its databases), then every database under the prefix is
  *  deleted, and leftovers of aborted measurement runs (older prefixes whose run no longer holds its lock).
  *  What the cleanup did is part of the result, a failed deletion included. */
-async function runAndClean(o: Options, view: HTMLElement, progress: (s: string) => void): Promise<{ outcome: Outcome; cleanup: string[] }> {
+export async function runAndClean(o: Options, view: HTMLElement, progress: (s: string) => void): Promise<{ outcome: Outcome; cleanup: string[] }> {
   const scope = o.realIdb ? measureScope(globalThis.indexedDB) : null
   let A: LoopbackDevice | null = null
   const clean = async (): Promise<string[]> => {
