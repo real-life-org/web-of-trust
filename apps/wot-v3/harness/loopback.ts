@@ -181,32 +181,38 @@ export async function loopbackDevice(opts: {
     writer: { acquire: async () => ({ release: () => undefined, exclusive: opts.exclusive === true }) },
   })
   const rt = port.runtime
-  await rt.boot()
-  if (opts.existing) {
-    // the cold start: the identity the vault names as active, unlocked with the harness passphrase
-    const u = await rt.unlock.passphrase(secret(LOOPBACK_PASSPHRASE))
-    if (!u.ok) throw new Error(`loopback: reopening ${opts.id}: the vault did not open (${JSON.stringify(u.error)})`)
-    const o = await rt.unlock.open()
-    if (!o.ok) throw new Error(`loopback: reopening ${opts.id}: the holder did not open (${JSON.stringify(o.error)})`)
-    const ns = device.vault.stores.meta.get('active')
-    if (typeof ns !== 'string') throw new Error(`loopback: reopening ${opts.id}: no active identity`)
-    return { id: opts.id, ns: ns as IdentityNs, port, platform, device, faults, idb, seed: opts.seed, entropyUsed }
+  try {
+    await rt.boot()
+    if (opts.existing) {
+      // the cold start: the identity the vault names as active, unlocked with the harness passphrase
+      const u = await rt.unlock.passphrase(secret(LOOPBACK_PASSPHRASE))
+      if (!u.ok) throw new Error(`loopback: reopening ${opts.id}: the vault did not open (${JSON.stringify(u.error)})`)
+      const o = await rt.unlock.open()
+      if (!o.ok) throw new Error(`loopback: reopening ${opts.id}: the holder did not open (${JSON.stringify(o.error)})`)
+      const ns = device.vault.stores.meta.get('active')
+      if (typeof ns !== 'string') throw new Error(`loopback: reopening ${opts.id}: no active identity`)
+      return { id: opts.id, ns: ns as IdentityNs, port, platform, device, faults, idb, seed: opts.seed, entropyUsed }
+    }
+    const r = await rt.setup.reserve('setup', 'passphrase')
+    if (!r.ok) throw new Error('loopback: reserve')
+    const ns: IdentityNs = r.value.ns
+    const w = await rt.setup.writeVault(ns, {
+      mnemonic: secret(opts.words.split(' ')) as unknown as Secret<Mnemonic>,
+      protection: { mode: 'passphrase', passphrase: secret(LOOPBACK_PASSPHRASE) },
+      profile: { name: opts.name },
+      termsVersion: rt.termsConsent().current,
+    })
+    if (!w.ok) throw new Error('loopback: vault')
+    const i = await rt.setup.initHolder(ns)
+    if (!i.ok) throw new Error('loopback: init')
+    const a = await rt.setup.activate(ns)
+    if (!a.ok) throw new Error('loopback: activate')
+    return { id: opts.id, ns, port, platform, device, faults, idb, seed: opts.seed, entropyUsed }
+  } catch (e) {
+    // no device comes out, so no one else can close what its port has open: its databases would stay held
+    await rt.lock('user').catch(() => undefined)
+    throw e
   }
-  const r = await rt.setup.reserve('setup', 'passphrase')
-  if (!r.ok) throw new Error('loopback: reserve')
-  const ns: IdentityNs = r.value.ns
-  const w = await rt.setup.writeVault(ns, {
-    mnemonic: secret(opts.words.split(' ')) as unknown as Secret<Mnemonic>,
-    protection: { mode: 'passphrase', passphrase: secret(LOOPBACK_PASSPHRASE) },
-    profile: { name: opts.name },
-    termsVersion: rt.termsConsent().current,
-  })
-  if (!w.ok) throw new Error('loopback: vault')
-  const i = await rt.setup.initHolder(ns)
-  if (!i.ok) throw new Error('loopback: init')
-  const a = await rt.setup.activate(ns)
-  if (!a.ok) throw new Error('loopback: activate')
-  return { id: opts.id, ns, port, platform, device, faults, idb, seed: opts.seed, entropyUsed }
 }
 
 /** Two phones meet in the connection ceremony (shared-connect; the phones were made with

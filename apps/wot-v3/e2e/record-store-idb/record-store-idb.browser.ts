@@ -5,8 +5,10 @@
 // (WOT_CHROME_PATH for a local Chromium).
 import { chromium, expect, test, type BrowserContext, type Page } from '@playwright/test'
 import { build } from 'vite'
+import { spawn } from 'node:child_process'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { killRenderersOf, type NamedProcess } from './own-processes'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
 
@@ -165,6 +167,17 @@ test('a second tab commits during a full load: every scan answers the old stock 
   expect(seen.conflict).toBeGreaterThan(3)
 })
 
+// the harness's holder on rows (harness/holder-rows.ts): its recovery once asked the browser to delete the database,
+// which then ran when the last connection closed, on a stock that was complete by then
+for (const [order, opened] of [['second acts first', [false, true]], ['first finishes first', [true, true]]] as const)
+  test(`an opening on rows finds the conversion another one is still at (${order}): what is changed on the complete stock stays`, async ({ context }) => {
+    await serve(context)
+    const page = await open(context)
+    type Fn = { rowsOverlap(order: string): Promise<{ opened: boolean[]; changed: boolean; after: { contacts: number; named: boolean }; conversions: number }> }
+    const r = await page.evaluate((x) => (globalThis as unknown as Fn).rowsOverlap(x), order)
+    expect(r).toEqual({ opened, changed: true, after: { contacts: 1000, named: true }, conversions: 1 })
+  })
+
 /** how long a page may take to crash once told to */
 const CRASH_WITHIN_MS = 10_000
 
@@ -174,47 +187,109 @@ async function killRenderers(context: BrowserContext): Promise<number[]> {
   if (!browser) throw new Error('the context has no browser to ask for its processes')
   const session = await browser.newBrowserCDPSession()
   try {
-    const { processInfo } = (await session.send('SystemInfo.getProcessInfo')) as { processInfo: Array<{ type: string; id: number }> }
-    const pids = processInfo.filter((p) => p.type === 'renderer').map((p) => p.id)
-    if (pids.length === 0) throw new Error('the browser names no renderer process')
-    for (const pid of pids) process.kill(pid, 'SIGKILL')
-    return pids
+    const { processInfo } = (await session.send('SystemInfo.getProcessInfo')) as { processInfo: NamedProcess[] }
+    if (!processInfo.some((p) => p.type === 'renderer')) throw new Error('the browser names no renderer process')
+    return killRenderersOf(processInfo)
   } finally {
     await session.detach().catch(() => undefined)
   }
 }
 
+test('only processes of the own browser are killed', async ({ context }) => {
+  await serve(context)
+  const page = await open(context)
+  const session = await context.browser()!.newBrowserCDPSession()
+  const { processInfo } = (await session.send('SystemInfo.getProcessInfo')) as { processInfo: NamedProcess[] }
+  await session.detach()
+  const other = spawn('sleep', ['60'])
+  try {
+    const browser = processInfo.filter((p) => p.type === 'browser')
+    const [self, alien] = [{ type: 'browser', id: process.ppid }, { type: 'renderer', id: other.pid! }]
+    // the browser's id means something else here, as from another PID namespace
+    expect(() => killRenderersOf([self, ...processInfo.filter((p) => p.type === 'renderer')])).toThrow(/no process started by this test/)
+    expect(() => killRenderersOf([{ type: 'browser', id: 2 ** 30 }, alien])).toThrow(/no process started by this test/)
+    expect(() => killRenderersOf([alien])).toThrow(/does not name its own process/)
+    // a process of this test, but not of the browser
+    expect(() => killRenderersOf([...processInfo, alien])).toThrow(/no descendants of the browser/)
+    // one that is gone is no failure
+    expect(killRenderersOf([...browser, { type: 'renderer', id: 2 ** 30 }])).toEqual([])
+    expect(other.exitCode ?? other.signalCode).toBeNull()
+    expect(await page.title()).toBe('ready')
+  } finally {
+    other.kill()
+  }
+})
+
 test('a tab that crashes during a 4 MiB commit: a new tab reads the stock before it or after it, never a part', async ({ context }) => {
   test.setTimeout(600_000)
   await serve(context)
-  const seen: string[] = []
-  for (const delay of [0, 2, 5, 10, 20, 40, 80, 160, 320]) {
+  type Stopped = { writes: number; completed: number }
+  let stopped: (s: Stopped) => void = () => undefined
+  // never answered: the page waits in it until it is killed
+  await context.route(`${ORIGIN}/stopped`, (route) => stopped(route.request().postDataJSON() as Stopped))
+
+  /** starts the commit on a new page, kills it where it stops or that many milliseconds after its start, and reads
+   *  the stock on a further one */
+  const crash = async (tag: string, end: { stop: (writes: number) => number | 'complete' } | { after: number }) => {
     const page = await open(context)
     const head = await call<{ kind: string; version?: string }>(page, 'head')
-    const token = head.kind === 'empty' ? ((await call<{ value: string }>(page, 'create')).value) : (head.version as string)
-    const tag = `d${delay}`
-    await call(page, 'startBig', token, tag)
-    await new Promise((r) => setTimeout(r, delay))
+    const token = head.kind === 'empty' ? (await call<{ value: string }>(page, 'create')).value : (head.version as string)
+    const count = await call<{ writes: number; end: string }>(page, 'countBig', token, tag)
+    expect(count.end).toBe('aborted')
+    const told = new Promise<Stopped>((r) => (stopped = r))
+    // the page may stop before this call is answered
+    const started = call(page, 'startBig', token, tag, 'stop' in end ? end.stop(count.writes) : null).catch(() => undefined)
+    let at: Stopped | null = null
+    if ('stop' in end) {
+      at = await Promise.race([told, new Promise<null>((r) => setTimeout(() => r(null), CRASH_WITHIN_MS))])
+      if (at === null) throw new Error(`${tag}: the commit did not come to where it stops within ${CRASH_WITHIN_MS} ms`)
+    } else {
+      await started
+      await new Promise((r) => setTimeout(r, end.after))
+    }
     // the page must really die: without it the commit ends as any other and the check below says nothing. The
     // wait is registered before the kill. The renderer is killed by the system (SIGKILL), as a tab is that the
     // system takes away: `Page.crash` raises a fault instead, which a machine that writes core dumps may take
     // long to end. Every renderer of the browser is killed: no other page lives in it here (the ones before
     // crashed or were closed), and the browser keeps spare renderers that cannot be told from the page's
     const crashed = page.waitForEvent('crash', { timeout: CRASH_WITHIN_MS })
+    crashed.catch(() => undefined)
     const killed = await killRenderers(context)
     await crashed.catch((e: unknown) => {
-      throw new Error(`delay ${delay}: the page did not crash within ${CRASH_WITHIN_MS} ms (renderers killed: ${killed.join(', ') || 'none'})`, { cause: e })
+      throw new Error(`${tag}: the page did not crash within ${CRASH_WITHIN_MS} ms (renderers killed: ${killed.join(', ') || 'none'})`, { cause: e })
     })
+    await started
     const fresh = await open(context)
     const after = await call<{ version: string; head: string }>(fresh, 'head')
     const rows = await call<{ ok: boolean; rows: Array<{ key: string; value: string }> }>(fresh, 'get', Array.from({ length: 16 }, (_, i) => `crash/${tag}/${String(i).padStart(2, '0')}`))
     const written = after.version !== token
-    seen.push(`${delay} ms: ${written ? 'written' : 'not written'}`)
     // all of it exactly when the token moved, none of it otherwise
-    expect([written && after.head, rows.rows.length]).toEqual(written ? [`h-crash-${tag}`, 16] : [false, 0])
+    expect([written && after.head, rows.rows.length], tag).toEqual(written ? [`h-crash-${tag}`, 16] : [false, 0])
     await fresh.close()
+    return { at, writes: count.writes, written }
   }
-  console.log(`crash during the commit, by delay after it was started: ${seen.join('; ')}`)
+  const seen: string[] = []
+
+  // inside the transaction: the page has placed a write and not yet the last, and stands still until it is dead
+  const inside: [string, (n: number) => number][] = [['after-the-first-write', () => 1], ['midway', (n) => Math.floor(n / 2)], ['before-the-last-write', (n) => n - 1]]
+  for (const [tag, stop] of inside) {
+    const r = await crash(tag, { stop })
+    seen.push(`${tag} (${r.at?.writes} of ${r.writes}): ${r.written ? 'written' : 'not written'}`)
+    expect(r.writes).toBeGreaterThan(3)
+    expect(r.at, `${tag}: the kill fell inside the transaction`).toEqual({ writes: stop(r.writes), completed: 0 })
+    expect(r.written, tag).toBe(false)
+  }
+  // the commit's transaction is complete, and the adapter has not heard of it: everything stands
+  const whole = await crash('at-complete', { stop: () => 'complete' })
+  seen.push(`at-complete: ${whole.written ? 'written' : 'not written'}`)
+  expect(whole.at).toEqual({ writes: whole.writes, completed: 1 })
+  expect(whole.written).toBe(true)
+  // and anywhere, by time: while it prepares, in the transaction, while the browser makes it durable, after it
+  for (const delay of [0, 10, 40, 160]) {
+    const r = await crash(`d${delay}`, { after: delay })
+    seen.push(`${delay} ms: ${r.written ? 'written' : 'not written'}`)
+  }
+  console.log(`crash during the commit: ${seen.join('; ')}`)
 })
 
 // Durability needs a profile on a real disk: Playwright's own profile lives in /tmp, which is often a

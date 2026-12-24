@@ -71,6 +71,8 @@ jobs:
   # (1.58) installs no Chromium on the image behind ubuntu-latest (26.04).
   record-store-browser:
     runs-on: ubuntu-24.04
+    # the suite takes about a minute; a single test may wait up to 10
+    timeout-minutes: 20
     defaults:
       run:
         working-directory: apps/wot-v3

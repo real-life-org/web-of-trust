@@ -102,8 +102,9 @@ messages received and sent; the undelivered ones are exactly the messages writte
 ids), all in phase `accepted` (not `accepted` with `held`); and the sync of A reads a delivery status for
 exactly as many open messages (`sync.pendingOut` of its last attempt). Then every phone is locked (as when
 the app is closed); only the contacts the gestures go to that are online stay in the run and are reopened on
-their databases, and A is reopened cold (a new port on its simulated device and databases: the runtime boots,
-the vault opens with the harness passphrase, the holder opens). The cold open is measured, and the stock is
+their databases, and A is reopened cold twice (a new port on its simulated device and databases: the runtime boots,
+the vault opens with the harness passphrase, the holder opens). The second cold open is measured: the first
+does what only a first one has to (a stock of an older holder codec is migrated and stored). Then the stock is
 checked again on the reopened A (its counts must be the ones before). Then A shows its code, gives trust
 and sends a message: the code five times, trust and message each `min(peers, 5)` times (they go to different contacts, the online ones first;
 a run marked `(offline)` went to an offline one).
@@ -121,8 +122,8 @@ per read instead (the store's default, and the app's without the Locks API). The
 
 `holder=rows` measures A on the library's logical rows over the IndexedDB record store (`harness/holder-rows.ts`)
 instead of on the one value (`holder=one`, the default; any other value is an error). The stock is built, grown
-or restored, and saved, on the one value; then A opens on rows twice: the first opening copies the one value
-and is not measured, the second is the measured cold open, and the gestures follow on it. The result names the
+or restored, and saved, on the one value; then A opens on rows twice, as on the one value: the first opening
+copies the one value and is not measured, the second is the measured cold open, and the gestures follow on it. The result names the
 holder (`holder of A: …`) and the copy; `reads` is of the one-value store only. The driver takes `--holder rows`.
 
 The result:
