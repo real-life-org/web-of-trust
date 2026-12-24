@@ -165,6 +165,9 @@ test('a second tab commits during a full load: every scan answers the old stock 
   expect(seen.conflict).toBeGreaterThan(3)
 })
 
+/** how long a page may take to crash once told to */
+const CRASH_WITHIN_MS = 10_000
+
 test('a tab that crashes during a 4 MiB commit: a new tab reads the stock before it or after it, never a part', async ({ context }) => {
   test.setTimeout(600_000)
   await serve(context)
@@ -177,8 +180,17 @@ test('a tab that crashes during a 4 MiB commit: a new tab reads the stock before
     const tag = `d${delay}`
     await call(page, 'startBig', token, tag)
     await new Promise((r) => setTimeout(r, delay))
-    // a crashed page never answers: the call is not awaited past a short bound
-    await Promise.race([cdp.send('Page.crash').catch(() => undefined), new Promise((r) => setTimeout(r, 2000))])
+    // the page must really crash: without it the commit ends as any other and the check below says nothing. The
+    // wait is registered before the command; the command itself is rejected by the crash, or never answered
+    const crashed = page.waitForEvent('crash', { timeout: CRASH_WITHIN_MS })
+    const command = { answer: 'no answer' }
+    void cdp.send('Page.crash').then(
+      () => (command.answer = 'answered'),
+      (e: unknown) => (command.answer = `rejected: ${String(e)}`),
+    )
+    await crashed.catch((e: unknown) => {
+      throw new Error(`delay ${delay}: the page did not crash within ${CRASH_WITHIN_MS} ms (Page.crash: ${command.answer})`, { cause: e })
+    })
     const fresh = await open(context)
     const after = await call<{ version: string; head: string }>(fresh, 'head')
     const rows = await call<{ ok: boolean; rows: Array<{ key: string; value: string }> }>(fresh, 'get', Array.from({ length: 16 }, (_, i) => `crash/${tag}/${String(i).padStart(2, '0')}`))
