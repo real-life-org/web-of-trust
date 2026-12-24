@@ -115,14 +115,21 @@ export function idbHolderStore(opts: { idb: IDBFactory; name: string; sealer: Se
   }
   const open = () => {
     guard(false)
-    return (db ??= openDb(opts.idb, opts.name, [OS]).then((d) => {
+    if (db !== null) return db
+    const opening = openDb(opts.idb, opts.name, [OS]).then((d) => {
       // the browser closed the connection (site data cleared, storage failure): the store retires
       // instead of answering from memory where a transaction would fail; a new opening starts fresh.
       // A versionchange (another party deletes or upgrades this database) is not answered: that
       // party waits until this store closes, so the row cannot change under the held text
       d.onclose = () => close()
       return d
-    }))
+    })
+    // an opening that failed is the end of the calls that wait for it, not of the store: the next call
+    // opens anew. Registered before any caller waits, so a caller that retries at once finds it gone
+    opening.catch(() => {
+      if (db === opening) db = null
+    })
+    return (db = opening)
   }
   const read = async (): Promise<StoreSnapshot> => {
     guard(false)
