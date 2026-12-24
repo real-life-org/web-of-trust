@@ -2001,7 +2001,8 @@ async function build(deps: SessionDeps, r: { store: HolderStoreOf; app: AppDb; s
     const all = [...before.intents.values()] as IntentRecord[]
     // records of the contact order never expire: their recovery completes them (CONTACT-ORDER.md)
     const open = all.filter((r) => isOpen(r) && !ordered(r) && !executing.has(r.actId) && !knownAnswer.has(r.actId))
-    const due = purgeOnly ? [] : open.filter((r) => expiresAt(r) < timeNow())
+    const past = open.filter((r) => expiresAt(r) < timeNow())
+    const due = purgeOnly ? [] : past
     // every record at its limit is settled through the journal lookup, claimed before it starts (R13-3)
     for (const r of due) {
       const spec = ACTS[r.command as keyof typeof ACTS]
@@ -2018,7 +2019,8 @@ async function build(deps: SessionDeps, r: { store: HolderStoreOf; app: AppDb; s
       await queue(async () => app.write(purge.map((r) => ({ store: 'intents' as const, key: r.actId, value: null }))))
       await sync('journal purged').catch(() => undefined)
     }
-    const next = Math.min(...open.filter((r) => !due.includes(r)).map((r) => expiresAt(r) + 1), ...finished.filter((r) => !purge.includes(r)).map((r) => doneUntil(r) + 1))
+    // a record past its limit names no time: settled above, or left to the round whose resume completes
+    const next = Math.min(...open.filter((r) => !past.includes(r)).map((r) => expiresAt(r) + 1), ...finished.filter((r) => !purge.includes(r)).map((r) => doneUntil(r) + 1))
     if (Number.isFinite(next)) schedule(next)
   }
 
