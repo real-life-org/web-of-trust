@@ -846,11 +846,20 @@ async function build(deps: SessionDeps, r: { store: HolderStoreOf; app: AppDb; s
   /** a resume of this opening completed: the holder's time is reconciled, open records may be settled
    *  (review 421 R10-1) */
   let resumed = false
+  /** A due time: the holder's tick, then its resume. Neither waits for the other to succeed: a tick that
+   *  fails (a store that takes no more, say) does not stop the sending, which only the resume decides. A
+   *  round in which one failed comes back after a second, or earlier at a time the other one named. */
   const due = async () => {
     timer = null
+    let ticked = true
     try {
       const t = await gate.run((h) => h.tick(when()), 'timer tick')
       if (t.ok) schedule(t.nextDueAt)
+    } catch {
+      // gate closed or storage failure: tried again with the next round, planned below once the resume ended
+      ticked = false
+    }
+    try {
       const r = await gate.run((h) => h.resume(when()), 'timer resume')
       schedule(r.nextDueAt)
       resumed = true
@@ -862,6 +871,7 @@ async function build(deps: SessionDeps, r: { store: HolderStoreOf; app: AppDb; s
       if (!deregOnly) await expireOpen(true).catch(() => undefined)
       return
     }
+    if (!ticked) schedule(now() + 1000)
     parked.clear()
     resend = true
     await offer()

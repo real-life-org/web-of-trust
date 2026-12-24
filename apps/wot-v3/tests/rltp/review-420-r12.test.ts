@@ -247,7 +247,8 @@ it.each(['resume', 'tick'] as const)('R12 control: failed opening %s recovers by
     await p.reopen(true)
     p.carrier.setOnline('A', true)
     await p.settle()
-    expect(sent.filter(d => d === digest)).toHaveLength(1)
+    // a failed resume holds everything back; a failed tick alone does not, its round's resume completed
+    expect(sent.filter(d => d === digest)).toHaveLength(fault === 'resume' ? 1 : 2)
     hooks.fault = null
     p.clock.advance(1000)
     await p.settle()

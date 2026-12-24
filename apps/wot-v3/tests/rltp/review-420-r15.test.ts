@@ -180,7 +180,9 @@ it.each(['tick', 'resume'] as const)('R15 control: failed initial %s recovers by
     const before = sent.length
     hooks.failDue = fault
     await p.reopen()
-    expect(sent).toHaveLength(before)
+    // a failed resume holds everything back; a failed tick alone does not, its round's resume completed
+    if (fault === 'resume') expect(sent).toHaveLength(before)
+    else expect(sent.filter(d => d === sent[0])).toHaveLength(2)
     hooks.failDue = null
     p.clock.advance(1000)
     await p.settle()
