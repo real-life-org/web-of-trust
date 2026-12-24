@@ -138,7 +138,8 @@ it('timer: a tick that fails leaves the due time its resume named', async () => 
     fault.resumeDue = 400
     await p.reopen(true)
     expect(await round(p, 399)).toEqual([])
-    expect(await round(p, 1)).toEqual(['tick', 'tick failed', 'resume', 'resume ok'])
+    // the tick waits for its own pause
+    expect(await round(p, 1)).toEqual(['resume', 'resume ok'])
   } finally { calm(); await p.close() }
 })
 
@@ -150,6 +151,9 @@ it('timer: a resume that fails leaves the due time its tick named; without one t
     await p.reopen(true)
     expect(await round(p, 299)).toEqual([])
     fault.tickDue = null
+    // the resume waits for its own pause: a second from its failure, then two
+    expect(await round(p, 1)).toEqual(['tick', 'tick ok'])
+    expect(await round(p, 699)).toEqual([])
     expect(await round(p, 1)).toEqual(['tick', 'tick ok', 'resume', 'resume failed'])
     expect(await round(p, 1999)).toEqual([])
     fault.resume = false
@@ -184,6 +188,12 @@ async function pauses(p: Awaited<ReturnType<typeof pair>>, seconds: number, call
   }
   return out
 }
+/** the seconds, of `seconds` more of the clock, in which each call ran */
+async function ran(p: Awaited<ReturnType<typeof pair>>, seconds: number) {
+  const out = { tick: [] as number[], resume: [] as number[] }
+  for (let s = 1; s <= seconds; s++) for (const c of await round(p, 1000)) if (c === 'tick' || c === 'resume') out[c].push(s)
+  return out
+}
 const GROWING = [1, 2, 4, 8, 16, 32, 60, 60, 60]
 const TICK_FAILS = ['tick', 'tick failed', 'resume', 'resume ok']
 const RESUME_FAILS = ['tick', 'tick ok', 'resume', 'resume failed']
@@ -204,17 +214,16 @@ it.each([['tick', TICK_FAILS], ['resume', RESUME_FAILS]] as const)('back-off: on
   } finally { calm(); await p.close() }
 })
 
-it('back-off: a due time the other call named still wins, and the pause of the one that fails goes on growing', async () => {
+it.each([['tick', 'resume'], ['resume', 'tick']] as const)('back-off: the %s fails, the %s names a time every three seconds: that one runs at its times, the failing one only after its own pauses', async (call, other) => {
   const p = await pair()
   try {
-    fault.tick = true
+    fault[call] = true
+    fault[other === 'tick' ? 'tickDue' : 'resumeDue'] = 3000
     await p.reopen(true)
-    expect(await pauses(p, 15, TICK_FAILS)).toEqual([1, 2, 4, 8])
-    // the pause is 16 s now; the round at its end names three seconds, and so does each one after it
-    fault.resumeDue = 3000
-    expect(await pauses(p, 25, TICK_FAILS)).toEqual([16, 3, 3, 3])
-    fault.resumeDue = null
-    expect(await pauses(p, 63, TICK_FAILS)).toEqual([3, 60])
+    const got = await ran(p, 70)
+    expect(got[call]).toEqual([1, 3, 7, 15, 31, 63])
+    // every three seconds from the last time it ran, which is also each round the failing one brings
+    expect(got[other]).toEqual([1, 3, 6, 7, 10, 13, 15, 18, 21, 24, 27, 30, 31, 34, 37, 40, 43, 46, 49, 52, 55, 58, 61, 63, 66, 69])
   } finally { calm(); await p.close() }
 })
 
@@ -225,7 +234,37 @@ it('back-off: each call counts its own failures: a tick failing for the first ti
     await p.reopen(true)
     expect(await pauses(p, 15, RESUME_FAILS)).toEqual([1, 2, 4, 8])
     fault.tick = true
-    expect(await pauses(p, 19, ['tick', 'tick failed', 'resume', 'resume failed'])).toEqual([16, 1, 2])
+    expect(await ran(p, 50)).toEqual({ tick: [16, 17, 19, 23, 31, 47], resume: [16, 48] })
+  } finally { calm(); await p.close() }
+})
+
+it('back-off: two rounds at once whose tick fails count as one failure', async () => {
+  const p = await pair()
+  try {
+    fault.tick = true
+    await p.reopen(true)
+    for (let i = 0; i < 3; i++) p.foreground()
+    await p.settle()
+    expect(await pauses(p, 7, TICK_FAILS)).toEqual([1, 2, 4])
+  } finally { calm(); await p.close() }
+})
+
+it('back-off: a clock set back does not hold a failing call for longer than the cap', async () => {
+  let refuse = false
+  const p = await pair((t) => ({ ...t, submit(out) { if (refuse) throw Error('refused'); t.submit(out) } }))
+  try {
+    fault.tick = true
+    await p.reopen(true)
+    expect(await round(p, 1000)).toEqual(TICK_FAILS)
+    // the pause ends two seconds after a time that now lies a day ahead
+    p.clock.rewind(DAY)
+    fault.tick = false
+    // a carrier that refuses brings a round a second from now
+    refuse = true
+    expect((await p.scan()).ok).toBe(true)
+    await p.settle()
+    refuse = false
+    expect(await round(p, 1000)).toEqual(OK)
   } finally { calm(); await p.close() }
 })
 
@@ -248,7 +287,7 @@ it('back-off: a return to the foreground tries at once and begins the pauses ane
   } finally { calm(); await p.close() }
 })
 
-it('back-off: five minutes of a tick that fails hand an unanswered document over twelve times, not three hundred', async () => {
+it('back-off: five minutes of a tick that fails hand an unanswered document over fourteen times, not three hundred', async () => {
   const seen: { digest: string; type: string }[] = []
   // the carrier takes every document and never answers
   const p = await pair(counting(seen, () => false))
@@ -259,12 +298,14 @@ it('back-off: five minutes of a tick that fails hand an unanswered document over
     fault.tick = true
     await p.reopen(true)
     const before = count(seen, doc)
-    const after = await pauses(p, 300, TICK_FAILS)
-    // by the back-off alone a round at 1, 3, 7, 15, 31, 63, 123, 183 and 243 seconds; the others are the holder's
-    // own due times (its resends, half a minute and more apart), which win where they are earlier
-    expect(after).toEqual([1, 2, 4, 8, 15, 30, 30, 30, 60, 30, 30, 60])
+    const after = await ran(p, 300)
+    expect(after).toEqual({
+      tick: [1, 3, 7, 15, 31, 63, 123, 183, 243],
+      // the rounds the tick brings, and at 30, 90, 120, 210 and 240 seconds the holder's own due times (its resends)
+      resume: [1, 3, 7, 15, 30, 31, 63, 90, 120, 123, 183, 210, 240, 243],
+    })
     // the first sending and the opening's; then one in each round
-    expect([before, count(seen, doc)]).toEqual([2, 2 + after.length])
+    expect([before, count(seen, doc)]).toEqual([2, 2 + after.resume.length])
   } finally { calm(); await p.close() }
 })
 

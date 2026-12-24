@@ -846,46 +846,76 @@ async function build(deps: SessionDeps, r: { store: HolderStoreOf; app: AppDb; s
   /** a resume of this opening completed: the holder's time is reconciled, open records may be settled
    *  (review 421 R10-1) */
   let resumed = false
-  /** The pause after a round in which the holder's tick or resume failed. The first is short: most failures
-   *  pass at once (a store busy, a transaction aborted). It doubles with every further one: a store that is
-   *  full stays full, and every round also hands what is unanswered to the carrier again. The cap is what a
-   *  person waits at most, without coming back to the app, once the cause is gone. */
+  /** THE RULE OF THE ROUNDS. A round (`due`) runs at the earliest time named: by a call that succeeded (what is
+   *  due next), or by the end of a failed call's pause. Whatever brings the round, a call whose pause still runs
+   *  is not run in it (`mayRun`), and brings the next one at its end. So no time named anywhere can make a
+   *  failing call run more often than its pauses allow.
+   *
+   *  The first pause is short: most failures pass at once (a store busy, a transaction aborted). It doubles with
+   *  every further failure in a row: a store that is full stays full. The cap is what a person waits at most,
+   *  without coming back to the app, once the cause is gone. The first success, a return to the foreground and a
+   *  new opening begin anew. */
   const DUE_RETRY_MS = 1000
   const DUE_RETRY_MAX_MS = 60_000
-  /** failures in a row of each call; its first success, a return to the foreground and a new opening begin anew */
-  const failed = { tick: 0, resume: 0 }
-  const retryDue = (call: keyof typeof failed) => {
-    if (failed[call] > 0) schedule(now() + Math.min(DUE_RETRY_MAX_MS, DUE_RETRY_MS * 2 ** (failed[call] - 1)))
+  const pauses = { tick: { failures: 0, until: 0 }, resume: { failures: 0, until: 0 } }
+  type Retried = keyof typeof pauses
+  /** a pause is never longer than the cap: a longer one means the device's clock was set back, and it is over */
+  const pausing = (call: Retried): boolean => {
+    const left = pauses[call].until - now()
+    return left > 0 && left <= DUE_RETRY_MAX_MS
   }
-  /** A due time: the holder's tick, then its resume. Neither waits for the other to succeed: a tick that
-   *  fails (a store that takes no more, say) does not stop the sending, which only the resume decides. A
-   *  round in which one failed comes back after that one's pause, or earlier at a time the other one named. */
+  const mayRun = (call: Retried): boolean => {
+    if (!pausing(call)) return true
+    schedule(pauses[call].until)
+    return false
+  }
+  const failedNow = (call: Retried): void => {
+    const p = pauses[call]
+    // while its pause runs, a further failure is of the same time (two rounds at once): it counts once
+    if (!pausing(call)) {
+      p.until = now() + Math.min(DUE_RETRY_MAX_MS, DUE_RETRY_MS * 2 ** p.failures)
+      p.failures++
+    }
+    schedule(p.until)
+  }
+  const worked = (call: Retried): void => {
+    pauses[call] = { failures: 0, until: 0 }
+  }
+  /** A due time: the holder's tick, then its resume, each by the rule above. Neither waits for the other to
+   *  succeed: a tick that fails (a store that takes no more, say) does not stop the sending, which only the
+   *  resume decides. */
   const due = async () => {
     timer = null
-    try {
-      const t = await gate.run((h) => h.tick(when()), 'timer tick')
-      failed.tick = 0
-      if (t.ok) schedule(t.nextDueAt)
-    } catch {
-      // gate closed or storage failure: tried again with the next round, planned below once the resume ended
-      failed.tick++
+    let tickFailed = false
+    if (mayRun('tick')) {
+      try {
+        const t = await gate.run((h) => h.tick(when()), 'timer tick')
+        worked('tick')
+        if (t.ok) schedule(t.nextDueAt)
+      } catch {
+        // gate closed or storage failure; its pause begins once the resume ended
+        tickFailed = true
+      }
     }
-    try {
-      const r = await gate.run((h) => h.resume(when()), 'timer resume')
-      failed.resume = 0
-      schedule(r.nextDueAt)
-      resumed = true
-    } catch {
+    let resumedNow = false
+    if (mayRun('resume')) {
+      try {
+        const r = await gate.run((h) => h.resume(when()), 'timer resume')
+        worked('resume')
+        schedule(r.nextDueAt)
+        resumed = resumedNow = true
+      } catch {
+        failedNow('resume')
+      }
+    }
+    if (tickFailed) failedNow('tick')
+    if (!resumedNow) {
       // gate closed or storage failure: nothing is handed over until a resume of this opening
-      // completes (the holder refuses pendingTransport meanwhile); the next timer tries again. The
-      // journal's own retention holds anyway (R12-4)
-      failed.resume++
-      retryDue('resume')
-      retryDue('tick')
+      // completes (the holder refuses pendingTransport meanwhile). The journal's own retention
+      // holds anyway (R12-4)
       if (!deregOnly) await expireOpen(true).catch(() => undefined)
       return
     }
-    retryDue('tick')
     parked.clear()
     resend = true
     await offer()
@@ -2249,9 +2279,10 @@ async function build(deps: SessionDeps, r: { store: HolderStoreOf; app: AppDb; s
       // coming back: the groups' members are asked again (due runs the request)
       groupsDue = true
       // and what failed is tried now, its pauses from the start: the round takes the place of the planned retry
-      if (failed.tick > 0 || failed.resume > 0) {
+      const failing = (Object.keys(pauses) as Retried[]).filter((call) => pauses[call].failures > 0)
+      if (failing.length > 0) {
         timer?.cancel()
-        failed.tick = failed.resume = 0
+        failing.forEach(worked)
       }
       void track(due())
       sharedConnect?.poke()
