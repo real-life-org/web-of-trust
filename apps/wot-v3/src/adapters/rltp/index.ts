@@ -37,7 +37,7 @@ import { createIdentityRuntime, type IdentityRuntime } from '../identity'
 import { decodeCardLink } from './card-link'
 import { rltpHolderHost } from './host'
 import type { ReadModels } from './projection'
-import type { RltpFaults, Session } from './session'
+import type { HolderOpener, RltpFaults, Session } from './session'
 import { webLockWriter, type SingleWriter } from './single-writer'
 import type { Transport } from './transport'
 import type { MediatorCarrier } from './carrier-mediator'
@@ -75,6 +75,8 @@ export interface RltpDeps {
   readonly interop?: InteropProbe
   /** the measuring probe of the harness (perf.ts); no build passes one */
   readonly perf?: PerfProbe
+  /** the harness opens the holder on another store (SessionDeps.holderOpener); no build passes it */
+  readonly holderOpener?: HolderOpener
 }
 
 export interface RltpPort extends AppPort {
@@ -171,6 +173,7 @@ export function createRltpPort(deps: RltpDeps): RltpPort {
     diagnostics,
     ...(deps.lifecycle ? { lifecycle: deps.lifecycle } : {}),
     ...(deps.perf ? { perf: deps.perf } : {}),
+    ...(deps.holderOpener ? { holderOpener: deps.holderOpener } : {}),
     publish,
     emit: (e) => {
       for (const l of [...listeners]) l(e)

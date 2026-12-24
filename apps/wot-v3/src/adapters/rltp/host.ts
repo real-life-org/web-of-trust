@@ -8,7 +8,7 @@ import type { DiagnosticEntry, DiagnosticStore } from '../../port/diagnostics'
 import type { ClockPort, EntropyPort } from '../../platform/ports'
 import { StateCodecError, type RetryPolicy, type StateCodecErrorCode } from '@real-life/trust-protocol'
 import type { ReadModels } from './projection'
-import { appDbName, holderDbName, HolderCloseTimeout, openSession, UnclosedOpeningError, type RltpFaults, type Session } from './session'
+import { appDbName, holderDbName, HolderCloseTimeout, openSession, UnclosedOpeningError, type HolderOpener, type RltpFaults, type Session } from './session'
 import type { SingleWriter, WriterLock } from './single-writer'
 import { shareTransport, type Transport } from './transport'
 import type { MediatorCarrier } from './carrier-mediator'
@@ -41,6 +41,9 @@ export interface RltpHostDeps {
   readonly lifecycle?: { onState(cb: (s: 'active' | 'background') => void): () => void; current?(): 'active' | 'background' }
   /** the measuring probe of the harness (perf.ts), handed to every session */
   readonly perf?: PerfProbe
+  /** the harness only: handed to every session (SessionDeps.holderOpener); its databases count among those of
+   *  the namespace */
+  readonly holderOpener?: HolderOpener
   /** the current session's models, null when no session is current (stores to LOADING, S5) */
   publish(models: ReadModels | null): void
   emit(e: AppEvent): void
@@ -228,6 +231,7 @@ export function rltpHolderHost(deps: RltpHostDeps): HolderHost & { current(): Se
       },
       ...(deps.lifecycle ? { lifecycle: deps.lifecycle } : {}),
       ...(deps.perf ? { perf: deps.perf } : {}),
+      ...(deps.holderOpener ? { holderOpener: deps.holderOpener } : {}),
       publish: (m) => {
         if (self && current === self) deps.publish(m)
       },
@@ -254,10 +258,10 @@ export function rltpHolderHost(deps: RltpHostDeps): HolderHost & { current(): Se
 
   return {
     current: () => current?.session ?? null,
-    databaseNames: (ns) => [holderDbName(ns), appDbName(ns)],
+    databaseNames: (ns) => [holderDbName(ns), appDbName(ns), ...(deps.holderOpener?.databaseNames(ns) ?? [])],
     namespaceOf(name) {
       const m = /^wot-v3-(?:holder|app)-(.+)$/.exec(name)
-      return m?.[1] ?? null
+      return m?.[1] ?? deps.holderOpener?.namespaceOf(name) ?? null
     },
     async open(ns, keys, opts) {
       building++

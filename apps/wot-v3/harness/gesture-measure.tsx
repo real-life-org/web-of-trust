@@ -13,9 +13,12 @@
 // in databases of its own under a prefix of the run, deleted after it; harness/measure-scope.ts) or the
 // in-memory one (`idb=fake`), the others always in memory.
 // A is the only owner of its databases in a run, so its holder store answers reads from memory
-// (store-idb.ts, exclusive); `reads=row` measures the row check per read instead.
+// (store-idb.ts, exclusive); `reads=row` measures the row check per read instead. `holder=rows` measures A on
+// the library's rows over the IndexedDB record store (holder-rows.ts) instead of on the one value
+// (`holder=one`): the stock is built, grown or restored on the one value, and once it stands A is opened on
+// rows, first not measured (that opening copies the one value), then measured.
 // Copies the result as text. Parameters: `peers` (default 8), `msgs` (default 10), `pending` (default 0),
-// `idb` (default real), `reads` (default memory; `row`), `save=1` (hand the built stock to the driver as a
+// `idb` (default real), `reads` (default memory; `row`), `holder` (default one; `rows`), `save=1` (hand the built stock to the driver as a
 // snapshot before measuring), `stock=<name>` (measure on a snapshot the driver hands over, no build),
 // `grow=<n>` (with `stock`: A meets more phones until it has n contacts, then as after a build),
 // `build` and `lib` (the app commit and library version a snapshot's header names). Snapshots:
@@ -28,7 +31,7 @@ import { wordlist } from '@scure/bip39/wordlists/english.js'
 import type { ContactId, ConversationKey } from '../src/port'
 import { conversationScreen, frame } from './send-visible'
 import { virtualClock, type FakeDevice, type VirtualClock } from '../src/platform/fake'
-import { IDBFactory as FakeIDBFactory } from 'fake-indexeddb'
+import { IDBFactory as FakeIDBFactory, IDBKeyRange as FakeIDBKeyRange } from 'fake-indexeddb'
 import { webClipboard, webClock } from '../src/platform/web'
 import { QrCode } from '../src/ui/components'
 import { LOOPBACK_PHRASES, loopbackDevice, meetOverCeremony, type EntropyUsed, type LoopbackDevice } from './loopback'
@@ -36,7 +39,9 @@ import { DOUBLE_DID, mediatorDouble, phoneNet, type MediatorDouble } from './med
 import { appDbName, CARRIER_TICK_MS, createPerfProbe, HOLDER_CODEC, holderDbName, type MemoryPerfProbe, type PerfSnapshot } from '../src/adapters/rltp'
 import { countsText, keptIndices, PENDING_MSGS, peerSeed, RUNS, SEED_A, sealedStateBytes, snapshotLines, snapshotReader, targetsOf, type Restored, type StockCounts, type StockMeta, type StockSession } from './stock-snapshot'
 import { measureScope } from './measure-scope'
-import { MAX_PEERS, measureCounts, breakdownText, phaseTally, commitRows, commitTableText, conversationStock, spreadText, stockProblems, succeeded, timed, timelineText, untilCalm, watchVisibility, type ConversationStock } from './gesture-timing'
+import { holderOnRows, type RowsConversion } from './holder-rows'
+import type { HolderOpener } from '../src/adapters/rltp/session'
+import { MAX_PEERS, measureCounts, measureHolder, breakdownText, phaseTally, commitRows, commitTableText, conversationStock, spreadText, stockProblems, succeeded, timed, timelineText, untilCalm, watchVisibility, type ConversationStock } from './gesture-timing'
 
 /** the rounds the phones get to come to rest: a gesture, or one meeting of the build (a meeting of a large
  *  stock takes more rounds than a gesture; a run that never rests still ends, after this many) */
@@ -71,6 +76,8 @@ export interface Options {
   readonly realIdb: boolean
   /** A's holder store answers reads from memory (exclusive); a row check per read otherwise */
   readonly memoryReads: boolean
+  /** the holder the measured A opens on: the one value (default) or rows (holder-rows.ts) */
+  readonly holder?: 'one' | 'rows'
   /** after the build (or the growth), hand the stock to the driver as a snapshot (stock-snapshot.ts) */
   readonly save?: boolean
   /** measure on the stock of a snapshot the driver hands over, named so; no build */
@@ -107,6 +114,8 @@ interface ColdOpen {
 export interface Outcome {
   /** the counts of the stock measured on, as the stock check found them on A */
   readonly counts: { readonly peers: number; readonly msgs: number; readonly pending: number }
+  /** the holder A was measured on */
+  readonly holder: 'one' | 'rows'
   /** how the stock came to be: built in this run, or restored from a snapshot */
   readonly source: string[]
   readonly setupMs: number
@@ -140,7 +149,7 @@ function world(med: MediatorDouble, clock: VirtualClock, probe: MemoryPerfProbe)
   const nets = new Map<LoopbackDevice, ReturnType<typeof phoneNet>>()
   /** `measured`: the phone the probe watches; `idb`: its databases (a fresh in-memory IndexedDB when
    *  absent); `existing`: reopened on them, not set up */
-  const make = async (id: string, words: string, seed: number, o: { measured?: { exclusive: boolean }; idb?: IDBFactory; existing?: { device: FakeDevice; entropyUsed: EntropyUsed } } = {}) => {
+  const make = async (id: string, words: string, seed: number, o: { measured?: { exclusive: boolean; holderOpener?: HolderOpener }; idb?: IDBFactory; existing?: { device: FakeDevice; entropyUsed: EntropyUsed } } = {}) => {
     const net = phoneNet(med.net)
     const d = await loopbackDevice({
       carrier: { mediator: { did: med.did, net: net.net } },
@@ -150,7 +159,7 @@ function world(med: MediatorDouble, clock: VirtualClock, probe: MemoryPerfProbe)
       clock,
       seed,
       ceremony: 'shared-connect',
-      ...(o.measured ? { perf: probe, exclusive: o.measured.exclusive } : {}),
+      ...(o.measured ? { perf: probe, ...o.measured } : {}),
       ...(o.idb ? { idb: o.idb } : {}),
       ...(o.existing ? { existing: o.existing } : {}),
     })
@@ -307,12 +316,12 @@ const published = (s: { get(): { status: string }; subscribe(cb: () => void): ()
 /** A reopened on its databases, as the app starts cold: a new port on its simulated device, the runtime
  *  booted, the vault opened, the holder opened, until the first published models (`done`); then until the
  *  phones came to rest (`rest`). The probe counts from the reopening on. */
-async function coldOpen(w: World, o: Options, existing: { device: FakeDevice; entropyUsed: EntropyUsed }, idb: IDBFactory | undefined): Promise<{ A: LoopbackDevice; open: ColdOpen }> {
+async function coldOpen(w: World, o: Options, existing: { device: FakeDevice; entropyUsed: EntropyUsed }, idb: IDBFactory, holderOpener?: HolderOpener): Promise<{ A: LoopbackDevice; open: ColdOpen }> {
   w.probe.reset()
   w.probe.mark('open.start')
   const start = performance.now()
   const r = await timed(async () => {
-    const A = await w.make('A', LOOPBACK_PHRASES[0], SEED_A, { measured: { exclusive: o.memoryReads }, existing, ...(idb ? { idb } : {}) })
+    const A = await w.make('A', LOOPBACK_PHRASES[0], SEED_A, { measured: { exclusive: o.memoryReads, ...(holderOpener ? { holderOpener } : {}) }, existing, idb })
     await published(A.port.stores.contacts)
     return A
   })
@@ -321,6 +330,43 @@ async function coldOpen(w: World, o: Options, existing: { device: FakeDevice; en
   await w.settle()
   w.probe.mark('open.rest')
   return { A: r.value, open: { ms: r.ms, block: r.block, restMs: performance.now() - start, atDone, atRest: w.probe.snapshot() } }
+}
+
+/** The measured cold open of A, on the holder the run asks for. On rows A opens twice: the first opening copies
+ *  the one value into the rows and is not measured; the second finds them, as every later start would. */
+async function measuredOpen(
+  w: World,
+  o: Options,
+  existing: { device: FakeDevice; entropyUsed: EntropyUsed },
+  idb: IDBFactory,
+  progress: (s: string) => void,
+  track: (A: LoopbackDevice) => void,
+): Promise<{ A: LoopbackDevice; open: ColdOpen; holder: 'one' | 'rows'; source: string[] }> {
+  if (o.holder !== 'rows') {
+    progress('cold open of A')
+    const opened = await coldOpen(w, o, existing, idb)
+    track(opened.A)
+    return { ...opened, holder: 'one', source: [] }
+  }
+  const copies: RowsConversion[] = []
+  const opener = holderOnRows({ keyRange: idb instanceof FakeIDBFactory ? (FakeIDBKeyRange as unknown as typeof IDBKeyRange) : globalThis.IDBKeyRange, onConversion: (c) => void copies.push(c) })
+  progress('copying the one value of A into rows')
+  const first = (await coldOpen(w, o, existing, idb, opener)).A
+  track(first)
+  await first.port.runtime.lock('user')
+  await w.settle()
+  w.retire(first)
+  progress('cold open of A on rows')
+  // on from where the first opening left the device's entropy: no value is drawn twice
+  const opened = await coldOpen(w, o, { device: first.device, entropyUsed: first.entropyUsed() }, idb, opener)
+  track(opened.A)
+  const [c] = copies
+  if (!c || copies.length !== 1) throw new Error(`holder=rows: the one value was copied ${copies.length} times, expected once, before the measured opening`)
+  return {
+    ...opened,
+    holder: 'rows',
+    source: [`one value of A copied into rows by an opening before the measured one: ${c.rows} rows in ${c.commits} commits, ${c.bytes} bytes, codec ${c.codecBefore} → ${c.codecAfter}; read ${ms(c.readMs)}, migrated ${ms(c.migrateMs)}, written ${ms(c.writeMs)}`],
+  }
 }
 
 /** The page's hand-over through `window` (scripts/measure-gestures.mjs). Out: waits until the driver took
@@ -394,6 +440,7 @@ interface Ready {
   readonly stateBytes: number
   readonly checked: Checked
   readonly open: ColdOpen
+  readonly holder: 'one' | 'rows'
 }
 
 /** The one way a snapshot enters a run, for `load` and `grow` alike: the reader checks every line
@@ -419,17 +466,17 @@ async function restoreStock(o: Options, idb: IDBFactory | null, probe: MemoryPer
     live.push({ index: Number(d.owner.slice(1)), phone: await w.make(d.owner, '', d.seed, { idb: d.idb, existing: { device: d.device, entropyUsed: d.entropy } }) })
   }
   await w.settle()
-  progress('cold open of A')
-  const opened = await coldOpen(w, o, { device: a.device, entropyUsed: a.entropy }, idbA)
-  track(opened.A)
+  // a stock that grows is built on the one value, which its snapshot is taken of: rows only once it stands
+  const opened = await measuredOpen(w, o.grow === undefined ? o : { ...o, holder: 'one' }, { device: a.device, entropyUsed: a.entropy }, idbA, progress, track)
   const counts = { peers: h.peers, msgs: h.msgs, pending: h.pending }
   const checked = checkStock(opened.A, counts, restored.meta, probe)
   sameStock(checked.counts, h.check, 'the one the snapshot was taken of')
   const source = [
     `stock: from the snapshot ${o.stock}, built ${h.at} in ${sessionsText(h.sessions)} (holder codec ${h.codec}); restored here in ${(restoreMs / 1000).toFixed(1)} s`,
     ...(restored.note ? [restored.note] : []),
+    ...opened.source,
   ]
-  return { w, A: opened.A, restored, live, counts, ready: { source, setupMs: h.setupMs, stateBytes, checked, open: opened.open } satisfies Ready }
+  return { w, A: opened.A, restored, live, counts, ready: { source, setupMs: h.setupMs, stateBytes, checked, open: opened.open, holder: opened.holder } satisfies Ready }
 }
 
 const sessionsText = (sessions: readonly StockSession[]) =>
@@ -528,19 +575,17 @@ async function closeAndMeasure(
   const live: { index: number; phone: LoopbackDevice }[] = []
   for (const p of kept) live.push({ index: p.index, phone: await w.make(p.phone.id, '', p.seed, { idb: p.phone.idb, existing: { device: p.phone.device, entropyUsed: p.phone.entropyUsed() } }) })
   await w.settle()
-  progress('cold open of A')
-  const opened = await coldOpen(w, o, { device: builtA.device, entropyUsed: builtA.entropyUsed() }, builtA.idb)
-  track(opened.A)
+  const opened = await measuredOpen(w, o, { device: builtA.device, entropyUsed: builtA.entropyUsed() }, builtA.idb, progress, track)
   const checked = checkStock(opened.A, o, meta, probe)
   sameStock(checked.counts, before.counts, 'the one built')
-  return finish(w, o, opened.A, meta, live, view, progress, { source, setupMs, stateBytes, checked, open: opened.open })
+  return finish(w, o, opened.A, meta, live, view, progress, { source: [...source, ...opened.source], setupMs, stateBytes, checked, open: opened.open, holder: opened.holder })
 }
 
 /** The result's stock lines, then the three gestures (unless only the stock was asked for). The counts in the
  *  result are the ones the stock check found on the reopened A. */
 async function finish(w: World, o: Options, A: LoopbackDevice, meta: StockMeta, live: readonly { index: number; phone: LoopbackDevice }[], view: HTMLElement | null, progress: (s: string) => void, r: Ready): Promise<Outcome> {
   const stock = [...r.checked.lines, `state of A: ${r.stateBytes} bytes of JSON text (UTF-8), from its sealed holder row`]
-  const base = { counts: r.checked.found, source: r.source, setupMs: r.setupMs, stock, open: r.open }
+  const base = { counts: r.checked.found, holder: r.holder, source: r.source, setupMs: r.setupMs, stock, open: r.open }
   if (o.only || !view) return { ...base, gestures: [] }
   return { ...base, gestures: await measureGestures(w, A, meta, live, view, progress) }
 }
@@ -687,7 +732,9 @@ export function resultText(
     'WoT v3 gesture measurement',
     `${c.peers} contacts, ${c.msgs} messages each way per contact, ${c.pending} contacts offline with ${PENDING_MSGS} messages each; IndexedDB of A: ${env.realIdb ? 'the browser\'s' : 'in memory (fake-indexeddb)'}; setup ${(outcome.setupMs / 1000).toFixed(1)} s`,
     ...outcome.source,
-    `store reads of A: ${env.memoryReads ? 'from memory (exclusive)' : 'row check per read'}`,
+    `holder of A: ${outcome.holder === 'rows' ? 'rows over the IndexedDB record store (holder=rows)' : 'the one value (holder=one)'}`,
+    // the record store has neither mode: `reads` is the one-value store's
+    ...(outcome.holder === 'rows' ? [] : [`store reads of A: ${env.memoryReads ? 'from memory (exclusive)' : 'row check per read'}`]),
     ...outcome.stock,
     '',
     'cold open of A (a new port on its simulated device and databases: runtime booted, vault opened with the harness passphrase (fake vault, 1000 PBKDF2 rounds, not the app\'s), holder opened, until the first published models; the contacts the gestures go to were reopened before)',
@@ -770,14 +817,14 @@ export function GestureMeasure() {
   const q = new URLSearchParams(location.search)
   const counts = useMemo(() => {
     try {
-      return measureCounts(q)
+      return { ...measureCounts(q), holder: measureHolder(q) }
     } catch (e) {
       return e instanceof Error ? e.message : String(e)
     }
     // the query does not change while the page is open
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
-  const { peers, msgs, pending } = typeof counts === 'string' ? { peers: 0, msgs: 0, pending: 0 } : counts
+  const { peers, msgs, pending, holder } = typeof counts === 'string' ? { peers: 0, msgs: 0, pending: 0, holder: 'one' as const } : counts
   const realIdb = (q.get('idb') ?? 'real') !== 'fake'
   const memoryReads = (q.get('reads') ?? 'memory') !== 'row'
   const [state, setState] = useState<{ name: 'running'; step: string } | { name: 'done'; text: string } | { name: 'failed'; reason: string }>({ name: 'running', step: 'starting' })
@@ -786,7 +833,7 @@ export function GestureMeasure() {
   const [view, setView] = useState<HTMLDivElement | null>(null)
   useEffect(() => {
     if (!view) return
-    // counts that are no whole numbers within their bounds: nothing is set up
+    // counts that are no whole numbers within their bounds, an unknown holder: nothing is set up
     if (typeof counts === 'string') {
       setState({ name: 'failed', reason: counts })
       return
@@ -840,7 +887,7 @@ export function GestureMeasure() {
     // by the dev server from the checkout it serves): the snapshot's header and the result name it
     void servedBuild()
       .then((served) => {
-        const o: Options = { peers, msgs, pending, realIdb, memoryReads, save: q.get('save') === '1', stock, ...(grow === null ? {} : { grow: Number(grow) }), only: only === 'stock', build: served.build, lib: served.lib }
+        const o: Options = { peers, msgs, pending, realIdb, memoryReads, holder, save: q.get('save') === '1', stock, ...(grow === null ? {} : { grow: Number(grow) }), only: only === 'stock', build: served.build, lib: served.lib }
         env = { ...o, userAgent: navigator.userAgent, cores: navigator.hardwareConcurrency, at: new Date().toISOString(), build: `${served.build} (library ${served.lib})` }
         return runAndClean(o, view, (step) => !cancelled && setState({ name: 'running', step }))
       })

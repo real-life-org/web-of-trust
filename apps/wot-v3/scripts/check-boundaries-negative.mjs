@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-// Negative boundary check (architecture §1.2): every fixture in tests/boundaries/fixtures/src/
-// breaks one layer rule on purpose; the tree mirrors src/ so the same rules apply. Each fixture
+// Negative boundary check (architecture §1.2): every fixture in tests/boundaries/fixtures/src/ and its
+// harness/ breaks one layer rule on purpose; the trees mirror src/ and harness/ so the same rules apply. Each fixture
 // must be reported by dependency-cruiser and/or ESLint with the expected rule. A fixture that
 // passes means the rule is broken: exit 1.
 //
@@ -11,7 +11,10 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
-const FIX = 'tests/boundaries/fixtures/src'
+const FIXTURES = 'tests/boundaries/fixtures'
+const FIX = `${FIXTURES}/src`
+/** the path of a case: under src/ unless it names harness/ */
+const pathOf = (file) => (file.startsWith('harness/') ? `${FIXTURES}/${file}` : `${FIX}/${file}`)
 
 /** fixture → expected dependency-cruiser rules and ESLint rules (each list must be fully reported) */
 const CASES = [
@@ -45,6 +48,7 @@ const CASES = [
   { file: 'adapters/rltp/vti-outside-wire.ts', depcruise: ['vti-only-in-rltp-wire'] },
   { file: 'screens/fflate.ts', depcruise: ['fflate-only-in-card-link'] },
   { file: 'adapters/rltp/fflate-outside-card-link.ts', depcruise: ['fflate-only-in-card-link'] },
+  { file: 'harness/holder-rows.ts', depcruise: ['holder-rows-library-entries'], eslint: ['no-restricted-imports'] },
   { file: 'platform/web/capacitor.ts', depcruise: ['capacitor-only-in-platform-capacitor'], eslint: ['no-restricted-imports'] },
 ]
 
@@ -60,8 +64,8 @@ function run(cmd, args) {
 
 const bin = (name) => path.join(root, 'node_modules', '.bin', name)
 
-// dependency-cruiser over the whole fixture tree, once
-const dc = JSON.parse(run(bin('depcruise'), [`${FIX}`, '--config', '.dependency-cruiser.cjs', '--output-type', 'json']))
+// dependency-cruiser over the two fixture trees, once
+const dc = JSON.parse(run(bin('depcruise'), [FIX, `${FIXTURES}/harness`, '--config', '.dependency-cruiser.cjs', '--output-type', 'json']))
 const dcFound = new Map()
 for (const v of dc.summary.violations) {
   const from = v.from.replace(/\\/g, '/')
@@ -70,7 +74,7 @@ for (const v of dc.summary.violations) {
 }
 
 // ESLint over the fixtures, ignores disabled
-const files = CASES.filter((c) => c.eslint).map((c) => `${FIX}/${c.file}`)
+const files = CASES.filter((c) => c.eslint).map((c) => pathOf(c.file))
 const es = JSON.parse(run(bin('eslint'), ['--no-ignore', '-f', 'json', ...files]))
 const esFound = new Map()
 for (const f of es) {
@@ -80,7 +84,7 @@ for (const f of es) {
 
 let failed = 0
 for (const c of CASES) {
-  const rel = `${FIX}/${c.file}`
+  const rel = pathOf(c.file)
   const problems = []
   for (const rule of c.depcruise ?? []) if (!dcFound.get(rel)?.has(rule)) problems.push(`dependency-cruiser did not report ${rule}`)
   for (const rule of c.eslint ?? []) if (!esFound.get(rel)?.has(rule)) problems.push(`ESLint did not report ${rule}`)

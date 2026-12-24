@@ -21,12 +21,13 @@ const send = (n: number, visible: number, phase: string) => {
 describe('the result text', () => {
   it('the message: visible beside done, the phase shown, the timelines of the first and the last run with the commit table', () => {
     const text = resultText(
-      { outcome: { counts: { peers: 3, msgs: 1, pending: 0 }, source: ['stock: built in this run, setup 1.0 s'], open: { ms: 12, block: 4, restMs: 30, atDone: { ...snap(), counts: { 'store.read': 2 } }, atRest: snap([{ at: 0, name: 'open.start', detail: '' }, { at: 30, name: 'open.rest', detail: '' }]) }, setupMs: 1000, stock: [], gestures: [{ name: 'send message', note: 'n', runs: [send(1, 20, 'committing'), send(2, 30, 'committing'), send(3, 40, 'submitted')] }] }, cleanup: [] },
+      { outcome: { counts: { peers: 3, msgs: 1, pending: 0 }, holder: 'one', source: ['stock: built in this run, setup 1.0 s'], open: { ms: 12, block: 4, restMs: 30, atDone: { ...snap(), counts: { 'store.read': 2 } }, atRest: snap([{ at: 0, name: 'open.start', detail: '' }, { at: 30, name: 'open.rest', detail: '' }]) }, setupMs: 1000, stock: [], gestures: [{ name: 'send message', note: 'n', runs: [send(1, 20, 'committing'), send(2, 30, 'committing'), send(3, 40, 'submitted')] }] }, cleanup: [] },
       { peers: 3, msgs: 1, pending: 0, realIdb: false, memoryReads: false, userAgent: 'x', cores: 1, at: 'now', build: '' },
     ).split('\n')
     expect(text).toContain('  done     12 ms, longest block 4 ms; until rest 30 ms')
     expect(text).toContain('  until done counts: store.read 2')
     expect(text).toContain('  +30 open.rest')
+    expect(text).toContain('holder of A: the one value (holder=one)')
     expect(text).toContain('  online commit chars until done 0, 0, 0; until rest 0, 0, 0')
     expect(text).toContain('  online done     median 50 ms, min 50 ms, max 50 ms; each 50, 50, 50')
     expect(text).toContain('  online visible  median 30 ms, min 20 ms, max 40 ms; each 20, 30, 40')

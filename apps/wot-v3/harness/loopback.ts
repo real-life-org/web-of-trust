@@ -7,6 +7,7 @@
 import { IDBFactory } from 'fake-indexeddb'
 import { createRltpPort, mediatorTransport, memoryCarrier, type MediatorCarrier, type MemoryCarrier, type PerfProbe, type RltpFaults, type RltpPort } from '../src/adapters/rltp'
 import type { WireConfig } from '../src/adapters/rltp/wire'
+import type { HolderOpener } from '../src/adapters/rltp/session'
 import type { DeviceTimers } from '../src/adapters/rltp/transport'
 import type { ContactId, IdentityNs, Mnemonic, Secret } from '../src/port'
 import { secret } from '../src/port'
@@ -145,6 +146,8 @@ export async function loopbackDevice(opts: {
    *  (store-idb.ts). Only for a device that alone opens its databases (its own IndexedDB, or a scope of
    *  names no one else opens: the gesture measurement); default false, a row check per read */
   exclusive?: boolean
+  /** the session opens its holder with this instead of on the one value (holder-rows.ts) */
+  holderOpener?: HolderOpener
   /** reopen an identity set up before instead of setting one up: its simulated device (vault, prefs,
    *  keystore) and how far its entropy ran; `idb` must hold its databases. The runtime boots, the vault
    *  opens with the harness passphrase and the holder opens, as the app does at a cold start */
@@ -170,6 +173,7 @@ export async function loopbackDevice(opts: {
     ceremony: opts.ceremony ?? 'card',
     ...(opts.lifecycle ? { lifecycle: opts.lifecycle } : {}),
     ...(opts.perf ? { perf: opts.perf } : {}),
+    ...(opts.holderOpener ? { holderOpener: opts.holderOpener } : {}),
     identity,
     idb,
     transport,

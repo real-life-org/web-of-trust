@@ -100,6 +100,26 @@ export default defineConfig([
       ],
     },
   },
+  {
+    // the harness opens a holder on the rows of the library's testing entry over the app's record store
+    // (harness.html?measure=gestures&holder=rows): this one module, never src/, and of the library its root, the
+    // testing entry and dist/core.js (jcs) only
+    files: ['harness/holder-rows.ts', 'tests/boundaries/fixtures/harness/holder-rows.ts'],
+    rules: restrict({ regex: '(^|/)@real-life/trust-protocol/(?!testing$|dist/core\\.js$)', message: 'harness/holder-rows.ts takes the root, /testing and dist/core.js of the core library, nothing else.' }, CAPACITOR, HTML5_QRCODE),
+  },
+  {
+    // the record store's tests run the library's own contract suite (`recordStoreContract`, from the
+    // testing entry, which src/ may not import) against the adapter, in vitest and in Chromium: the
+    // adapter's contract is with the library's port and suite; the tests of the harness's holder on rows hold it to
+    // the library's measure of a commit and to stocks of the library's builder
+    files: ['tests/rltp/record-store-idb.*', 'tests/rltp/record-pages.test.ts', 'tests/rltp/record-read-ahead.test.ts', 'tests/harness/holder-rows-*.test.ts', 'e2e/record-store-idb/**'],
+    rules: {
+      'no-restricted-imports': [
+        'error',
+        { paths: ['@real-life/trust-protocol/internal'].map((name) => ({ name, message: LIB.message })), patterns: [CAPACITOR, HTML5_QRCODE] },
+      ],
+    },
+  },
   { files: ['**/src/platform/**'], ignores: ['**/src/platform/capacitor/**', '**/src/platform/web/**'], rules: restrict(LIB, CAPACITOR, HTML5_QRCODE, REACT) },
   { files: ['**/src/platform/web/**'], rules: restrict(LIB, CAPACITOR, REACT) },
   { files: ['**/src/platform/capacitor/**'], rules: restrict(LIB, HTML5_QRCODE, REACT) },

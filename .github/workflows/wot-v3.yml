@@ -65,6 +65,37 @@ jobs:
       - name: Store-build check on the web target (§8.2)
         run: pnpm build:web
 
+  # The record store over IndexedDB (src/adapters/rltp/record-store-idb.ts) in real Chromium: the
+  # library's contract suite, transactions that end by themselves, two tabs, a tab that crashes during
+  # a commit. Unit tests run it on fake-indexeddb only. The runner is pinned: the Playwright of this app
+  # (1.58) installs no Chromium on the image behind ubuntu-latest (26.04).
+  record-store-browser:
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: apps/wot-v3
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'pnpm'
+
+      - name: Install (wot-v3 only)
+        working-directory: .
+        run: pnpm install --frozen-lockfile --filter wot-v3
+
+      - name: Chromium
+        run: pnpm exec playwright install --with-deps chromium
+
+      - name: Record store in Chromium
+        run: pnpm test:record-store:browser
+
   # The native rules without a web bundle and without the mediator: JUnit of the own plugins
   # (BiometricPolicy; BiometricStore on the real AtomicFile and SharedPreferences under
   # Robolectric, API 28 and 35) and Android lint. `cap update` writes the plugin projects

@@ -7,6 +7,7 @@ import { IDBFactory } from 'fake-indexeddb'
 import { loopbackDevice, LOOPBACK_PHRASES, memoryCarrier } from '../../harness/loopback'
 import { MEASURE_PREFIX, measureScope, STALE_AFTER_MS } from '../../harness/measure-scope'
 import { appDbName, holderDbName } from '../../src/adapters/rltp'
+import { holderRowsDbName } from '../../harness/holder-rows'
 import { VAULT_DB_NAME } from '../../src/platform/seed-vault/idb'
 import { LEGACY_SEED_VAULT_DB_NAME } from '../../src/platform/web/identity'
 import { virtualClock } from '../../src/platform/fake'
@@ -105,6 +106,7 @@ it('leftovers of an aborted measurement run are deleted once stale, a recent run
   const t = (ms: number) => ms.toString(36)
   const old = `${MEASURE_PREFIX}${t(now - STALE_AFTER_MS - 1)}-0a0b0c0d-${holderDbName(NS)}`
   const oldApp = `${MEASURE_PREFIX}${t(now - STALE_AFTER_MS - 1)}-0a0b0c0d-${appDbName(NS)}`
+  const oldRows = `${MEASURE_PREFIX}${t(now - STALE_AFTER_MS - 1)}-0a0b0c0d-${holderRowsDbName(NS)}`
   const recent = `${MEASURE_PREFIX}${t(now - 1000)}-01020304-${holderDbName(NS)}`
   // names another program could have chosen: none is a run's, whatever its middle part parses to
   const lookalikes = [
@@ -123,11 +125,11 @@ it('leftovers of an aborted measurement run are deleted once stale, a recent run
     // a leading zero: parses to the same old time, but is not how a run writes it
     `${MEASURE_PREFIX}0${t(now - STALE_AFTER_MS - 1)}-0a0b0c0d-${holderDbName(NS)}`,
   ]
-  for (const n of [old, oldApp, recent, ...lookalikes, ...FOREIGN]) await put(origin, n, n)
+  for (const n of [old, oldApp, oldRows, recent, ...lookalikes, ...FOREIGN]) await put(origin, n, n)
   const scope = measureScope(origin as unknown as globalThis.IDBFactory, { now })
   const { own, stale } = await scope.clean(2000)
   expect(own).toEqual([])
-  expect(stale.map((x) => x.name).sort()).toEqual([old, oldApp].sort())
+  expect(stale.map((x) => x.name).sort()).toEqual([old, oldApp, oldRows].sort())
   expect(stale.every((x) => x.result === 'deleted')).toBe(true)
   expect(await names(origin)).toEqual([recent, ...lookalikes, ...FOREIGN].sort())
   // every kept database still holds what was written to it

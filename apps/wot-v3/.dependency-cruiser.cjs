@@ -9,6 +9,8 @@
 
 const P = '(^|/)src/' // the app source, or the mirrored source of a fixture
 const LIB = '(^|/)@real-life/trust-protocol(/|$)'
+// the one harness module beside the adapter that uses the library, and its negative fixture
+const HOLDER_ROWS = '^(tests/boundaries/fixtures/)?harness/holder-rows\\.ts$'
 const CAPACITOR = '(^|/)(@capacitor/|@capacitor-community/|@capawesome/|@real-life-org/capacitor-|capacitor-[^/]+(/|$))'
 const HTML5_QRCODE = '(^|/)html5-qrcode(/|$)'
 const VTI = '(^|/)(@openvtc/|@noble/)'
@@ -24,10 +26,18 @@ module.exports = {
   forbidden: [
     {
       name: 'lib-only-in-rltp-adapter',
-      comment: 'Only src/adapters/rltp may import @real-life/trust-protocol (architecture §0, §1.1).',
+      comment: 'Only src/adapters/rltp may import @real-life/trust-protocol (architecture §0, §1.1); beside it harness/holder-rows.ts, held to its entries by the next rule.',
       severity: 'error',
-      from: { pathNot: `${P}adapters/rltp/` },
+      from: { pathNot: [`${P}adapters/rltp/`, HOLDER_ROWS] },
       to: { path: LIB },
+    },
+    {
+      name: 'holder-rows-library-entries',
+      comment:
+        'harness/holder-rows.ts (a holder on the rows of the library, for measuring) may import the library\'s root, its testing entry and dist/core.js (jcs), nothing else of it: not /internal, no adapter.',
+      severity: 'error',
+      from: { path: HOLDER_ROWS },
+      to: { path: LIB, pathNot: `(^|/)@real-life/trust-protocol/dist/(index|testing|core)\\.(js|d\\.ts)$` },
     },
     {
       name: 'vti-only-in-rltp-wire',

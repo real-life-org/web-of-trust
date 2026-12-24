@@ -14,7 +14,7 @@
 // a run of hours a build, `pnpm build:harness`, then `VITE_TARGET=harness npx vite preview --outDir dist-harness
 // --port <port>`):
 //   node scripts/measure-gestures.mjs build --url http://localhost:<port> --peers 100 --msgs 5 --pending 5 \
-//        --snapshot <file.ndjson> --result <file.txt> [--idb real|fake] [--reads memory|row] [--only-stock]
+//        --snapshot <file.ndjson> --result <file.txt> [--idb real|fake] [--reads memory|row] [--holder one|rows] [--only-stock]
 //   node scripts/measure-gestures.mjs load --url http://localhost:<port> --snapshot <file.ndjson> \
 //        --result <file.txt> [--name <shown in the result>]
 //   node scripts/measure-gestures.mjs grow --url http://localhost:<port> --snapshot <in.ndjson> --peers 300 \
@@ -50,7 +50,7 @@ const resultFile = opt('result')
 if (!url || !snapshot || !resultFile) usage('--url, --snapshot and --result are needed')
 
 const q = new URLSearchParams({ measure: 'gestures' })
-for (const k of ['idb', 'reads']) if (opt(k)) q.set(k, opt(k))
+for (const k of ['idb', 'reads', 'holder']) if (opt(k) !== undefined) q.set(k, opt(k))
 if (rest.includes('--only-stock')) q.set('only', 'stock')
 if (mode === 'build') {
   for (const k of ['peers', 'msgs', 'pending']) if (opt(k)) q.set(k, opt(k))

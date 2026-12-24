@@ -210,6 +210,15 @@ export function measureCounts(q: URLSearchParams): { peers: number; msgs: number
   return { peers, msgs: count('msgs', 10, 0, MAX_MSGS), pending: count('pending', 0, 0, peers) }
 }
 
+/** The holder a measured A opens on (`holder=`): the one value when absent; anything but the two is refused. */
+export function measureHolder(q: URLSearchParams): 'one' | 'rows' {
+  const given = q.getAll('holder')
+  if (given.length === 0) return 'one'
+  const [holder] = given
+  if (given.length > 1 || (holder !== 'one' && holder !== 'rows')) throw new Error(`holder=${given.join(', ')}: holder=one or holder=rows is expected, once`)
+  return holder
+}
+
 /** One event of a probe's timeline (perf.ts `TimelineEvent`). */
 export interface TimelineLine {
   readonly at: number
