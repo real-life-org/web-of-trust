@@ -119,6 +119,12 @@ does under a real Web Lock (`src/adapters/rltp/store-idb.ts`, exclusive). `reads
 per read instead (the store's default, and the app's without the Locks API). The result names the mode
 (`store reads of A: from memory (exclusive)` or `row check per read`).
 
+`holder=rows` measures A on the library's logical rows over the IndexedDB record store (`harness/holder-rows.ts`)
+instead of on the one value (`holder=one`, the default; any other value is an error). The stock is built, grown
+or restored, and saved, on the one value; then A opens on rows twice: the first opening copies the one value
+and is not measured, the second is the measured cold open, and the gestures follow on it. The result names the
+holder (`holder of A: …`) and the copy; `reads` is of the one-value store only. The driver takes `--holder rows`.
+
 The result:
 
 - where the stock came from (built in this run, with the setup time, or a snapshot with what built it)
