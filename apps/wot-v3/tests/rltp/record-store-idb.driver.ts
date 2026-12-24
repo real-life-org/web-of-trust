@@ -137,8 +137,8 @@ export async function stock(idb: IDBFactory, keyRange: typeof IDBKeyRange, name 
       recs.map(async (rec, i) => {
         const low = keys[i]![1]
         const high = keys[i + 1]?.[1] ?? null
-        const text = await sealer.openText(`record-pages/1\u0000${name}\u0000page\u0000${low}`, rec.blob)
-        return { low, high, n: rec.n, size: rec.size, rows: decodePage(text.slice(1), { low, high, n: rec.n, size: rec.size }) }
+        const bytes = await sealer.openBytes(`record-pages/1\u0000${name}\u0000page\u0000${low}`, rec.blob)
+        return { low, high, n: rec.n, size: rec.size, rows: decodePage(bytes, { low, high, n: rec.n, size: rec.size }) }
       }),
     )
   }

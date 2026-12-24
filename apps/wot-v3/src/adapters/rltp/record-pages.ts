@@ -1,14 +1,14 @@
 // The pages of the record store over IndexedDB (record-store-idb.ts): how rows are packed into pages, how a page
-// is written as text, and what a commit rewrites. Pure of IndexedDB and of sealing: the adapter reads, opens,
+// is written as bytes, and what a commit rewrites. Pure of IndexedDB and of sealing: the adapter reads, opens,
 // seals and writes; everything that decides the shape of the pages is here.
 //
 // A page covers a range of keys [low, high) and holds every row of it, in key order. The pages of a stock are
 // one unbroken chain: the first has the low '' (no row key is empty), each `high` is the next page's `low`, the
 // last has `high` null (no end). A stock without rows is one empty page. `low` is where the page is stored,
-// `high` stands inside its text: so a missing page, a page put in between, and a page of an earlier cut of the
+// `high` stands inside its bytes: so a missing page, a page put in between, and a page of an earlier cut of the
 // chain are found by whoever reads the page and the low of the next one.
 //
-// Sizes. A row counts its key, its value (UTF-8) and ROW_FRAME for what stands around it in the page's text; a page
+// Sizes. A row counts its key, its value (UTF-8) and ROW_FRAME for what stands beside them in the page; a page
 // counts its rows.
 //   - a row over ROW_ALONE is large: it stands in a page of its own, whatever its size;
 //   - every other page holds at most PAGE_TARGET.
@@ -52,8 +52,8 @@ export const ROW_ALONE = 4 * KIB
 export const ROW_RESTS = 3 * KIB
 /** how many neighbouring pages a merge looks at together */
 export const WINDOW = 4
-/** a row's part of the page's text beside its key and value: quotes, commas, a length (escapes in the value are
- *  not counted: a page of JSON values is a little longer as text) */
+/** a row's part of the page beside its key and value: in the index the key's quotes, two commas and the length of
+ *  the value (at most six digits), rounded up */
 export const ROW_FRAME = 16
 
 export interface PageRow {
@@ -279,36 +279,63 @@ export function mayMerge(w: readonly { n: number; size: number }[]): boolean {
 }
 
 // ---------------------------------------------------------------------------------------------------
-// A page as text: JSON of [high, key, value, bytes, key, value, bytes, ...] (`bytes` the UTF-8 length of the value).
-// Parsing makes every value a string of its own. Cut out of the page's text instead, each would keep the whole page
-// in memory for as long as anyone holds it, in the representation of the page (two bytes a character as soon as one
-// row of the page needs them), and what the library does with the values afterwards would pay for that.
+// A page as bytes: the length of the index (four bytes, big-endian), the index, then the values' UTF-8 one after
+// another in the order of the index, and nothing after them. The index is the JSON of [high, key, bytes, key, bytes,
+// ...], `bytes` the length of the key's value. So a value is written as it is, without escapes, and found by adding up
+// the lengths before it.
+//
+// Every value is decoded to a string of its own. Cut out of one text of the page instead, each would keep the whole
+// page in memory for as long as anyone holds it.
 
-export function encodePage(high: string | null, rows: readonly PageRow[]): string {
-  const out: Array<string | number | null> = [high]
-  for (const r of rows) out.push(r.key, r.value, r.bytes)
-  return JSON.stringify(out)
+const INDEX_AT = 4
+const toUtf8 = new TextEncoder()
+/** malformed UTF-8 throws, and a leading U+FEFF is part of the text */
+const fromUtf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
+
+/** The page that ends at `high` with these rows. Throws when a row's `bytes` is not the length of its value: what is
+ *  written is what `decodePage` reads. */
+export function encodePage(high: string | null, rows: readonly PageRow[]): Uint8Array<ArrayBuffer> {
+  const index = toUtf8.encode(JSON.stringify([high, ...rows.flatMap((r) => [r.key, r.bytes])]))
+  const out = new Uint8Array(INDEX_AT + index.length + rows.reduce((n, r) => n + r.bytes, 0))
+  new DataView(out.buffer).setUint32(0, index.length)
+  out.set(index, INDEX_AT)
+  let at = INDEX_AT + index.length
+  for (const r of rows) {
+    const { read, written } = toUtf8.encodeInto(r.value, out.subarray(at, at + r.bytes))
+    if (read !== r.value.length || written !== r.bytes) throw new Error('record pages: a row counts another length than its value has')
+    at += r.bytes
+  }
+  return out
 }
 
-/** The rows of the page [low, high) from its text, held to what its record and the next page say of it (`high`,
- *  `n`, `size`). Throws an Error with what differs. */
-export function decodePage(text: string, at: { readonly low: string; readonly high: string | null; readonly n: number; readonly size: number }): PageRow[] {
-  const page = JSON.parse(text) as unknown
-  if (!Array.isArray(page) || page.length % 3 !== 1) throw new Error('it is no page')
-  const high = page[0] as unknown
+/** The rows of the page [low, high) from its bytes, held to what its record and the next page say of it (`high`,
+ *  `n`, `size`). Throws an Error with what differs: every length is held to the bytes that are there before anything
+ *  is read with it, and at the end none may be left over. */
+export function decodePage(page: Uint8Array<ArrayBuffer>, at: { readonly low: string; readonly high: string | null; readonly n: number; readonly size: number }): PageRow[] {
+  if (page.length < INDEX_AT) throw new Error('it is no page')
+  const values = INDEX_AT + new DataView(page.buffer, page.byteOffset, page.byteLength).getUint32(0)
+  if (values > page.length) throw new Error('its index is longer than the page')
+  const index = JSON.parse(fromUtf8.decode(page.subarray(INDEX_AT, values))) as unknown
+  if (!Array.isArray(index) || index.length % 2 !== 1) throw new Error('it is no page')
+  const high = index[0] as unknown
   if (high !== at.high) throw new Error(`it ends at ${high === null ? 'the end' : String(high)}, the next page begins at ${at.high ?? 'the end'}`)
   const rows: PageRow[] = []
   let last: string | null = null
   let size = 0
-  for (let i = 1; i < page.length; i += 3) {
-    const [key, value, bytes] = [page[i], page[i + 1], page[i + 2]] as [unknown, unknown, unknown]
-    if (typeof key !== 'string' || typeof value !== 'string' || !Number.isInteger(bytes) || (bytes as number) < value.length) throw new Error('it holds a row that is not one')
+  let from = values
+  for (let i = 1; i < index.length; i += 2) {
+    const [key, bytes] = [index[i], index[i + 1]] as [unknown, unknown]
+    if (typeof key !== 'string' || !Number.isInteger(bytes) || (bytes as number) < 0) throw new Error('it holds a row that is not one')
+    const to = from + (bytes as number)
+    if (to > page.length) throw new Error('a row reaches past the end of the page')
     if (key < at.low || (at.high !== null && key >= at.high) || (last !== null && key <= last)) throw new Error('a row stands outside its range or order')
-    const row: PageRow = { key, value, bytes: bytes as number }
+    const row: PageRow = { key, value: fromUtf8.decode(page.subarray(from, to)), bytes: bytes as number }
+    from = to
     last = key
     size += rowSize(row)
     rows.push(row)
   }
+  if (from !== page.length) throw new Error('it holds more than its rows')
   if (rows.length !== at.n || size !== at.size) throw new Error('its record names another number or size of rows')
   return rows
 }

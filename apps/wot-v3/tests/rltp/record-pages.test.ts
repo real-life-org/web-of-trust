@@ -61,7 +61,7 @@ describe('sizes', () => {
     expect(cut('', 'z', [row('b', ROW_ALONE + 1), four[2]!]).map((p) => [p.low, p.high, p.n])).toEqual([['', 'c', 1], ['c', 'z', 1]])
     expect(cut('', null, []).map((p) => [p.low, p.high, p.n])).toEqual([['', null, 0]])
   })
-  it('the text of a page is about as long as its size, also for many empty values', () => {
+  it('a page is about as long as its size, also for many empty values', () => {
     const rows = Array.from({ length: 700 }, (_, i): PageRow => ({ key: `k${i}`, value: '', bytes: 0 }))
     for (const p of cut('', null, rows)) expect(encodePage(p.high, p.rows!).length).toBeLessThan(PAGE_TARGET + 256)
   })
@@ -71,26 +71,83 @@ describe('sizes', () => {
     const at = { low: 'k', high: 'l', n: rows.length, size: rows.reduce((n, r) => n + rowSize(r), 0) }
     expect(decodePage(encodePage('l', rows), at)).toEqual(rows)
   })
-  it('a text that is no page, or another one, throws an Error and answers no row', () => {
-    const rows: PageRow[] = [{ key: 'b', value: 'one', bytes: 3 }, { key: 'c', value: 'two', bytes: 3 }]
-    const at = { low: 'a', high: 'd', n: 2, size: rows.reduce((n, r) => n + rowSize(r), 0) }
-    const good = encodePage('d', rows)
-    expect(decodePage(good, at).length).toBe(2)
-    const bad: Array<[string, typeof at | { low: string; high: null; n: number; size: number }]> = [
-      ['', at], ['x', at], ['{}', at], ['[]', at], ['null', at], ['"d"', at], ['["d"]', at], ['["d","b"]', at], ['["d","b","one"]', at], ['["d","b","one","3"]', at],
-      ['["d",1,"one",3]', at], ['["d","b",1,3]', at], ['["d","b","one",1]', at], ['["d","b","one",3.5]', at], ['["d","b","one",-3]', at], ['["d","b","one",null]', at],
-      [good + 'x', at], [good.slice(0, -1), at], [encodePage('e', rows), at], [encodePage(null, rows), at], [encodePage('d', [...rows].reverse()), at], [encodePage('d', [rows[0]!, rows[0]!]), at],
-      [good, { ...at, low: 'bb' }], [good, { ...at, high: 'c' }], [good, { ...at, high: null }], [good, { ...at, n: 1 }], [good, { ...at, size: at.size + 1 }],
-    ]
-    for (const [text, of] of bad) {
-      let e: unknown = null
-      try {
-        decodePage(text, of)
-      } catch (x) {
-        e = x
-      }
-      expect(e instanceof Error, JSON.stringify([text, of])).toBe(true)
+  /** a page's bytes from the parts given: an index (as it stands, or its JSON), the length it says it has, the values */
+  const bytesOf = (index: unknown, values: string | Uint8Array, says?: number) => {
+    const enc = new TextEncoder()
+    const i = index instanceof Uint8Array ? index : enc.encode(typeof index === 'string' ? index : JSON.stringify(index))
+    const v = typeof values === 'string' ? enc.encode(values) : values
+    const out = new Uint8Array(4 + i.length + v.length)
+    new DataView(out.buffer).setUint32(0, says ?? i.length)
+    out.set(i, 4)
+    out.set(v, 4 + i.length)
+    return out
+  }
+  const two: PageRow[] = [{ key: 'b', value: 'one', bytes: 3 }, { key: 'c', value: 'two', bytes: 3 }]
+  const at = { low: 'a', high: 'd' as string | null, n: 2, size: two.reduce((n, r) => n + rowSize(r), 0) }
+  const good = encodePage('d', two)
+  const index = JSON.stringify(['d', 'b', 3, 'c', 3])
+  const more = (b: Uint8Array, ...x: number[]) => Uint8Array.from([...b, ...x])
+  // each malformation alone, with counts that agree with it wherever they can: so it is this check that finds it
+  const malformed: Array<[what: string, page: Uint8Array<ArrayBuffer>, of?: Partial<typeof at>, why?: RegExp]> = [
+    ['no byte', new Uint8Array(0), {}, /no page/],
+    ['three bytes', good.slice(0, 3), {}, /no page/],
+    ['only the length of an index', good.slice(0, 4), {}, /longer than the page/],
+    ['an index of no byte', bytesOf('', ''), { n: 0, size: 0 }],
+    ['an index longer than the page', bytesOf(index, 'onetwo', 1000), {}, /longer than the page/],
+    ['an index longer than any page', bytesOf(index, 'onetwo', 0xffffffff), {}, /longer than the page/],
+    ['an index cut one byte short', bytesOf(index, 'onetwo', index.length - 1)],
+    ['an index one byte too long', bytesOf(index, 'onetwo', index.length + 1)],
+    ['an index that is no JSON', bytesOf('x', '')],
+    ['an index that is no UTF-8', bytesOf(Uint8Array.of(0x5b, 0x22, 0xff, 0x22, 0x5d), '')],
+    ['an index that is no list', bytesOf('{}', ''), { n: 0, size: 0 }, /no page/],
+    ['an index that is null', bytesOf('null', ''), { n: 0, size: 0 }, /no page/],
+    ['an empty index', bytesOf([], ''), { n: 0, size: 0 }, /no page/],
+    ['a key without a length', bytesOf(['d', 'b', 3, 'c'], 'onetwo'), {}, /no page/],
+    ['a key that is a number', bytesOf(['d', 1, 3, 'c', 3], 'onetwo'), {}, /not one/],
+    ['a length that is a text', bytesOf(['d', 'b', '3', 'c', 3], 'onetwo'), {}, /not one/],
+    ['a length that is null', bytesOf(['d', 'b', null, 'c', 3], 'onetwo'), {}, /not one/],
+    ['a length that is no whole number', bytesOf(['d', 'b', 2.5, 'c', 3.5], 'onetwo'), {}, /not one/],
+    ['a negative length', bytesOf(['d', 'b', -1, 'c', 7], 'onetwo'), {}, /not one/],
+    ['a length past the end', bytesOf(['d', 'b', 3, 'c', 4], 'onetwo'), { size: at.size + 1 }, /past the end/],
+    ['a first length past the end', bytesOf(['d', 'b', 1e9, 'c', 3], 'onetwo'), { size: at.size + 1e9 - 3 }, /past the end/],
+    ['lengths short of the values: a byte left over', bytesOf(['d', 'b', 3, 'c', 2], 'onetwo'), { size: at.size - 1 }, /more than its rows/],
+    ['a byte after the last value', more(good, 0), {}, /more than its rows/],
+    ['values of a row the index does not name', bytesOf(['d', 'b', 3], 'onetwo'), { n: 1, size: rowSize(two[0]!) }, /more than its rows/],
+    ['the last byte missing', good.slice(0, -1), {}, /past the end/],
+    ['a value that is no UTF-8', bytesOf(index, Uint8Array.of(0x6f, 0xff, 0x65, 0x74, 0x77, 0x6f))],
+    ['lengths that cut a character in two', bytesOf(['d', 'b', 1, 'c', 1], 'ü'), { size: at.size - 4 }],
+    ['the keys in the wrong order', encodePage('d', [...two].reverse()), {}, /range or order/],
+    ['a key twice', encodePage('d', [two[0]!, two[0]!]), {}, /range or order/],
+    ['a key before the page', good, { low: 'bb' }, /range or order/],
+    ['a key at the end of the page', encodePage('c', two), { high: 'c' }, /range or order/],
+    ['another end than the next page begins at', good, { high: 'e' }, /it ends at/],
+    ['an end where the stock goes on', encodePage(null, two), {}, /it ends at/],
+    ['no end where the stock ends', good, { high: null }, /it ends at/],
+    ['an end that is no key', bytesOf([4, 'b', 3, 'c', 3], 'onetwo'), {}, /it ends at/],
+    ['another number of rows in the record', good, { n: 1 }, /another number or size/],
+    ['another size in the record', good, { size: at.size + 1 }, /another number or size/],
+  ]
+  it.each(malformed)('a page is refused with an Error, never read short: %s', (_what, page, of, why) => {
+    expect(decodePage(good, at).map((r) => r.value)).toEqual(['one', 'two'])
+    let e: unknown = null
+    let rows: unknown = null
+    try {
+      rows = decodePage(page, { ...at, ...of })
+    } catch (x) {
+      e = x
     }
+    expect(rows).toBe(null)
+    expect(e instanceof Error).toBe(true)
+    if (why) expect((e as Error).message).toMatch(why)
+  })
+  it('a page inside a larger buffer is read from its own bytes', () => {
+    const buffer = new Uint8Array(good.length + 20).fill(0x5b)
+    buffer.set(good, 7)
+    expect(decodePage(buffer.subarray(7, 7 + good.length), at)).toEqual(two)
+  })
+  it('a row that counts another length than its value has is not written', () => {
+    for (const bytes of [0, 2, 4]) expect(() => encodePage('d', [{ key: 'b', value: 'one', bytes }])).toThrow('another length')
+    expect(() => encodePage('d', [{ key: 'b', value: 'ü', bytes: 1 }])).toThrow('another length')
   })
   it('a commit that only adds rows or lets them grow, without a split, asks for no neighbour', async () => {
     const pages: Page<string>[] = [{ low: '', high: 'm', n: 1, size: rowSize(row('b', 900)), rows: [row('b', 900)], stored: 'p' }]
@@ -332,6 +389,41 @@ describe('pages lost, moved or put back', () => {
       const rec = (await x.rec(x.at[1])) as object
       await x.s.raw((os) => void os.put({ ...rec, ...change }, ['p', x.at[1]]))
       await found(x.s, x.v, x.at[1])
+    }
+  })
+
+  it('bytes that are no page, sealed as one at its place: damaged in every call, nothing is written', async () => {
+    const value = new TextEncoder().encode('one')
+    const page = (index: string, says = index.length, tail: Uint8Array = value) => {
+      const out = new Uint8Array(4 + index.length + tail.length)
+      new DataView(out.buffer).setUint32(0, says)
+      out.set(new TextEncoder().encode(index), 4)
+      out.set(tail, 4 + index.length)
+      return out
+    }
+    const index = '[null,"c/0000",3]'
+    const size = 6 + 3 + ROW_FRAME
+    const s = await stock()
+    const v = await ok(s.connect().commit(null, { kind: 'create', head: 'h', lock: LOCK, put: [{ key: key(0), value: 'one' }] }))
+    const put = async (bytes: Uint8Array<ArrayBuffer>, n = 1, of = size) => {
+      const blob = await s.sealer.sealBytes(`${s.layout}\u0000${s.name}\u0000page\u0000`, bytes)
+      await s.raw((os) => void os.put({ blob, n, size: of }, ['p', '']))
+    }
+    await put(page(index))
+    expect(short(await everyRow(s.connect()))).toBe('c/0000=3:one')
+    const bad: Array<[Uint8Array<ArrayBuffer>, number?]> = [
+      [new Uint8Array(0)],
+      [page(index, 0xffffffff)],
+      [page(index, 3)],
+      [page('[null,"c/0000",4]'), size + 1],
+      [page('[null,"c/0000",2]'), size - 1],
+      [page('[null,"c/0000",3')],
+      [page(index, undefined, new TextEncoder().encode('one!'))],
+      [new TextEncoder().encode('v[null,"c/0000","one",3]')],
+    ]
+    for (const [bytes, of] of bad) {
+      await put(bytes, 1, of)
+      await found(s, v, '')
     }
   })
 

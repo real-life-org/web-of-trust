@@ -29,22 +29,22 @@
 //
 // Sealing. Every text is stored only sealed under the DEK (sealed.ts), bound to what it is by the additional
 // data (AAD): the layout, the database name, the kind of record, and its identity: a page's `low`, the head's
-// token, the progress's meta. The keys of the rows stand inside the sealed text.
+// token, the progress's meta. A page is sealed as bytes (record-pages.ts); the keys of its rows stand inside.
 //
-// What identifies a page is its `low`, the key it is stored at, and its text says where it ends. No id and no
+// What identifies a page is its `low`, the key it is stored at, and its bytes say where it ends. No id and no
 // list of the pages beside them: a list would be written with every commit and grow with the stock, and a page
 // is found by its key alone. Found as damage, never answered as rows: a page at another place, of another
 // database or another layout (it does not open); a page whose end is not where the next page begins, so a
 // missing page, one put in between, and one from before a split or merge, when the page or the one before it is
 // read (a scan over the range reads both; a `get` reads only the page its key falls in); clear counts that
-// differ from the text. NOT found here: an older sealing of a page put back at its place while its range is the
+// differ from the page. NOT found here: an older sealing of a page put back at its place while its range is the
 // same, and an older state of the whole database. The page and its neighbours then agree with each other; that
 // takes a tree over the stock's state, which is the library's plan.
 //
 // The lock is sealed as the old store seals its value (AAD = database name), so an older reader opens
 // it. A page, head or progress that does not open fails the call with `damaged`; it is never left out.
 // The old value is opened only by readHead (it can be megabytes); get and scan open the head or the
-// progress beside their pages. Texts are sealed with a one-character prefix, because the sealer's
+// progress beside their pages. Head and progress are sealed with a one-character prefix, because the sealer's
 // TextDecoder drops a leading U+FEFF that a value must keep.
 //
 // One transaction per read call. A read takes the head records and its pages in one readonly transaction (with
@@ -281,13 +281,13 @@ export function idbRecordStore(opts: { idb: IDBFactory; keyRange: typeof IDBKeyR
   const { name, sealer, seams, keyRange: K } = opts
   const sealPrefix = 'v'
   const aad = (what: string, id: string): string => `${LAYOUT}\u0000${name}\u0000${what}\u0000${id}`
-  const seal = (what: string, id: string, text: string): Promise<SealedBlob> => sealer.sealText(aad(what, id), sealPrefix + text)
-  const open = async (what: string, id: string, blob: SealedBlob): Promise<string> => {
+  const seal = (what: 'head' | 'progress', id: string, text: string): Promise<SealedBlob> => sealer.sealText(aad(what, id), sealPrefix + text)
+  const open = async (what: 'head' | 'progress', id: string, blob: SealedBlob): Promise<string> => {
     let text: string
     try {
       text = await sealer.openText(aad(what, id), blob)
     } catch (e) {
-      throw damaged(what === 'page' ? `the page at '${id}' does not open` : `the ${what} does not open`, e)
+      throw damaged(`the ${what} does not open`, e)
     }
     if (!text.startsWith(sealPrefix)) throw damaged(`the ${what} has no format mark`)
     return text.slice(sealPrefix.length)
@@ -389,9 +389,14 @@ export function idbRecordStore(opts: { idb: IDBFactory; keyRange: typeof IDBKeyR
   const NO_FIRST = 'the first page is missing'
   /** opens a page and holds it to its place, its range and its record */
   const openPage = async (p: Page<StoredPage>): Promise<PageRow[]> => {
-    const text = await open('page', p.low, (p.stored as StoredPage).rec.blob)
+    let bytes: Uint8Array<ArrayBuffer>
     try {
-      return decodePage(text, p)
+      bytes = await sealer.openBytes(aad('page', p.low), (p.stored as StoredPage).rec.blob)
+    } catch (e) {
+      throw damaged(`the page at '${p.low}' does not open`, e)
+    }
+    try {
+      return decodePage(bytes, p)
     } catch (e) {
       throw damaged(`the page at '${p.low}': ${e instanceof Error ? e.message : String(e)}`, e)
     }
@@ -558,7 +563,7 @@ export function idbRecordStore(opts: { idb: IDBFactory; keyRange: typeof IDBKeyR
       throw e
     }
     const { f, st, got } = pre
-    const check = async (what: string, id: string, blob: SealedBlob) => {
+    const check = async (what: 'head' | 'progress', id: string, blob: SealedBlob) => {
       try {
         await open(what, id, blob)
         seen.set(ivHex(blob), true)
@@ -609,7 +614,7 @@ export function idbRecordStore(opts: { idb: IDBFactory; keyRange: typeof IDBKeyR
     const lows = new Set(write.map((p) => p.low))
     const put = await Promise.all(
       write.map(async (p) => {
-        return [p.low, { blob: await seal('page', p.low, encodePage(p.high, p.rows as readonly PageRow[])), n: p.n, size: p.size }] as const
+        return [p.low, { blob: await sealer.sealBytes(aad('page', p.low), encodePage(p.high, p.rows as readonly PageRow[])), n: p.n, size: p.size }] as const
       }),
     )
     // stretches of the chain: pages that follow one another

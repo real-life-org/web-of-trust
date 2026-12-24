@@ -25,6 +25,9 @@ export interface Sealer {
   sealText(aad: string, text: string): Promise<SealedBlob>
   /** the sealed JSON text, unparsed; throws as `open` */
   openText(aad: string, blob: SealedBlob): Promise<string>
+  /** as sealText and openText, of bytes */
+  sealBytes(aad: string, bytes: Uint8Array<ArrayBuffer>): Promise<SealedBlob>
+  openBytes(aad: string, blob: SealedBlob): Promise<Uint8Array<ArrayBuffer>>
 }
 
 export async function createSealer(dek: Uint8Array, opts: { subtle?: SubtleCrypto; random?: (n: number) => Uint8Array } = {}): Promise<Sealer> {
@@ -32,13 +35,15 @@ export async function createSealer(dek: Uint8Array, opts: { subtle?: SubtleCrypt
   const subtle = opts.subtle ?? globalThis.crypto.subtle
   const random = opts.random ?? ((n: number) => globalThis.crypto.getRandomValues(new Uint8Array(n)))
   const key = await subtle.importKey('raw', copy(dek), 'AES-GCM', false, ['encrypt', 'decrypt'])
-  const sealText = async (aad: string, text: string): Promise<SealedBlob> => {
+  const sealBytes = async (aad: string, bytes: Uint8Array<ArrayBuffer>): Promise<SealedBlob> => {
     const iv = copy(random(12))
-    const ct = await subtle.encrypt({ name: 'AES-GCM', iv, additionalData: enc.encode(aad) }, key, enc.encode(text))
+    const ct = await subtle.encrypt({ name: 'AES-GCM', iv, additionalData: enc.encode(aad) }, key, bytes)
     return { iv, ct: new Uint8Array(ct) }
   }
-  const openText = async (aad: string, blob: SealedBlob): Promise<string> =>
-    dec.decode(await subtle.decrypt({ name: 'AES-GCM', iv: copy(blob.iv), additionalData: enc.encode(aad) }, key, copy(blob.ct)))
+  const openBytes = async (aad: string, blob: SealedBlob): Promise<Uint8Array<ArrayBuffer>> =>
+    new Uint8Array(await subtle.decrypt({ name: 'AES-GCM', iv: copy(blob.iv), additionalData: enc.encode(aad) }, key, copy(blob.ct)))
+  const sealText = (aad: string, text: string): Promise<SealedBlob> => sealBytes(aad, enc.encode(text))
+  const openText = async (aad: string, blob: SealedBlob): Promise<string> => dec.decode(await openBytes(aad, blob))
   return {
     seal: (aad, value) => sealText(aad, JSON.stringify(value)),
     async open<T>(aad: string, blob: SealedBlob): Promise<T> {
@@ -46,5 +51,7 @@ export async function createSealer(dek: Uint8Array, opts: { subtle?: SubtleCrypt
     },
     sealText,
     openText,
+    sealBytes,
+    openBytes,
   }
 }
