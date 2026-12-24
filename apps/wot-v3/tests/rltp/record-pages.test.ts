@@ -8,7 +8,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { IDBFactory, IDBKeyRange } from 'fake-indexeddb'
 import { RecordStoreError, type RecordChange, type RecordStore } from '@real-life/trust-protocol'
 import { RecordLayoutError, type RecordStoreSeams } from '../../src/adapters/rltp/record-store-idb'
-import { changePages, cut, decodePage, encodePage, pack, PAGE_FILL, PAGE_TARGET, ROW_ALONE, ROW_FRAME, rowSize, type Page, type PageRow } from '../../src/adapters/rltp/record-pages'
+import { changePages, cut, decodePage, encodePage, holdToOpened, isResting, pack, PAGE_FILL, PAGE_TARGET, ROW_ALONE, ROW_FRAME, rowSize, type Page, type PageRow } from '../../src/adapters/rltp/record-pages'
 import { checkPages, LOCK, pageBound, stock as stockOn } from './record-store-idb.driver'
 
 // many sealed commits per test: long under a loaded machine
@@ -63,7 +63,7 @@ describe('sizes', () => {
   })
   it('a page is about as long as its size, also for many empty values', () => {
     const rows = Array.from({ length: 700 }, (_, i): PageRow => ({ key: `k${i}`, value: '', bytes: 0 }))
-    for (const p of cut('', null, rows)) expect(encodePage(p.high, p.rows!).length).toBeLessThan(PAGE_TARGET + 256)
+    for (const p of cut('', null, rows)) expect(encodePage(p.high, p.rows).length).toBeLessThan(PAGE_TARGET + 256)
   })
   it('a page is read back as written: quotes, newlines, characters of several bytes, a leading U+FEFF', () => {
     const values = ['', '{"a":"b\\n"}', '\n\n[1]\n', '\uFEFFx', 'grüße 🌍', 'z']
@@ -153,9 +153,30 @@ describe('sizes', () => {
     const pages: Page<string>[] = [{ low: '', high: 'm', n: 1, size: rowSize(row('b', 900)), rows: [row('b', 900)], stored: 'p' }]
     const got = await changePages(pages, { set: new Map([['b', row('b', 1000)], ['c', row('c', 500)]]), del: new Set() }, {
       near: () => Promise.reject(new Error('asked for a neighbour')),
-      open: () => Promise.reject(new Error('opened a page')),
     })
     expect(got!.map((p) => [p.low, p.high, p.n, p.stored])).toEqual([['', 'm', 2, null]])
+  })
+})
+
+describe('what a commit writes is held to what it opened (holdToOpened), whatever planned it', () => {
+  const p = (low: string) => ({ low })
+  const [a, b, c] = [p(''), p('b'), p('c')]
+  const openedAll = () => true
+  // pages '' and b replaced up to c, by three; c is deleted into them in the second
+  const good = { replaced: [{ pages: [a, b], end: 'c' }], put: ['', 'aa', 'b'], del: [] }
+  it('a plan over opened pages holds; so does the first page of a stock without one', () => {
+    expect(() => holdToOpened(good, openedAll, false)).not.toThrow()
+    expect(() => holdToOpened({ replaced: [{ pages: [a, b, c], end: null }], put: ['', 'zz'], del: ['b', 'c'] }, openedAll, false)).not.toThrow()
+    expect(() => holdToOpened({ replaced: [], put: ['', 'b'], del: [] }, openedAll, true)).not.toThrow()
+  })
+  it.each([
+    ['a page replaced that was not opened', good, (x: object) => x !== b, "'b' would be replaced unopened"],
+    ['a page deleted that is not among the replaced', { ...good, del: ['c'] }, openedAll, "'c' would be deleted unopened"],
+    ['a page written over the one after the stretch', { ...good, put: ['', 'c'] }, openedAll, "written at 'c'"],
+    ['a page written before the stretch', { replaced: [{ pages: [b], end: 'c' }], put: ['', 'b'], del: [] }, openedAll, "written at ''"],
+    ['a page written with none replaced, on a stock that has pages', { replaced: [], put: [''], del: [] }, openedAll, "written at ''"],
+  ])('%s: refused', (_what, plan, opened, why) => {
+    expect(() => holdToOpened(plan, opened, false)).toThrow(why)
   })
 })
 
@@ -736,6 +757,92 @@ describe('against a plain map', () => {
     }
     // the sequences reach what they are for
     if (one === undefined) for (const [what, n] of Object.entries(seen)) expect(n, `${what}: ${JSON.stringify(seen)}`).toBeGreaterThan(10)
+  })
+
+  it('sizes at every limit, whole pages and their edges deleted, on changePages alone: every plan is held to what it opened, the rows are the map\'s, the page rules hold', { timeout: 600_000 }, async () => {
+    const K = 1024
+    const edge = [17, 200, K, 3 * K - 1, 3 * K, 3 * K + 1, 4 * K - 1, 4 * K, 4 * K + 1, 14 * K - 1, 14 * K, 14 * K + 1, 16 * K - 1, 16 * K, 16 * K + 1, 2 * K, 2 * K + 1, 7 * K, 3500]
+    const pools = [edge, [3 * K + 1, 4 * K, 3000], [4 * K, 14 * K + 1, 17], [3 * K, 1500, 2500, 3 * K + 1]]
+    const enc = new TextEncoder()
+    const reached = { whole: 0, edges: 0, lone: 0, neighbours: 0, resting: 0 }
+    for (let seed = 1; seed <= Number(process.env.WOT_PAGES_RUNS ?? 60) * 4; seed++) {
+      const rnd = random(seed)
+      const int = (n: number) => Math.floor(rnd() * n)
+      const pick = <T,>(xs: readonly T[]): T => xs[int(xs.length)]!
+      const store = new Map<string, { bytes: Uint8Array<ArrayBuffer>; n: number; size: number }>()
+      const model = new Map<string, string>()
+      const put = (p: Page<string>) => store.set(p.low, { bytes: encodePage(p.high, p.rows), n: p.n, size: p.size })
+      put(cut<string>('', null, [])[0]!)
+      const at = () => [...store.keys()].sort()
+      const open = (low: string, all = at()): Page<string> => {
+        const { bytes, n, size } = store.get(low)!
+        const high = all[all.indexOf(low) + 1] ?? null
+        return { low, high, n, size, rows: decodePage(bytes, { low, high, n, size }), stored: low }
+      }
+      const row = (k: string, size: number): PageRow => {
+        const room = Math.max(0, size - k.length - ROW_FRAME)
+        const c = pick(['x', 'ü', '€', '🌍', '\u0000', '"', '\uFEFF'])
+        const v = c.repeat(Math.floor(room / enc.encode(c).length))
+        const value = v + 'z'.repeat(room - enc.encode(v).length)
+        return { key: k, value, bytes: room }
+      }
+      const pool = pick(pools)
+      const span = pick([6, 30, 200])
+      for (let i = 0; i < 25; i++) {
+        const [set, del] = [new Map<string, PageRow>(), new Set<string>()]
+        const lows = at()
+        const way = rnd()
+        for (const low of way < 0.45 ? lows : []) {
+          const p = open(low, lows)
+          if (p.rows.length === 0 || rnd() < 0.5) continue
+          if (way < 0.15) {
+            reached.whole++
+            for (const r of p.rows) del.add(r.key)
+          } else if (way < 0.3) {
+            reached.edges++
+            del.add(p.rows[rnd() < 0.5 ? 0 : p.rows.length - 1]!.key)
+          } else if (p.n === 1) {
+            reached.lone++
+            set.set(p.rows[0]!.key, row(p.rows[0]!.key, pick([17, 100, 3 * K, 3 * K + 1, 4 * K, 4 * K + 1])))
+          }
+        }
+        for (let n = way < 0.45 ? int(3) : 1 + int(pick([2, 10, 60])); n > 0; n--) {
+          const k = pick(['k/', 'K/', 'k.', 'k-', 'k_', '-', 'zz/']) + String(int(span)).padStart(3, '0')
+          if (set.has(k) || del.has(k)) continue
+          if (rnd() < 0.35) del.add(k)
+          else set.set(k, row(k, rnd() < 0.7 ? pick(pool) : 17 + int(5000)))
+        }
+        const looked = new Set([...set.keys(), ...del].map((k) => lows.filter((l) => l <= k).pop()!))
+        const after = (await changePages<string>([...looked].sort().map((l) => open(l, lows)), { set, del }, {
+          near: async (asks) => {
+            const got = asks.flatMap((a) => ('from' in a ? lows.slice(lows.indexOf(a.from)).slice(0, a.count) : lows.slice(0, lows.indexOf(a.before)).slice(-a.count)))
+            for (const l of got) looked.add(l)
+            reached.neighbours++
+            return got.map((l) => open(l, lows))
+          },
+        }))!
+        const stay = new Set(after.flatMap((p) => (p.stored === null ? [] : [p.low])))
+        for (const l of looked) if (!stay.has(l)) store.delete(l)
+        for (const p of after) {
+          if (p.stored !== null) continue
+          if (store.has(p.low)) throw new Error(`seed ${seed}, commit ${i}: the page at '${p.low}' written over unopened`)
+          put(p)
+        }
+        for (const [k, r] of set) model.set(k, r.value)
+        for (const k of del) model.delete(k)
+        const pages = at().map((l) => open(l))
+        try {
+          checkPages(pages)
+        } catch (e) {
+          throw new Error(`seed ${seed}, commit ${i}: ${(e as Error).message}`, { cause: e })
+        }
+        if (pages.some(isResting)) reached.resting++
+        const got = pages.flatMap((p) => p.rows)
+        const want = [...model].sort((x, y) => (x[0] < y[0] ? -1 : 1))
+        if (got.length !== want.length || !got.every((r, j) => r.key === want[j]![0] && r.value === want[j]![1])) throw new Error(`seed ${seed}, commit ${i}: the rows differ`)
+      }
+    }
+    for (const [what, n] of Object.entries(reached)) expect(n, `${what}: ${JSON.stringify(reached)}`).toBeGreaterThan(10)
   })
 
   it('two orders of the same changes: the reads agree, whatever the pages', async () => {

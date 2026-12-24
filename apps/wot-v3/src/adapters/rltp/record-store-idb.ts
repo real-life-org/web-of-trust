@@ -41,6 +41,19 @@
 // same, and an older state of the whole database. The page and its neighbours then agree with each other; that
 // takes a tree over the stock's state, which is the library's plan.
 //
+// What stands in the clear, and what may rest on it. Nothing a commit writes and no row a call answers: a commit
+// opens every page it looks at, those beside its own too, and decides by what they hold (`openPage`, `holdToOpened`).
+//   page: its key `low`        in its seal; and the page before it names it as its end
+//   page: `n`, `size`          held to the rows when the page opens. Before that they say only how many pages a scan
+//                              reads at once and what a read-ahead counts; both open every page before a row is given
+//   head: `version`, `layout`  in its seal; `layout` first refuses a stock of another layout
+//   move: `meta`, `layout`     in the seal of the progress. After a discard(null) there is no progress: `meta` is then
+//                              only the second part of the legacy token
+//   'state': `version`         the first part of the legacy token, not in its seal (the format of the old store)
+//   'state': `lock`            whether it is the lock: without the head it belongs to, or the head without it, the
+//                              stock is damaged
+//   a seal's `iv`              whether two records are one sealing is asked of every byte, not of the iv
+//
 // The lock is sealed as the old store seals its value (AAD = database name), so an older reader opens
 // it. A page, head or progress that does not open fails the call with `damaged`; it is never left out.
 // The old value is opened only by readHead (it can be megabytes); get and scan open the head or the
@@ -56,8 +69,8 @@
 // nothing a foreign write could make stale.
 //
 // A commit prepares first (WebCrypto cannot run inside a transaction): it reads in readonly transactions what it
-// stands on, the head records, the pages its keys fall in and, where a page lost something, neighbours it may
-// merge with, all under the expected token; it opens them, forms the new pages and seals everything. Then in one
+// stands on, the head records, the pages its keys fall in and, where a page lost something, the neighbours it might
+// merge with, all under the expected token; it opens every one of them, forms the new pages and seals everything. Then in one
 // readwrite transaction with `durability: 'strict'` it reads the head records and the pages it replaces
 // again, checks state, token, kind, that the pages are the ones it prepared from, and adds, and writes the head,
 // every new page and the deletion of every page that is gone. Its outcome is decided from the
@@ -92,7 +105,7 @@ import {
 import type { ClockPort } from '../../platform/ports'
 import { openDb, req } from './idb'
 import type { SealedBlob, Sealer } from './sealed'
-import { changePages, decodePage, encodePage, ROW_FRAME, type Near, type Page, type PageRow } from './record-pages'
+import { changePages, decodePage, encodePage, holdToOpened, ROW_FRAME, type Near, type Page, type PageRow, type PageWrites } from './record-pages'
 import { AHEAD_PAGES, readAhead, type AheadState, type Answer, type ReadAhead } from './record-read-ahead'
 
 const OS = 'holder'
@@ -188,8 +201,14 @@ const foreign = (layout: string) => ({ damaged: `another layout: ${layout}`, lay
 
 const legacyToken = (old: OldRec, move: Pick<MoveRec, 'meta'> | undefined): string => `${old.version}+${move?.meta ?? 'o'}`
 
-/** a sealed record's IV as text: it names one sealing (a fresh random IV each) */
-const ivHex = (b: SealedBlob): string => Array.from(b.iv, (x) => x.toString(16).padStart(2, '0')).join('')
+const sameBytes = (a: Uint8Array, b: Uint8Array): boolean => {
+  if (a.length !== b.length) return false
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false
+  return true
+}
+/** whether two records hold the same sealing: every byte of it, not the IV alone, which stands in the clear */
+const sameSeal = (a: SealedBlob, b: SealedBlob): boolean => sameBytes(a.iv, b.iv) && sameBytes(a.ct, b.ct)
+const samePage = (a: PageRec, b: PageRec): boolean => a.n === b.n && a.size === b.size && sameSeal(a.blob, b.blob)
 
 const damaged = (why: string, cause?: unknown): RecordStoreError =>
   new RecordStoreError('damaged', `record store: the stock is damaged: ${why}`, cause === undefined ? undefined : { cause })
@@ -370,8 +389,10 @@ export function idbRecordStore(opts: { idb: IDBFactory; keyRange: typeof IDBKeyR
   }
 
   // --- pages in a transaction -------------------------------------------------------------------------
-  /** a page as stored: its place, its record, and the low of the page after it (null: the last) */
-  type StoredPage = { readonly low: string; readonly rec: PageRec }
+  /** a page as stored, unopened: its place, the low of the page after it (null: the last), and its record */
+  type StoredPage = { readonly low: string; readonly high: string | null; readonly rec: PageRec }
+  /** the stored pages that opened and hold what they should; only `openPage` adds to it */
+  const opened = new WeakSet<StoredPage>()
   const lowOf = (key: IDBValidKey): string => (key as [string, string])[1]
   /** the low of the page a key falls in: the greatest low up to it. Null: no page there, which is damage */
   const lowAt = async (os: IDBObjectStore, key: string): Promise<string | null> => {
@@ -383,32 +404,34 @@ export function idbRecordStore(opts: { idb: IDBFactory; keyRange: typeof IDBKeyR
     const k = await req(os.getKey(K.bound(PAGE(low), ['p', []], true, true)))
     return k === undefined ? null : lowOf(k)
   }
-  const pageOf = (low: string, high: string | null, rec: PageRec): Page<StoredPage> => ({ low, high, n: rec.n, size: rec.size, rows: null, stored: { low, rec } })
   /** the pages at these lows, each once, in key order */
-  const pagesAt = (os: IDBObjectStore, lows: Iterable<string>): Promise<Page<StoredPage>[]> =>
+  const pagesAt = (os: IDBObjectStore, lows: Iterable<string>): Promise<StoredPage[]> =>
     Promise.all(
       [...new Set(lows)].sort().map(async (low) => {
         const [rec, high] = await Promise.all([req(os.get(PAGE(low))) as Promise<PageRec>, lowAfter(os, low)])
-        return pageOf(low, high, rec)
+        return { low, high, rec }
       }),
     )
   /** the pages keys fall in, and those at the lows of `also`; a string: what is damaged */
-  const pagesOfKeys = async (os: IDBObjectStore, keys: readonly RecordKey[], also: readonly string[] = []): Promise<{ at: string[]; pages: Page<StoredPage>[] } | string> => {
+  const pagesOfKeys = async (os: IDBObjectStore, keys: readonly RecordKey[], also: readonly string[] = []): Promise<{ at: string[]; pages: StoredPage[] } | string> => {
     const [at, first] = await Promise.all([Promise.all(keys.map((k) => lowAt(os, k))), req(os.getKey(PAGE('')))])
     if (first === undefined || at.includes(null)) return NO_FIRST
     return { at: at as string[], pages: await pagesAt(os, [...(at as string[]), ...also]) }
   }
   const NO_FIRST = 'the first page is missing'
-  /** opens a page and holds it to its place, its range and its record */
-  const openPage = async (p: Page<StoredPage>): Promise<PageRow[]> => {
+  /** opens a page and holds it to its place, its range and its record: the only way from a stored page to a `Page` */
+  const openPage = async (p: StoredPage): Promise<Page<StoredPage>> => {
     let bytes: Uint8Array<ArrayBuffer>
     try {
-      bytes = await sealer.openBytes(aad('page', p.low), (p.stored as StoredPage).rec.blob)
+      bytes = await sealer.openBytes(aad('page', p.low), p.rec.blob)
     } catch (e) {
       throw damaged(`the page at '${p.low}' does not open`, e)
     }
     try {
-      return decodePage(bytes, p)
+      const { low, high, rec } = p
+      const rows = decodePage(bytes, { low, high, n: rec.n, size: rec.size })
+      opened.add(p)
+      return { low, high, n: rec.n, size: rec.size, rows, stored: p }
     } catch (e) {
       throw damaged(`the page at '${p.low}': ${e instanceof Error ? e.message : String(e)}`, e)
     }
@@ -441,11 +464,11 @@ export function idbRecordStore(opts: { idb: IDBFactory; keyRange: typeof IDBKeyR
     await openFrame(f, false)
     if (got === null) return { ok: false, reason: 'conflict' }
     if (typeof got === 'string') throw damaged(got)
-    const opened = new Map(await Promise.all(got.pages.map(async (p) => [p.low, new Map((await openPage(p)).map((x) => [x.key, x.value]))] as const)))
+    const values = new Map(await Promise.all(got.pages.map(async (p) => [p.low, new Map((await openPage(p)).rows.map((x) => [x.key, x.value]))] as const)))
     return {
       ok: true,
       rows: r.keys.flatMap((key, i) => {
-        const value = opened.get(got.at[i] as string)?.get(key)
+        const value = values.get(got.at[i] as string)?.get(key)
         return value === undefined ? [] : [{ key, value }]
       }),
     }
@@ -532,7 +555,7 @@ export function idbRecordStore(opts: { idb: IDBFactory; keyRange: typeof IDBKeyR
       let r: RecordScanResult | null = null
       if (goesOn && (mine !== null || ahead === null)) {
         const first = mine === null
-        mine ??= ahead = readAhead<PageRec>({ open: (low, high, rec) => openPage(pageOf(low, high, rec)), watch: seams?.ahead?.bind(seams) })
+        mine ??= ahead = readAhead<PageRec>({ open: async (low, high, rec) => (await openPage({ low, high, rec })).rows, watch: seams?.ahead?.bind(seams) })
         r = await scanAhead(q, on.version, mine, first)
         if (r === null || !r.ok || !r.more) {
           leave(mine)
@@ -608,7 +631,7 @@ export function idbRecordStore(opts: { idb: IDBFactory; keyRange: typeof IDBKeyR
     const { key: lower } = lowerOf(q)
     const { f, got } = await readTx('read', async (os, st) => {
       if (v !== undefined && st.token !== v) return null
-      const pages: Page<StoredPage>[] = []
+      const pages: StoredPage[] = []
       if (!hasPages(st) || (q.to !== undefined && lower >= q.to)) return pages
       const first = await lowAt(os, lower)
       if (first === null) return NO_FIRST
@@ -616,7 +639,7 @@ export function idbRecordStore(opts: { idb: IDBFactory; keyRange: typeof IDBKeyR
       // of the first page alone it is not known how many of its rows lie in the range
       const chunk = q.limit <= FEW_ROWS ? SCAN_CHUNK_FEW : SCAN_CHUNK
       const upper = q.to === undefined ? ['p', []] : PAGE(q.to)
-      const read: StoredPage[] = []
+      const read: Omit<StoredPage, 'high'>[] = []
       let n = 0
       let bytes = 0
       let rest = K.bound(PAGE(first), upper, false, true)
@@ -631,26 +654,27 @@ export function idbRecordStore(opts: { idb: IDBFactory; keyRange: typeof IDBKeyR
           full = n > q.limit || bytes > RECORD_LIMITS.pageBytes
         }
         if (recs.length < chunk) break
-        rest = K.bound(PAGE((read[read.length - 1] as StoredPage).low), upper, true, true)
+        rest = K.bound(PAGE((read[read.length - 1] as { low: string }).low), upper, true, true)
       }
-      const end = await lowAfter(os, (read[read.length - 1] as StoredPage).low)
-      read.forEach((p, i) => pages.push(pageOf(p.low, i + 1 < read.length ? (read[i + 1] as StoredPage).low : end, p.rec)))
+      const end = await lowAfter(os, (read[read.length - 1] as { low: string }).low)
+      read.forEach((p, i) => pages.push({ ...p, high: i + 1 < read.length ? (read[i + 1] as { low: string }).low : end }))
       return pages
     })
     await openFrame(f, false)
     if (got === null) return { ok: false, reason: 'conflict' }
     if (typeof got === 'string') throw damaged(got)
     const answer = answerOf(q)
-    for (const r of (await Promise.all(got.map(openPage))).flat()) if (answer.take(r) === 'done') break
+    for (const r of (await Promise.all(got.map(openPage))).flatMap((p) => p.rows)) if (answer.take(r) === 'done') break
     return answer.result()
   }
 
   type Ids = { readonly version: string; readonly lock: string; readonly meta: string }
   type Blobs = { readonly head: SealedBlob | null; readonly lock: SealedBlob | null; readonly progress: SealedBlob | null }
-  /** sealed records seen before the transaction, by IV: whether each opened */
-  type Seen = ReadonlyMap<string, boolean>
-  /** what a commit read before its transaction, and the pages it will leave */
-  interface Plan {
+  /** the sealed head and progress seen before the transaction, and whether each opened */
+  type Seen = ReadonlyArray<{ readonly blob: SealedBlob; readonly opens: boolean }>
+  /** what a commit read before its transaction, and the pages it will leave: `replaced` are the stored pages it stands
+   *  on, `put` and `del` what is written; held to `holdToOpened` before it is returned */
+  interface Plan extends Omit<PageWrites<StoredPage>, 'put'> {
     readonly seen: Seen
     /** the token its pages were read under; undefined: no page was read (the stock was not at the expected
      *  token, not of a kind that fits, or damaged), and the transaction answers or refuses */
@@ -661,10 +685,7 @@ export function idbRecordStore(opts: { idb: IDBFactory; keyRange: typeof IDBKeyR
     readonly exists: RecordKey | null
     /** rows that stay: for a discard that ends the move */
     readonly left: number
-    /** the stored pages replaced, one group per stretch of the chain, in key order */
-    readonly replaced: ReadonlyArray<readonly StoredPage[]>
     readonly put: ReadonlyArray<readonly [string, PageRec]>
-    readonly del: readonly string[]
   }
 
   const commit = async (expected: string | null, change: RecordChange): Promise<RecordCommitResult> => {
@@ -702,17 +723,22 @@ export function idbRecordStore(opts: { idb: IDBFactory; keyRange: typeof IDBKeyR
    *  nothing: what it finds is answered by the transaction, at the token it finds there. A read that fails ends
    *  the commit as `failed`: nothing was written. */
   const prepare = async (q: RecordCommitRequest): Promise<Plan> => {
-    const seen = new Map<string, boolean>()
+    const seen: Array<Seen[number]> = []
     const none: Plan = { seen, token: undefined, damage: null, exists: null, left: 0, replaced: [], put: [], del: [] }
     const keys = [...q.put.map((r) => r.key), ...q.add.map((r) => r.key), ...q.del]
-    let pre: { f: Frame; st: Sound; got: { pages: Page<StoredPage>[] } | string | null }
+    let pre: { f: Frame; st: Sound; got: { pages: StoredPage[] } | string | null }
     try {
       pre = await readTx('pre', async (os, st) => {
         if (st.token !== q.expected || !recordKindFits(q.kind, st.kind)) return null
-        // the first rows of a stock: its first page, not stored yet
-        if (!hasPages(st)) return { pages: [{ low: '', high: null, n: 0, size: 0, rows: [], stored: null }] }
-        // the end of a move takes the first page too, also where it is empty and no key names it
-        return pagesOfKeys(os, keys, q.kind === 'discard' && q.progress === null ? [''] : [])
+        if (!hasPages(st)) return { pages: [] }
+        if (!endsMove(q)) return pagesOfKeys(os, keys)
+        // the end of a move takes every page: the first too, where it is empty and no key names it, and one more than
+        // its keys name, if there is one; it holds a row, or the stock is damaged
+        const named = await pagesOfKeys(os, keys, [''])
+        if (typeof named === 'string') return named
+        const lows = new Set(named.pages.map((p) => p.low))
+        const further = (await req(os.getAllKeys(allPages(K), lows.size + 1))).map(lowOf).find((low) => !lows.has(low))
+        return further === undefined ? named : { pages: [...named.pages, ...(await pagesAt(os, [further]))] }
       })
     } catch (e) {
       if (e instanceof RecordStoreError && e.code === 'damaged') return none
@@ -722,70 +748,72 @@ export function idbRecordStore(opts: { idb: IDBFactory; keyRange: typeof IDBKeyR
     const check = async (what: 'head' | 'progress', id: string, blob: SealedBlob) => {
       try {
         await open(what, id, blob)
-        seen.set(ivHex(blob), true)
+        seen.push({ blob, opens: true })
       } catch {
-        seen.set(ivHex(blob), false)
+        seen.push({ blob, opens: false })
       }
     }
     await Promise.all([f.head ? check('head', f.head.version, f.head.blob) : null, f.move?.blob ? check('progress', f.move.meta, f.move.blob) : null])
     if (got === null) return none
     if (typeof got === 'string') return { ...none, token: st.token, damage: damaged(got) }
     try {
-      return { ...none, token: st.token, ...(await planPages(q, st, got.pages)) }
+      const plan: Plan = { ...none, token: st.token, ...(await planPages(q, st, got.pages)) }
+      holdToOpened({ ...plan, put: plan.put.map(([low]) => low) }, (p) => opened.has(p), !hasPages(st))
+      return plan
     } catch (e) {
       if (e instanceof RecordStoreError && e.code === 'damaged') return { ...none, token: st.token, damage: e }
       throw e
     }
   }
 
-  const planPages = async (q: RecordCommitRequest, st: Sound, unopened: Page<StoredPage>[]): Promise<Partial<Plan>> => {
-    const touched = await Promise.all(unopened.map(async (p) => ({ ...p, rows: p.rows ?? (await openPage(p)) })))
+  const planPages = async (q: RecordCommitRequest, st: Sound, unopened: readonly StoredPage[]): Promise<Partial<Plan>> => {
+    // the first rows of a stock: its first page, not stored yet
+    const touched: Page<StoredPage>[] = hasPages(st) ? await Promise.all(unopened.map(openPage)) : [{ low: '', high: null, n: 0, size: 0, rows: [], stored: null }]
     const standing = new Set(touched.flatMap((p) => p.rows.map((r) => r.key)))
     const exists = q.add.find((r) => standing.has(r.key))?.key ?? null
-    const read = new Map(touched.flatMap((p) => (p.stored === null ? [] : [[p.low, p]])))
-    const originals = () => [...read.values()].map((p) => p.stored as StoredPage)
+    /** the stored pages opened for this commit, by low */
+    const read = new Map(touched.flatMap((p) => (p.stored === null ? [] : [[p.low, p.stored]])))
+    const each = () => [...read.values()].map((p) => ({ pages: [p], end: p.high }))
     // nothing will be written: the transaction still holds the pages this rests on to what was read
-    if (exists !== null) return { exists, replaced: originals().map((p) => [p]) }
-    if (q.kind === 'discard' && q.progress === null) {
-      // the end of a move takes every page; rows may stand only in pages this discard does not empty
-      const gone = q.del.filter((k) => standing.has(k)).length
-      return { left: standing.size - gone, replaced: originals().map((p) => [p]) }
-    }
+    if (exists !== null) return { exists, replaced: each() }
+    if (endsMove(q)) return { left: standing.size - q.del.filter((k) => standing.has(k)).length, replaced: each(), del: [...read.keys()] }
     const row = (r: RecordRow): readonly [RecordKey, PageRow] => [r.key, { key: r.key, value: r.value, bytes: recordTextBytes(r.value) }]
     const after = await changePages(touched, { set: new Map([...q.put, ...q.add].map(row)), del: new Set(q.del) }, {
-      open: openPage,
       near: async (asks) => {
-        const { st: now, got } = await readTx('pre', async (os, s) => (s.token === st.token ? neighbours(os, asks) : null))
-        // tokens do not return: the transaction will find another token too, and answer the conflict
-        if (got === null || now.token !== st.token) return null
+        const { got } = await readTx('pre', async (os, s) => (s.token === st.token ? neighbours(os, asks) : null))
+        // the token moved: the transaction finds out for itself, and answers the conflict
+        if (got === null) return null
         if (typeof got === 'string') throw damaged(got)
-        for (const p of got) if (!read.has(p.low)) read.set(p.low, p as (typeof touched)[number])
-        return got
+        // every one is opened, also one that will stay as it is: whether it does is decided by what it holds
+        const pages = await Promise.all(got.filter((p) => !read.has(p.low)).map(openPage))
+        for (const p of pages) read.set(p.low, p.stored as StoredPage)
+        return pages
       },
     })
     if (after === null) return { token: undefined }
     const write = after.filter((p) => p.stored === null)
     const stay = new Set(after.flatMap((p) => (p.stored === null ? [] : [p.low])))
-    const gone = originals().filter((p) => !stay.has(p.low)).sort((a, b) => (a.low < b.low ? -1 : 1))
+    const gone = [...read.values()].filter((p) => !stay.has(p.low)).sort((a, b) => (a.low < b.low ? -1 : 1))
     const lows = new Set(write.map((p) => p.low))
     const put = await Promise.all(
       write.map(async (p) => {
-        return [p.low, { blob: await sealer.sealBytes(aad('page', p.low), encodePage(p.high, p.rows as readonly PageRow[])), n: p.n, size: p.size }] as const
+        return [p.low, { blob: await sealer.sealBytes(aad('page', p.low), encodePage(p.high, p.rows)), n: p.n, size: p.size }] as const
       }),
     )
     // stretches of the chain: pages that follow one another
-    const replaced: StoredPage[][] = []
-    let end: string | null | undefined
+    const replaced: Array<{ pages: StoredPage[]; end: string | null }> = []
     for (const p of gone) {
-      if (end === p.low) (replaced[replaced.length - 1] as StoredPage[]).push(p)
-      else replaced.push([p])
-      end = (read.get(p.low) as Page<StoredPage>).high
+      const last = replaced[replaced.length - 1]
+      if (last?.end === p.low) {
+        last.pages.push(p)
+        last.end = p.high
+      } else replaced.push({ pages: [p], end: p.high })
     }
     return { replaced, put, del: gone.map((p) => p.low).filter((low) => !lows.has(low)) }
   }
 
   /** the pages asked for beside a page (record-pages.ts, `Near`); a string: what is damaged */
-  const neighbours = async (os: IDBObjectStore, asks: readonly Near[]): Promise<Page<StoredPage>[] | string> => {
+  const neighbours = async (os: IDBObjectStore, asks: readonly Near[]): Promise<StoredPage[] | string> => {
     const found = await Promise.all(
       asks.map(async (a) => {
         if ('from' in a) {
@@ -866,12 +894,11 @@ export function idbRecordStore(opts: { idb: IDBFactory; keyRange: typeof IDBKeyR
       }
       void (async () => {
         let f: Frame
-        let left = plan.left
         try {
           f = await readFrame(os, K)
           const st = stateOf(f)
           if ('damaged' in st) return answer({ error: refusal(st) })
-          const sealedOn = [f.head?.blob, f.move?.blob ?? undefined].flatMap((b) => (b === undefined ? [] : [plan.seen.get(ivHex(b))]))
+          const sealedOn = [f.head?.blob, f.move?.blob ?? undefined].flatMap((b) => (b === undefined ? [] : [plan.seen.find((s) => sameSeal(s.blob, b))?.opens]))
           if (sealedOn.includes(false)) return answer({ error: damaged('a head or progress that does not open') })
           if (q.expected !== st.token) return answer({ result: { ok: false, reason: 'conflict' } })
           // at the expected token the records are those seen before: one not seen was replaced in place
@@ -880,26 +907,23 @@ export function idbRecordStore(opts: { idb: IDBFactory; keyRange: typeof IDBKeyR
           // the token is the expected one, but no page was read under it: an adapter gives no token twice
           if (plan.token === undefined || plan.token !== st.token) return answer({ error: new RecordStoreError('failed', 'record store: the stock moved while the commit was prepared; nothing was written') })
           if (plan.damage !== null) return answer({ error: plan.damage })
-          // the pages it replaces are those it was prepared from, and no other stands between them
+          // the pages it stands on are those it opened, byte for byte, and no other stands in their range
           const same = await Promise.all(
-            plan.replaced.map(async (pages) => {
-              const range = K.bound(PAGE((pages[0] as StoredPage).low), PAGE((pages[pages.length - 1] as StoredPage).low))
+            plan.replaced.map(async ({ pages, end: to }) => {
+              const range = K.bound(PAGE((pages[0] as StoredPage).low), to === null ? ['p', []] : PAGE(to), false, true)
               const [recs, keys] = await Promise.all([req(os.getAll(range)) as Promise<PageRec[]>, req(os.getAllKeys(range))])
-              return recs.length === pages.length && pages.every((p, i) => lowOf(keys[i] as IDBValidKey) === p.low && ivHex((recs[i] as PageRec).blob) === ivHex(p.rec.blob))
+              return recs.length === pages.length && pages.every((p, i) => lowOf(keys[i] as IDBValidKey) === p.low && samePage(recs[i] as PageRec, p.rec))
             }),
           )
           if (same.includes(false)) return answer({ error: damaged('a page replaced under its token') })
-          if (q.kind === 'discard' && q.progress === null) {
-            // only the single page of a stock may be empty, and the first page is among those read: every other
-            // page holds a row
-            left += (await req(os.count(allPages(K)))) - plan.replaced.length
-          }
+          // the end of a move that leaves no row opened every page there is
+          if (endsMove(q) && plan.left === 0 && (await req(os.count(allPages(K)))) !== plan.del.length) return answer({ error: damaged('a page put in under its token') })
         } catch {
           // a read request failed: the transaction aborts on its own (an error event aborts it)
           return end()
         }
         if (plan.exists !== null) return answer({ result: { ok: false, reason: 'exists', key: plan.exists } })
-        if (left > 0) return answer({ error: new TypeError(`record store: a discard that ends the move leaves no row (at least ${left} would remain)`) })
+        if (plan.left > 0) return answer({ error: new TypeError(`record store: a discard that ends the move leaves no row (at least ${plan.left} would remain)`) })
         version = q.kind === 'write' || q.kind === 'create' || q.kind === 'activate' ? ids.version : legacyToken(f.old as OldRec, { meta: ids.meta })
         writeAll(tx, os, q, ids, blobs, plan, o, end)
       })()
@@ -912,7 +936,6 @@ export function idbRecordStore(opts: { idb: IDBFactory; keyRange: typeof IDBKeyR
     if (b.lock !== null) writes.push(() => os.put({ version: ids.lock, blob: b.lock, lock: true } as OldRec, OLD))
     if (q.kind === 'create' || q.kind === 'activate') writes.push(() => os.delete(MOVE))
     if (q.kind === 'stage' || q.kind === 'discard') writes.push(() => os.put({ layout: LAYOUT, meta: ids.meta, blob: b.progress } satisfies MoveRec, MOVE))
-    if (q.kind === 'discard' && q.progress === null) writes.push(() => os.delete(allPages(K)))
     for (const [low, rec] of plan.put) writes.push(() => os.put(rec, PAGE(low)))
     for (const low of plan.del) writes.push(() => os.delete(PAGE(low)))
     const at = (n: number): boolean => seams?.atWrite?.({ tx, os, writes: n, last: n === writes.length, lose: retire }) === true
@@ -937,6 +960,9 @@ export function idbRecordStore(opts: { idb: IDBFactory; keyRange: typeof IDBKeyR
     close: retire,
   }
 }
+
+/** a discard without a progress: the move ends, and every page goes */
+const endsMove = (q: RecordCommitRequest): boolean => q.kind === 'discard' && q.progress === null
 
 /** a records or a moving stock keeps its rows in pages; an empty or a legacy one has none */
 const hasPages = (st: Sound): boolean => st.kind === 'records' || st.kind === 'moving'

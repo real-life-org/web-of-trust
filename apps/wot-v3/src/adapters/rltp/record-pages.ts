@@ -65,15 +65,15 @@ export interface PageRow {
 export const rowSize = (r: PageRow): number => r.key.length + r.bytes + ROW_FRAME
 const sizeOf = (rows: readonly PageRow[]): number => rows.reduce((n, r) => n + rowSize(r), 0)
 
-/** A page as a commit works on it. `S`: what the adapter keeps of the stored record. */
+/** A page as a commit works on it, always with its rows: opened, or cut here. There is no page known by its record
+ *  alone, so nothing below can decide by a count nobody checked. `S`: what the adapter keeps of the stored record. */
 export interface Page<S> {
   readonly low: string
   readonly high: string | null
-  /** number of rows, and their size: of a page not opened yet as its record says */
+  /** number of rows, and their size: of `rows` */
   readonly n: number
   readonly size: number
-  /** the rows, once opened (or cut) */
-  readonly rows: readonly PageRow[] | null
+  readonly rows: readonly PageRow[]
   /** the record it was read from, while it stands as it is stored; null for one to be written */
   readonly stored: S | null
 }
@@ -128,10 +128,8 @@ export function cut<S>(low: string, high: string | null, rows: readonly PageRow[
 export type Near = { readonly before: string; readonly count: number } | { readonly from: string; readonly count: number }
 
 export interface PageSource<S> {
-  /** stored pages, unopened; null when the stock is no longer the one the commit reads */
+  /** stored pages, opened and checked; null when the stock is no longer the one the commit reads */
   near(asks: readonly Near[]): Promise<Page<S>[] | null>
-  /** the rows of a stored page, opened and checked */
-  open(page: Page<S>): Promise<readonly PageRow[]>
 }
 
 export interface RowChanges {
@@ -180,7 +178,7 @@ type Work<S> = Page<S> & {
  */
 export async function changePages<S>(touched: readonly Page<S>[], changes: RowChanges, source: PageSource<S>): Promise<Page<S>[] | null> {
   let strip: Work<S>[] = touched.flatMap((p) => {
-    const { rows, any, lost } = changed(p.rows as readonly PageRow[], (k) => k >= p.low && (p.high === null || k < p.high), changes)
+    const { rows, any, lost } = changed(p.rows, (k) => k >= p.low && (p.high === null || k < p.high), changes)
     // a deletion of keys without a row: the page stands as it is
     if (!any) return [{ ...p, lost: false }]
     const parts = cut<S>(p.low, p.high, rows)
@@ -213,40 +211,33 @@ export async function changePages<S>(touched: readonly Page<S>[], changes: RowCh
     })
     return [...asks.values()]
   }
-  const opened = async (i: number): Promise<Work<S>> => {
-    const p = strip[i]!
-    if (p.rows !== null) return p
-    return (strip[i] = { ...p, rows: await source.open(p) })
-  }
   const replace = (at: number, len: number, by: Page<S>[]) => {
     const old = strip.slice(at, at + len)
     // a part that is a stored page as it stands is not written again
     const kept = by.map((p) => {
-      const same = old.find((o) => o.stored !== null && o.low === p.low && o.high === p.high && o.n === p.n && o.rows!.every((r, i) => r === p.rows![i]))
+      const same = old.find((o) => o.stored !== null && o.low === p.low && o.high === p.high && o.n === p.n && o.rows.every((r, i) => r === p.rows[i]))
       return { ...(same ?? p), lost: true }
     })
     strip.splice(at, len, ...kept)
   }
 
   /** an empty page goes into the smaller of its neighbours (the cheaper one to write); true when one did */
-  const absorbEmpty = async (): Promise<boolean> => {
+  const absorbEmpty = (): boolean => {
     const at = strip.findIndex((p) => p.n === 0 && !(p.low === '' && p.high === null))
     if (at < 0) return false
     const sides = [at - 1, at + 1].filter((i) => joined(Math.min(i, at)))
     const into = sides.sort((a, b) => strip[a]!.size - strip[b]!.size)[0]!
     const first = Math.min(at, into)
-    const { rows } = await opened(into)
-    replace(first, 2, pagesOver(strip[first]!.low, strip[first + 1]!.high, [rows!]))
+    replace(first, 2, pagesOver(strip[first]!.low, strip[first + 1]!.high, [strip[into]!.rows]))
     return true
   }
   /** one window that packs into fewer pages is packed; true when one was */
-  const mergeOne = async (): Promise<boolean> => {
+  const mergeOne = (): boolean => {
     for (let len = WINDOW; len >= 2; len--)
       for (let at = 0; at + len <= strip.length; at++) {
         const w = strip.slice(at, at + len)
         if (!w.some((p) => p.lost) || !w.every((_, i) => i === len - 1 || joined(at + i)) || !mayMerge(w)) continue
-        for (let i = 0; i < len; i++) await opened(at + i)
-        const parts = pack(strip.slice(at, at + len).flatMap((p) => p.rows!), PAGE_FILL)
+        const parts = pack(w.flatMap((p) => p.rows), PAGE_FILL)
         if (parts.length >= len) continue
         replace(at, len, pagesOver(w[0]!.low, w[len - 1]!.high, parts))
         return true
@@ -265,10 +256,37 @@ export async function changePages<S>(touched: readonly Page<S>[], changes: RowCh
       strip = [...strip, ...fresh.values()].sort((a, b) => (a.low < b.low ? -1 : 1))
       continue
     }
-    if (await absorbEmpty()) continue
-    if (await mergeOne()) continue
+    if (absorbEmpty() || mergeOne()) continue
     return strip
   }
+}
+
+/** What a commit does to the pages that stand: `replaced` in stretches (pages that follow one another, and where the
+ *  last of them ends), the lows it writes a page at, the lows it deletes. */
+export interface PageWrites<S> {
+  readonly replaced: ReadonlyArray<{ readonly pages: readonly S[]; readonly end: string | null }>
+  readonly put: readonly string[]
+  readonly del: readonly string[]
+}
+
+/**
+ * The rule every commit's writes are held to, whatever planned them: no page is written over, deleted or passed off
+ * as empty that was not opened for this commit. Throws with the first breach; then nothing is written.
+ *   - every replaced page was opened (`opened`, which only the opening of a page's seal can make true);
+ *   - every page deleted is a replaced one;
+ *   - every page written lies in the range of a replaced stretch, where no other page stands (the transaction holds the
+ *     stretch to that), or the stock has no page yet (`first`).
+ */
+export function holdToOpened<S extends { readonly low: string }>(w: PageWrites<S>, opened: (page: S) => boolean, first: boolean): void {
+  const lows = new Set<string>()
+  for (const p of w.replaced.flatMap((x) => x.pages)) {
+    if (!opened(p)) throw new Error(`record pages: the page at '${p.low}' would be replaced unopened`)
+    lows.add(p.low)
+  }
+  for (const low of w.del) if (!lows.has(low)) throw new Error(`record pages: the page at '${low}' would be deleted unopened`)
+  if (first) return
+  for (const low of w.put)
+    if (!w.replaced.some((x) => low >= (x.pages[0] as S).low && (x.end === null || low < x.end))) throw new Error(`record pages: a page would be written at '${low}', outside the pages opened`)
 }
 
 /** Whether a window may be packed anew, by its sizes alone: no large page, not one resting page, and few enough
