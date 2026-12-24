@@ -528,6 +528,69 @@ describe('a read-ahead is let go', () => {
     expect(whole + conflicts).toBe(30)
   })
 
+  it('an own commit called with a scan whose pages are all open: the scan answers the old stock whole or conflicts, and never fails', async () => {
+    const x = await underWay()
+    await until('all open', () => !x.now()!.reading && x.now()!.opened === x.now()!.arrived)
+    const p = x.next()
+    const c = ok(x.a.commit(x.v, write('h2', { put: rowsOf(1500, 1000, 'N') })))
+    expect(x.now()).toEqual(NOTHING)
+    const r = await p
+    if (r.ok) same(r.rows, x.rows.slice(2 * LIMIT, 3 * LIMIT))
+    else expect(r).toEqual(CONFLICT)
+    await c
+    expect(x.now()).toEqual(NOTHING)
+  })
+  it('a walk that begins while an own commit is prepared: its read-ahead is let go when the commit ends', async () => {
+    const x = await setup(rowsOf(1500))
+    const hold = x.s.driver.hold!('commit')
+    const c = ok(x.a.commit(x.v, write('h2', { put: rowsOf(1500, 1000, 'N').slice(0, 5) })))
+    await hold.reached
+    const next = walker(x.a, x.v)
+    await next()
+    await next()
+    expect(x.now()!.bytes).toBeGreaterThan(0)
+    hold.release()
+    await c
+    // not after the two seconds, and not at the next scan: now
+    expect(x.now()).toEqual(NOTHING)
+    expect(await next()).toEqual(CONFLICT)
+  })
+  it('a scan under way while an own commit begins and ends: no walk goes on from its answer, at the same token too', async () => {
+    const x = await setup(rowsOf(1500))
+    const next = walker(x.a, x.v)
+    const hold = x.s.driver.hold!('read')
+    const p = next()
+    await hold.reached
+    // the commit conflicts: the token, and with it the scan's own, stays
+    expect(await x.a.commit('another', write('h2'))).toEqual(CONFLICT)
+    hold.release()
+    same(okRows(await p), rowsOf(LIMIT))
+    const n = x.states.length
+    same(okRows(await next()), rowsOf(2 * LIMIT).slice(LIMIT))
+    expect(x.states.length, 'a read-ahead began').toBe(n)
+    // the scan after it walks again
+    await next()
+    expect(x.states.length).toBeGreaterThan(n)
+  })
+  it('another scan under way while a walk goes on: the read-ahead stays the walk\'s, and is let go with it', async () => {
+    const x = await underWay()
+    const p = x.next()
+    const hold = x.s.driver.hold!('read')
+    // called after the walk's scan and answered after it: it must not put itself in the walk's place
+    const other = x.a.scan(all, x.v)
+    await hold.reached
+    same(okRows(await p), x.rows.slice(2 * LIMIT, 3 * LIMIT))
+    hold.release()
+    same(okRows(await other), x.rows.slice(0, LIMIT))
+    const { pages } = read
+    same(okRows(await x.next()), x.rows.slice(3 * LIMIT, 4 * LIMIT))
+    expect(x.now()!.bytes).toBeGreaterThan(0)
+    // from what is held: no scan of its own
+    expect(read.pages - pages).toBeLessThan(5)
+    x.clock.advance(AHEAD_IDLE_MS)
+    expect(x.now()).toEqual(NOTHING)
+  })
+
   it('an error of a scan: reported once, let go, the next scan right', async () => {
     const x = await underWay()
     x.s.driver.failRead!()

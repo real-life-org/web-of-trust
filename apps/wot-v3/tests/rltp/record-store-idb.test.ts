@@ -4,7 +4,7 @@
 // of a commit from its transaction's events (every row of the table, and faults injected into real
 // transactions), two connections racing on one head in every order, the coexistence with today's
 // one-value store on the same database, and the seals.
-import { describe, expect, it, test } from 'vitest'
+import { describe, expect, it, test, vi } from 'vitest'
 import { IDBFactory, IDBKeyRange, forceCloseDatabase } from 'fake-indexeddb'
 import { recordStoreContract } from '@real-life/trust-protocol/testing'
 import { RecordStoreError, type RecordChange, type RecordStore } from '@real-life/trust-protocol'
@@ -157,6 +157,73 @@ describe('faults injected into real transactions', () => {
     expect(r.ok).toBe(true)
     await rejectsWith(a.get(['k']), 'failed')
     expect(await everyKey(s.connect())).toEqual(['k=v'])
+  })
+})
+
+describe('durability and the end of a page', () => {
+  const setup = async (seams?: RecordStoreSeams) => {
+    const s = await stock()
+    const c = await s.connect().commit(null, { kind: 'create', head: 'h0', lock: LOCK, put: [{ key: 's/1', value: 'one' }] })
+    if (!c.ok) throw new Error('create')
+    return { s, a: s.connect(seams), v: c.version }
+  }
+  it('every commit writes in a transaction that asks for strict durability', async () => {
+    const seen: string[] = []
+    const { s, a, v } = await setup({ atWrite: (at) => void seen.push(`${at.tx.mode} ${at.tx.durability}`) })
+    expect((await a.commit(v, write('h1', { put: [{ key: 's/1', value: 'two' }] }))).ok).toBe(true)
+    const fresh = await stock(s.idb)
+    expect((await fresh.connect({ atWrite: (at) => void seen.push(`${at.tx.mode} ${at.tx.durability}`) }).commit(null, { kind: 'create', head: 'h', lock: LOCK })).ok).toBe(true)
+    expect(seen.length).toBeGreaterThan(3)
+    expect(new Set(seen)).toEqual(new Set(['readwrite strict']))
+  })
+
+  /** a page's document, for as long as `f` runs */
+  const withDocument = async (f: (doc: EventTarget, listening: () => number) => Promise<void>) => {
+    let n = 0
+    const doc = new (class extends EventTarget {
+      override addEventListener(...a: Parameters<EventTarget['addEventListener']>) {
+        n++
+        super.addEventListener(...a)
+      }
+      override removeEventListener(...a: Parameters<EventTarget['removeEventListener']>) {
+        n--
+        super.removeEventListener(...a)
+      }
+    })()
+    vi.stubGlobal('document', doc)
+    try {
+      await f(doc, () => n)
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  }
+  it('the page freezes while a commit is in its transaction: unknown at once, whatever the transaction does after; read anew it is all or nothing', async () => {
+    for (const then of ['completes', 'aborts'] as const)
+      await withDocument(async (doc, listening) => {
+        const { s, a, v } = await setup({
+          atWrite: (at) => {
+            if (!at.last) return
+            doc.dispatchEvent(new Event('freeze'))
+            if (then === 'aborts') at.tx.abort()
+          },
+        })
+        expect(listening()).toBe(0)
+        const e = await rejectsWith(a.commit(v, write('h1', { add: [{ key: 'a', value: 'x' }] })), 'unknown')
+        expect(e.message).toContain('frozen')
+        expect(listening()).toBe(0)
+        expect(await everyKey(s.connect())).toEqual(then === 'completes' ? ['a=x', 's/1=one'] : ['s/1=one'])
+      })
+  })
+  it('a freeze before a commit or after its end changes nothing, and no listener is left', async () => {
+    await withDocument(async (doc, listening) => {
+      const { a, v } = await setup()
+      doc.dispatchEvent(new Event('freeze'))
+      const r = await a.commit(v, write('h1'))
+      doc.dispatchEvent(new Event('freeze'))
+      expect(r.ok).toBe(true)
+      expect(await a.commit(v, write('h2'))).toEqual({ ok: false, reason: 'conflict' })
+      expect(listening()).toBe(0)
+    })
   })
 })
 
