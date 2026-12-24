@@ -168,6 +168,22 @@ test('a second tab commits during a full load: every scan answers the old stock 
 /** how long a page may take to crash once told to */
 const CRASH_WITHIN_MS = 10_000
 
+/** Kills every renderer process of the context's browser; the process ids it killed. */
+async function killRenderers(context: BrowserContext): Promise<number[]> {
+  const browser = context.browser()
+  if (!browser) throw new Error('the context has no browser to ask for its processes')
+  const session = await browser.newBrowserCDPSession()
+  try {
+    const { processInfo } = (await session.send('SystemInfo.getProcessInfo')) as { processInfo: Array<{ type: string; id: number }> }
+    const pids = processInfo.filter((p) => p.type === 'renderer').map((p) => p.id)
+    if (pids.length === 0) throw new Error('the browser names no renderer process')
+    for (const pid of pids) process.kill(pid, 'SIGKILL')
+    return pids
+  } finally {
+    await session.detach().catch(() => undefined)
+  }
+}
+
 test('a tab that crashes during a 4 MiB commit: a new tab reads the stock before it or after it, never a part', async ({ context }) => {
   test.setTimeout(600_000)
   await serve(context)
@@ -176,20 +192,18 @@ test('a tab that crashes during a 4 MiB commit: a new tab reads the stock before
     const page = await open(context)
     const head = await call<{ kind: string; version?: string }>(page, 'head')
     const token = head.kind === 'empty' ? ((await call<{ value: string }>(page, 'create')).value) : (head.version as string)
-    const cdp = await context.newCDPSession(page)
     const tag = `d${delay}`
     await call(page, 'startBig', token, tag)
     await new Promise((r) => setTimeout(r, delay))
-    // the page must really crash: without it the commit ends as any other and the check below says nothing. The
-    // wait is registered before the command; the command itself is rejected by the crash, or never answered
+    // the page must really die: without it the commit ends as any other and the check below says nothing. The
+    // wait is registered before the kill. The renderer is killed by the system (SIGKILL), as a tab is that the
+    // system takes away: `Page.crash` raises a fault instead, which a machine that writes core dumps may take
+    // long to end. Every renderer of the browser is killed: no other page lives in it here (the ones before
+    // crashed or were closed), and the browser keeps spare renderers that cannot be told from the page's
     const crashed = page.waitForEvent('crash', { timeout: CRASH_WITHIN_MS })
-    const command = { answer: 'no answer' }
-    void cdp.send('Page.crash').then(
-      () => (command.answer = 'answered'),
-      (e: unknown) => (command.answer = `rejected: ${String(e)}`),
-    )
+    const killed = await killRenderers(context)
     await crashed.catch((e: unknown) => {
-      throw new Error(`delay ${delay}: the page did not crash within ${CRASH_WITHIN_MS} ms (Page.crash: ${command.answer})`, { cause: e })
+      throw new Error(`delay ${delay}: the page did not crash within ${CRASH_WITHIN_MS} ms (renderers killed: ${killed.join(', ') || 'none'})`, { cause: e })
     })
     const fresh = await open(context)
     const after = await call<{ version: string; head: string }>(fresh, 'head')
