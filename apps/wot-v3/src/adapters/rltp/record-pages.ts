@@ -137,32 +137,50 @@ export interface RowChanges {
   readonly del: ReadonlySet<RecordKey>
 }
 
-/** the changes on the rows of one page, whether anything changed, and whether something was lost (a row gone or
- *  smaller) */
-function changed(rows: readonly PageRow[], within: (key: string) => boolean, c: RowChanges): { rows: PageRow[]; any: boolean; lost: boolean } {
+/** A commit's changes as `changed` reads them: the rows it sets in key order, sorted once for all of its pages. */
+export interface SortedChanges {
+  readonly set: readonly PageRow[]
+  readonly del: ReadonlySet<RecordKey>
+}
+export const inKeyOrder = (c: RowChanges): SortedChanges => ({ set: [...c.set.values()].sort((a, b) => (a.key < b.key ? -1 : 1)), del: c.del })
+
+/** where the first of the rows (in key order) with a key at or after `low` stands */
+function firstFrom(rows: readonly PageRow[], low: string): number {
+  let from = 0
+  let to = rows.length
+  while (from < to) {
+    const mid = (from + to) >>> 1
+    if (rows[mid]!.key < low) from = mid + 1
+    else to = mid
+  }
+  return from
+}
+
+/** The changes on the rows of one page, whether anything changed, and whether something was lost (a row gone or
+ *  smaller). Its rows and the set rows of its range are merged, both in key order: a commit costs each page its own
+ *  rows and changes, never all changes of the commit. A key both set and deleted is set. */
+export function changed(p: { readonly low: string; readonly high: string | null; readonly rows: readonly PageRow[] }, c: SortedChanges): { rows: PageRow[]; any: boolean; lost: boolean } {
   let any = false
   let lost = false
-  const seen = new Set<string>()
   const out: PageRow[] = []
-  for (const r of rows) {
-    if (c.del.has(r.key)) {
-      any = lost = true
-      continue
-    }
-    const next = c.set.get(r.key)
-    if (next) {
-      seen.add(r.key)
+  let at = firstFrom(c.set, p.low)
+  /** the set rows before `end` that no row of the page stands for */
+  const addUntil = (end: string | null) => {
+    for (; at < c.set.length && (end === null || c.set[at]!.key < end); at++) {
       any = true
-      if (next.bytes < r.bytes) lost = true
+      out.push(c.set[at]!)
     }
-    out.push(next ?? r)
   }
-  for (const [key, r] of c.set)
-    if (!seen.has(key) && within(key)) {
-      any = true
-      out.push(r)
-    }
-  out.sort((a, b) => (a.key < b.key ? -1 : 1))
+  for (const r of p.rows) {
+    addUntil(r.key)
+    const next = c.set[at]?.key === r.key ? c.set[at++] : undefined
+    const gone = c.del.has(r.key)
+    if (next || gone) any = true
+    if (gone || (next && next.bytes < r.bytes)) lost = true
+    if (next) out.push(next)
+    else if (!gone) out.push(r)
+  }
+  addUntil(p.high)
   return { rows: out, any, lost }
 }
 
@@ -177,8 +195,9 @@ type Work<S> = Page<S> & {
  * is not in the answer is gone. Null when the source says the stock moved.
  */
 export async function changePages<S>(touched: readonly Page<S>[], changes: RowChanges, source: PageSource<S>): Promise<Page<S>[] | null> {
+  const sorted = inKeyOrder(changes)
   let strip: Work<S>[] = touched.flatMap((p) => {
-    const { rows, any, lost } = changed(p.rows, (k) => k >= p.low && (p.high === null || k < p.high), changes)
+    const { rows, any, lost } = changed(p, sorted)
     // a deletion of keys without a row: the page stands as it is
     if (!any) return [{ ...p, lost: false }]
     const parts = cut<S>(p.low, p.high, rows)

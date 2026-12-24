@@ -8,7 +8,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { IDBFactory, IDBKeyRange } from 'fake-indexeddb'
 import { RecordStoreError, type RecordChange, type RecordStore } from '@real-life/trust-protocol'
 import { RecordLayoutError, type RecordStoreSeams } from '../../src/adapters/rltp/record-store-idb'
-import { changePages, cut, decodePage, encodePage, holdToOpened, isResting, pack, PAGE_FILL, PAGE_TARGET, ROW_ALONE, ROW_FRAME, rowSize, type Page, type PageRow } from '../../src/adapters/rltp/record-pages'
+import { changed, changePages, cut, decodePage, encodePage, holdToOpened, inKeyOrder, isResting, pack, PAGE_FILL, PAGE_TARGET, ROW_ALONE, ROW_FRAME, rowSize, type Page, type PageRow, type RowChanges } from '../../src/adapters/rltp/record-pages'
 import { checkPages, LOCK, pageBound, stock as stockOn } from './record-store-idb.driver'
 
 // many sealed commits per test: long under a loaded machine
@@ -46,6 +46,17 @@ async function rejects(p: Promise<unknown>, code: string): Promise<RecordStoreEr
 const key = (i: number) => `c/${String(i).padStart(4, '0')}`
 /** a value so that the row counts `size` in its page */
 const sized = (k: string, size: number, c = 'x'): Row => ({ key: k, value: c.repeat(size - k.length - ROW_FRAME) })
+/** a small generator with a seed (mulberry32) */
+const random = (seed: number) => {
+  let a = seed >>> 0
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0
+    let t = a
+    t = Math.imul(t ^ (t >>> 15), t | 1)
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61)
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296
+  }
+}
 const lows = async (s: Stock) => (await s.pages()).map((p) => p.low)
 
 describe('sizes', () => {
@@ -155,6 +166,126 @@ describe('sizes', () => {
       near: () => Promise.reject(new Error('asked for a neighbour')),
     })
     expect(got!.map((p) => [p.low, p.high, p.n, p.stored])).toEqual([['', 'm', 2, null]])
+  })
+})
+
+describe("a commit's changes on one page (changed)", () => {
+  /** the plain form: every change of the commit is looked at for the page, and the rows are sorted at the end */
+  const plain = (rows: readonly PageRow[], within: (key: string) => boolean, c: RowChanges) => {
+    let any = false
+    let lost = false
+    const seen = new Set<string>()
+    const out: PageRow[] = []
+    for (const r of rows) {
+      if (c.del.has(r.key)) {
+        any = lost = true
+        continue
+      }
+      const next = c.set.get(r.key)
+      if (next) {
+        seen.add(r.key)
+        any = true
+        if (next.bytes < r.bytes) lost = true
+      }
+      out.push(next ?? r)
+    }
+    for (const [key, r] of c.set)
+      if (!seen.has(key) && within(key)) {
+        any = true
+        out.push(r)
+      }
+    out.sort((a, b) => (a.key < b.key ? -1 : 1))
+    return { rows: out, any, lost }
+  }
+
+  it('agrees with the plain form over generated commits: the same rows in the same order, any and lost', () => {
+    // keys whose order differs between code units, code points and a locale; and one that begins another
+    const pool = ['', 'a', 'B', 'b', 'ä', 'z', '~', '\uE000', '\u{1F30D}'].flatMap((x) => ['0', '1', '1/', '10', '2', '9'].map((y) => x + y)).sort()
+    const reached = { outside: 0, atLow: 0, atHigh: 0, noEnd: 0, emptyPage: 0, added: 0, replaced: 0, smaller: 0, sameSize: 0, deleted: 0, deletedAbsent: 0, setAndDeleted: 0, nothing: 0, onlyGrown: 0 }
+    for (let seed = 1; seed <= 4000; seed++) {
+      const rnd = random(seed)
+      const int = (n: number) => Math.floor(rnd() * n)
+      const low = rnd() < 0.2 ? '' : pool[int(pool.length)]!
+      const after = pool.filter((k) => k > low)
+      const high = rnd() < 0.2 || after.length === 0 ? null : after[int(after.length)]!
+      const within = (k: string) => k >= low && (high === null || k < high)
+      const row = (k: string): PageRow => {
+        const bytes = int(4)
+        return { key: k, value: 'x'.repeat(bytes), bytes }
+      }
+      const full = rnd()
+      const rows = pool.filter((k) => within(k) && rnd() < full).map(row)
+      const standing = new Map(rows.map((r) => [r.key, r]))
+      const many = rnd() * rnd()
+      const picked = pool.filter((k) => rnd() < ((k === low || k === high) && rnd() < 0.5 ? 1 : many))
+      const set: PageRow[] = []
+      const del: string[] = []
+      for (const k of picked) {
+        const way = rnd()
+        if (way < 0.7) set.push(row(k))
+        if (way > 0.6) del.push(k)
+      }
+      for (const list of [set, del] as unknown[][])
+        for (let i = list.length - 1; i > 0; i--) {
+          const j = int(i + 1)
+          ;[list[i], list[j]] = [list[j], list[i]]
+        }
+      const c: RowChanges = { set: new Map(set.map((r) => [r.key, r])), del: new Set(del) }
+      const want = plain(rows, within, c)
+      const got = changed({ low, high, rows }, inKeyOrder(c))
+      const say = (x: typeof want) => `any=${x.any} lost=${x.lost} ${x.rows.map((r) => `${r.key}:${r.bytes}`).join(' ')}`
+      expect(say(got), `seed ${seed}`).toBe(say(want))
+      // the very rows: a page that stands is told by them
+      expect(got.rows.every((r, i) => r === want.rows[i]), `seed ${seed}: the same rows`).toBe(true)
+
+      if (high === null) reached.noEnd++
+      if (rows.length === 0) reached.emptyPage++
+      if (!want.any) reached.nothing++
+      if (want.any && !want.lost) reached.onlyGrown++
+      for (const r of set) {
+        const old = standing.get(r.key)
+        if (!within(r.key)) reached.outside++
+        else if (!old) reached.added++
+        else {
+          reached.replaced++
+          if (r.bytes < old.bytes) reached.smaller++
+          if (r.bytes === old.bytes) reached.sameSize++
+        }
+        if (r.key === low) reached.atLow++
+        if (r.key === high) reached.atHigh++
+        if (old && c.del.has(r.key)) reached.setAndDeleted++
+      }
+      for (const k of del) reached[standing.has(k) ? 'deleted' : 'deletedAbsent']++
+    }
+    for (const [what, n] of Object.entries(reached)) expect(n, `${what}: ${JSON.stringify(reached)}`).toBeGreaterThan(50)
+  })
+
+  it('twice the pages with twice the changes cost about twice the comparisons, not four times', async () => {
+    /** a key that counts how often it is compared */
+    let compared = 0
+    class Counted extends String {
+      [Symbol.toPrimitive]() {
+        compared++
+        return this.toString()
+      }
+    }
+    const PER_PAGE = 5
+    const cost = async (n: number): Promise<number> => {
+      const name = (i: number) => String(i).padStart(5, '0')
+      const small = (k: string): PageRow => ({ key: k, value: 'x', bytes: 1 })
+      const pages = Array.from({ length: n }, (_, i): Page<string> => {
+        const rows = [small(`${name(i)}/`)]
+        return { low: i === 0 ? '' : name(i), high: i + 1 < n ? name(i + 1) : null, n: 1, size: rowSize(rows[0]!), rows, stored: name(i) }
+      })
+      const added = pages.flatMap((_, i) => Array.from({ length: PER_PAGE }, (_, j) => small(new Counted(`${name(i)}/${j}`) as unknown as string)))
+      compared = 0
+      const after = await changePages(pages, { set: new Map(added.map((r) => [r.key, r])), del: new Set() }, { near: () => Promise.reject(new Error('asked for a neighbour')) })
+      expect(after!.map((p) => p.n).filter((rows) => rows !== 1 + PER_PAGE)).toEqual([])
+      return compared
+    }
+    const [one, two] = [await cost(200), await cost(400)]
+    expect(one).toBeGreaterThan(0)
+    expect(two / one, `${one} comparisons for 200 pages, ${two} for 400`).toBeLessThan(3)
   })
 })
 
@@ -597,17 +728,6 @@ describe('a commit that splits, merges, deletes a page and appends', () => {
 })
 
 describe('against a plain map', () => {
-  /** a small generator with a seed (mulberry32) */
-  const random = (seed: number) => {
-    let a = seed >>> 0
-    return () => {
-      a = (a + 0x6d2b79f5) >>> 0
-      let t = a
-      t = Math.imul(t ^ (t >>> 15), t | 1)
-      t ^= t + Math.imul(t ^ (t >>> 7), t | 61)
-      return ((t ^ (t >>> 14)) >>> 0) / 4294967296
-    }
-  }
   const seen = { split: 0, merge: 0, large: 0, resting: 0, empty: 0, crossedUp: 0, crossedDown: 0, front: 0, back: 0 }
 
   const sequence = async (seed: number) => {
