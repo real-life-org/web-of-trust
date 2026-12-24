@@ -160,6 +160,65 @@ describe('faults injected into real transactions', () => {
   })
 })
 
+describe('the database cannot be opened for a while', () => {
+  /** a stock whose database refuses the next `fails` openings, each after a turn; how often it was asked */
+  const refusing = async (how: 'an error event' | 'a throw' = 'an error event') => {
+    const s = await stock()
+    const c = await s.connect().commit(null, { kind: 'create', head: 'h0', lock: LOCK, put: [{ key: 's/1', value: 'one' }] })
+    if (!c.ok) throw new Error('create')
+    const real = s.idb.open.bind(s.idb)
+    const at = { fails: 1, asked: 0 }
+    s.idb.open = ((name: string, version?: number) => {
+      at.asked++
+      if (at.fails === 0) return real(name, version)
+      at.fails--
+      if (how === 'a throw') throw new DOMException('transient', 'UnknownError')
+      const r = { error: new DOMException('transient', 'UnknownError') } as { error: DOMException; onerror?: () => void }
+      setTimeout(() => r.onerror?.())
+      return r
+    }) as IDBFactory['open']
+    return { s, v: c.version, at }
+  }
+  const calls: Array<[string, (a: RecordStore, v: string) => Promise<unknown>]> = [
+    ['readHead', (a) => a.readHead()],
+    ['get', (a, v) => a.get(['s/1'], v)],
+    ['scan', (a) => a.scan({ from: '-', limit: 5 })],
+    ['commit', (a, v) => a.commit(v, write('h1', { add: [{ key: 's/2', value: 'two' }] }))],
+  ]
+  it.each(calls)('%s fails once, every later call answers', async (name, call) => {
+    for (const how of ['an error event', 'a throw'] as const) {
+      const { s, v, at } = await refusing(how)
+      const a = s.connect()
+      await rejectsWith(call(a, v), 'failed')
+      expect(at.asked).toBe(1)
+      await call(a, v)
+      expect(await everyKey(a)).toEqual(name === 'commit' ? ['s/1=one', 's/2=two'] : ['s/1=one'])
+      expect((await a.commit((await tokenOf(a)) as string, write('h2'))).ok).toBe(true)
+      expect((await a.readHead()) as { head?: string }).toMatchObject({ head: 'h2' })
+      expect(at.asked).toBe(2)
+    }
+  })
+  it('calls side by side during the failing opening: each fails once on that one opening, the next opens anew', async () => {
+    const { s, v, at } = await refusing()
+    const a = s.connect()
+    await Promise.all(calls.map(([, call]) => rejectsWith(call(a, v), 'failed')))
+    expect(at.asked).toBe(1)
+    await Promise.all([a.readHead(), a.get(['s/1'], v), a.scan({ from: '-', limit: 5 })])
+    expect(at.asked).toBe(2)
+    expect(await everyKey(a)).toEqual(['s/1=one'])
+  })
+  it('closed during the failing opening: it stays closed and opens nothing again', async () => {
+    const { s, at } = await refusing()
+    const a = s.connect()
+    const p = rejectsWith(a.readHead(), 'failed')
+    while (at.asked === 0) await Promise.resolve()
+    a.close()
+    await p
+    await rejectsWith(a.readHead(), 'failed')
+    expect(at.asked).toBe(1)
+  })
+})
+
 describe('two connections racing on one head', () => {
   it('in every order (turn offsets and barriers, both sides first): exactly one wins, the other conflicts and changes nothing', async () => {
     const turns = async (k: number) => {

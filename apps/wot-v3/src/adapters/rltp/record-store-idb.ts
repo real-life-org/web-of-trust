@@ -78,7 +78,8 @@
 // attempt may still be running; IndexedDB itself orders every later transaction on `holder`, from any
 // connection, after it, so no later read or commit overtakes it.
 //
-// Connections, closing and GC follow store-idb.ts: the database is opened lazily with version 1; a
+// Connections, closing and GC follow store-idb.ts: the database is opened lazily with version 1 (an opening
+// that fails fails the calls that wait for it, the next call opens anew); a
 // connection the browser closes retires the store (every later call rejects `failed`); a versionchange
 // is not answered; on close the `onclose` handler is taken off before `close()`, so the handler does
 // not keep the store reachable from the database.
@@ -345,11 +346,17 @@ export function idbRecordStore(opts: { idb: IDBFactory; keyRange: typeof IDBKeyR
   }
   const connection = (): Promise<IDBDatabase> => {
     ensureOpen()
-    return (db ??= openDb(opts.idb, name, [OS]).then((d) => {
+    if (db !== null) return db
+    const opening = openDb(opts.idb, name, [OS]).then((d) => {
       // the browser closed the connection: the store retires; in-flight commits end unknown
       d.onclose = () => retire()
       return d
-    }))
+    })
+    // an opening that failed is the end of the calls that wait for it, not of the store: the next call opens anew
+    opening.catch(() => {
+      if (db === opening) db = null
+    })
+    return (db = opening)
   }
 
   /** frame and rows in one readonly transaction; an IndexedDB error is `failed` */
