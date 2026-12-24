@@ -233,6 +233,37 @@ async function pauses(p: Awaited<ReturnType<typeof pair>>, seconds: number, call
   }
   return out
 }
+it.each([
+  ['the foreground, four times', async (p) => { for (let i = 0; i < 4; i++) { p.foreground(); await p.settle() } }],
+  ['the foreground, four times at once', async (p) => { for (let i = 0; i < 4; i++) p.foreground(); await p.settle() }],
+  ['the network, four times', async (p) => { for (let i = 0; i < 4; i++) { p.carrier.setOnline('A', false); await p.settle(); p.carrier.setOnline('A', true); await p.settle() } }],
+  ['an opening after a close', async (p) => { p.foreground(); await p.settle(); await p.reopen(true) }],
+  ['a lock and an unlock', async (p) => { p.foreground(); await p.settle(); await p.reopen() }],
+] as [string, (p: Awaited<ReturnType<typeof pair>>) => Promise<void>][])('one timer: after %s the next due time brings one round', async (_, back) => {
+  const p = await pair()
+  try {
+    fault.tickDue = 10_000
+    await p.reopen(true)
+    await back(p)
+    expect(await round(p, 9999)).toEqual([])
+    expect(await round(p, 1)).toEqual(OK)
+    // and that round leaves one
+    expect(await round(p, 10_000)).toEqual(OK)
+  } finally { calm(); await p.close() }
+})
+
+it('one timer: after a close none fires', async () => {
+  const p = await pair()
+  try {
+    fault.tickDue = 10_000
+    await p.reopen(true)
+    p.foreground()
+    await p.settle()
+    await p.shutdownA()
+    expect(await round(p, 60_000)).toEqual([])
+  } finally { calm(); await p.close() }
+})
+
 /** the seconds, of `seconds` more of the clock, in which each call ran */
 async function ran(p: Awaited<ReturnType<typeof pair>>, seconds: number) {
   const out = { tick: [] as number[], resume: [] as number[] }

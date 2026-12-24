@@ -714,15 +714,21 @@ async function build(deps: SessionDeps, r: { store: HolderStoreOf; app: AppDb; s
   }
 
   // ── timers, transport ───────────────────────────────────────────────────────────────────────
+  /** The timer of the next round: one at most. Only `endTimer` lets go of it, and it cancels it. Every round
+   *  begins with that, whatever brought it (`due`): it names anew all that is still to come. */
   let timer: { at: number; cancel: () => void } | null = null
+  const endTimer = () => {
+    timer?.cancel()
+    timer = null
+  }
   const schedule = (at: number | undefined) => {
     if (at === undefined || stopped) return
     if (timer && timer.at <= at) return
+    endTimer()
     try {
-      timer?.cancel()
       timer = { at, cancel: setTimer(at, () => void track(due())) }
     } catch {
-      timer = null
+      // no timer: the next round or return to the foreground names the time again
     }
   }
 
@@ -898,7 +904,7 @@ async function build(deps: SessionDeps, r: { store: HolderStoreOf; app: AppDb; s
    *  succeed: a tick that fails (a store that takes no more, say) does not stop the sending, which only the
    *  resume decides. */
   const due = async () => {
-    timer = null
+    endTimer()
     let tickFailed = false
     if (mayRun('tick')) {
       try {
@@ -2300,12 +2306,9 @@ async function build(deps: SessionDeps, r: { store: HolderStoreOf; app: AppDb; s
       if (st !== 'active' || stopped) return
       // coming back: the groups' members are asked again (due runs the request)
       groupsDue = true
-      // and what failed is tried now, its pauses from the start: the round takes the place of the planned retry
+      // and what failed is tried now, its pauses from the start
       const failing = (Object.keys(pauses) as Retried[]).filter((call) => pauses[call].failures > 0)
-      if (failing.length > 0) {
-        timer?.cancel()
-        failing.forEach(worked)
-      }
+      failing.forEach(worked)
       void track(due())
       sharedConnect?.poke()
       void track(replayOpen()).catch(() => undefined)
@@ -2313,7 +2316,7 @@ async function build(deps: SessionDeps, r: { store: HolderStoreOf; app: AppDb; s
   undo.push(() => offLifecycle())
 
   // ── first bundle, recovery, catch-up ────────────────────────────────────────────────────────
-  undo.push(() => (timer as { cancel(): void } | null)?.cancel())
+  undo.push(endTimer)
   await syncStrict()
   if (!deregOnly) {
     // the deadlines first (tick; resume gives up what expired while closed), then the hand-over from
@@ -2342,8 +2345,7 @@ async function build(deps: SessionDeps, r: { store: HolderStoreOf; app: AppDb; s
       offLifecycle()
       offFront()
       retryTimer?.()
-      timer?.cancel()
-      timer = null
+      endTimer()
       // every timer of the opening, also the planned recoveries per contact (#428)
       cancelTimers()
       planned.clear()
