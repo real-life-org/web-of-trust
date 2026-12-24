@@ -5,7 +5,7 @@
 // And the timer's round: tick, then resume, each on its own. A failure of one stops neither the other nor
 // the next round.
 import { expect, it, vi } from 'vitest'
-import { DAY, counting, isAck, pair } from './pair'
+import { DAY, T0, counting, isAck, pair } from './pair'
 
 const fault = vi.hoisted(() => ({
   resume: false, tick: false,
@@ -93,6 +93,51 @@ it('tick and resume failing after the deadline passed while closed: the expired 
     expect(count(seen, doc)).toBe(1)
     expect(p.B().models()!.decisions).toHaveLength(0)
   } finally { fault.resume = false; fault.tick = false; await p.close() }
+})
+
+it('only the tick failing after the deadline passed while closed: the expired document does not leave, the resume gave it up', async () => {
+  const seen: { digest: string; type: string }[] = []
+  const p = await pair(counting(seen))
+  try {
+    p.carrier.setOnline('A', false)
+    expect((await p.scan()).ok).toBe(true)
+    await p.settle()
+    const doc = seen.find((o) => !isAck(o))!.digest
+    const before = count(seen, doc)
+    await p.shutdownA()
+    p.clock.advance(8 * DAY)
+    fault.tick = true
+    p.carrier.setOnline('A', true)
+    await p.reopen(true)
+    await p.rounds(3)
+    expect(fault.calls).toContain('resume ok')
+    expect(count(seen, doc)).toBe(before)
+    expect(p.B().models()!.decisions).toHaveLength(0)
+    expect((await p.state()).outbox[doc]!.history.at(-1)).toMatchObject({ status: 'failed', reason: 'expired-by-adapter-policy' })
+  } finally { calm(); await p.close() }
+})
+
+it('only the tick failing while the deadline passes in a running opening: the unanswered document does not leave after it', async () => {
+  const seen: { digest: string; type: string }[] = []
+  // the carrier takes every document and never answers
+  const p = await pair(counting(seen, () => false))
+  try {
+    expect((await p.scan()).ok).toBe(true)
+    await p.settle()
+    const doc = seen.find((o) => !isAck(o))!.digest
+    fault.tick = true
+    await p.reopen(true)
+    const opened = count(seen, doc)
+    p.clock.advance(T0 + 7 * DAY - 1000 - p.clock.now())
+    await p.settle()
+    // a second before its deadline it still leaves
+    const last = count(seen, doc)
+    expect(last).toBeGreaterThan(opened)
+    p.clock.advance(1000)
+    await p.settle()
+    await p.rounds(10)
+    expect(count(seen, doc)).toBe(last)
+  } finally { calm(); await p.close() }
 })
 
 const calm = () => Object.assign(fault, { resume: false, tick: false, tickDue: null, resumeDue: null })
