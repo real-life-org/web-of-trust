@@ -5,9 +5,11 @@ import { describe, expect, it, vi } from 'vitest'
 import { IDBFactory, IDBKeyRange } from 'fake-indexeddb'
 import { RecordStoreError, type RecordChange, type RecordStore } from '@real-life/trust-protocol'
 import { ROW_FRAME } from '../../src/adapters/rltp/record-pages'
-import { checkPages, LOCK, stock as stockOn } from './record-store-idb.driver'
+import { idbRecordStore } from '../../src/adapters/rltp/record-store-idb'
+import type { Sealer } from '../../src/adapters/rltp/sealed'
+import { checkPages, LOCK, realClock, stock as stockOn } from './record-store-idb.driver'
 
-vi.setConfig({ testTimeout: 120_000 })
+vi.setConfig({ testTimeout: 30_000 })
 
 type Row = { key: string; value: string }
 type PageRecord = { blob: { iv: Uint8Array; ct: Uint8Array }; n: number; size: number }
@@ -191,4 +193,196 @@ it('the pages after a commit beside untouched neighbours keep the rules', async 
   const x = await paged(14 * 9)
   await ok(x.s.connect().commit(x.v, write('h2', { del: Array.from({ length: 30 }, (_, i) => key(20 + i)) })))
   checkPages(await x.s.pages())
+})
+
+describe('records that have not the shape this store writes', () => {
+  const iv = () => new Uint8Array(12)
+  const ct = () => new Uint8Array(40)
+  /** what stands where a sealed text or page should */
+  const badBlobs: Array<[string, unknown]> = [
+    ['null', null],
+    ['a text', 'blob'],
+    ['a list', [iv(), ct()]],
+    ['bytes alone', ct()],
+    ['no iv', { ct: ct() }],
+    ['no ct', { iv: iv() }],
+    ['a field more', { iv: iv(), ct: ct(), tag: 1 }],
+    ['an iv of 11 bytes', { iv: new Uint8Array(11), ct: ct() }],
+    ['an iv of 16 bytes', { iv: new Uint8Array(16), ct: ct() }],
+    ['an iv that is a list', { iv: Array(12).fill(0), ct: ct() }],
+    ['an ArrayBuffer for ct', { iv: iv(), ct: ct().buffer }],
+    ['another view for ct', { iv: iv(), ct: new Uint16Array(20) }],
+    ['a text for ct', { iv: iv(), ct: 'x'.repeat(40) }],
+    ['a ct shorter than its tag', { iv: iv(), ct: new Uint8Array(15) }],
+  ]
+  type Shape = [what: string, f: (r: Record<string, unknown>) => unknown]
+  const without = (r: Record<string, unknown>, field: string) => Object.fromEntries(Object.entries(r).filter(([k]) => k !== field))
+  const common: Shape[] = [
+    ['null', () => null],
+    ['undefined under its key', () => undefined],
+    ['a number', () => 7],
+    ['a text', () => 'x'],
+    ['a list', (r) => Object.values(r)],
+    ['a Map', (r) => new Map(Object.entries(r))],
+    ['an empty object', () => ({})],
+    ['a field more', (r) => ({ ...r, more: 1 })],
+    ['no blob', (r) => without(r, 'blob')],
+    ...badBlobs.map(([what, blob]): Shape => [`as blob: ${what}`, (r) => ({ ...r, blob })]),
+  ]
+  const wrong = (field: string, values: readonly unknown[]): Shape[] => [[`no ${field}`, (r) => without(r, field)], ...values.map((x): Shape => [`${field} ${typeof x} ${String(x)}`, (r) => ({ ...r, [field]: x })])]
+  const counts = ['14', null, -1, 1.5, Number.NaN, Infinity, 2 ** 53]
+  const PAGE: Shape[] = [...common, ...wrong('n', counts), ...wrong('size', counts)]
+  const HEAD: Shape[] = [...common, ...wrong('version', [7, null]), ...wrong('layout', [7, null])]
+  // a progress of null is the record a discard leaves: beside the rows of a move it is damage too
+  const MOVE: Shape[] = [...common, ...wrong('meta', [7, null]), ...wrong('layout', [7, null])]
+  const OLD: Shape[] = [...common, ...wrong('version', [7, null]), ['lock false', (r) => ({ ...r, lock: false })], ['lock 1', (r) => ({ ...r, lock: 1 })], ['lock undefined', (r) => ({ ...r, lock: undefined })]]
+
+  const put = async (s: Stock, at: IDBValidKey, f: (r: Record<string, unknown>) => unknown) => {
+    const rec = (await s.raw((os) => os.get(at))) as Record<string, unknown> | undefined
+    await s.raw((os) => void os.put(f(rec ?? {}), at))
+  }
+  const reads = (s: Stock, v: string): Array<[string, () => Promise<unknown>]> => [
+    ['readHead', () => s.connect().readHead()],
+    ['get', () => s.connect().get([key(15)])],
+    ['get at the token', () => s.connect().get([key(15)], v)],
+    ['scan', () => everything(s)],
+    ['short scan', () => s.connect().scan({ from: key(15), limit: 2 }, v)],
+  ]
+  const held = async (s: Stock, calls: ReadonlyArray<readonly [string, () => Promise<unknown>]>, answered: readonly string[] = []) => {
+    const before = await s.dump()
+    const got: string[] = []
+    for (const [name, call] of calls) got.push(`${name}: ${await end(call())}`)
+    expect(got).toEqual(calls.map(([name]) => `${name}: ${answered.includes(name) ? 'answered' : 'damaged'}`))
+    expect(await s.dump()).toBe(before)
+  }
+
+  it.each(PAGE)('a page, %s: damaged in every call that reads it, nothing written', async (_what, f) => {
+    const x = await paged()
+    await put(x.s, ['p', x.at[1]!], f)
+    const c = (change: RecordChange) => () => x.s.connect().commit(x.v, change)
+    await held(
+      x.s,
+      [
+        ...reads(x.s, x.v),
+        ['commit on it', c(write('h2', { put: [{ key: key(15), value: 'new' }] }))],
+        ['commit beside it', c(write('h2', { del: [key(0)] }))],
+        // the head and the lock alone are what these stand on
+        ['a commit of another token', async () => ((await x.s.connect().commit('another', write('h2'))) as { ok: boolean }).ok],
+      ],
+      ['readHead', 'a commit of another token'],
+    )
+  })
+  it.each(HEAD)('a head, %s: damaged in every call, nothing written', async (_what, f) => {
+    const x = await paged()
+    await put(x.s, ['m', 'head'], f)
+    await held(x.s, [
+      ...reads(x.s, x.v),
+      ['write', () => x.s.connect().commit(x.v, write('h2'))],
+      ['write of another token', () => x.s.connect().commit('another', write('h2'))],
+      ['create', () => x.s.connect().commit(null, { kind: 'create', head: 'h', lock: LOCK })],
+    ])
+  })
+  it.each(MOVE)('a move, %s: damaged in every call, nothing written', async (_what, f) => {
+    const x = await moving()
+    await put(x.s, ['m', 'move'], f)
+    await held(x.s, [
+      ...reads(x.s, x.v),
+      ['stage', () => x.s.connect().commit(x.v, { kind: 'stage', progress: 'p2' })],
+      ['activate', () => x.s.connect().commit(x.v, { kind: 'activate', head: 'h', lock: LOCK })],
+      ['discard', () => x.s.connect().commit(x.v, { kind: 'discard', progress: null })],
+    ])
+  })
+  it.each(OLD)('the one value or the lock, %s: damaged in every call, nothing written', async (_what, f) => {
+    const x = await moving()
+    await put(x.s, 'state', f)
+    await held(x.s, [...reads(x.s, x.v), ['activate', () => x.s.connect().commit(x.v, { kind: 'activate', head: 'h', lock: LOCK })]])
+    const y = await paged()
+    await put(y.s, 'state', f)
+    await held(y.s, [...reads(y.s, y.v), ['write', () => y.s.connect().commit(y.v, write('h2'))]])
+    // alone in the database: never read as an empty stock
+    const z = await stock()
+    await put(z, 'state', (r) => f({ version: 'v', blob: { iv: iv(), ct: ct() }, ...r }))
+    await held(z, [...reads(z, 'v+o'), ['create', () => z.connect().commit(null, { kind: 'create', head: 'h', lock: LOCK })]])
+  })
+  it.each([
+    ['a number', ['p', 5]],
+    ['bytes', ['p', new Uint8Array(3)]],
+    ['one part more', ['p', key(20), 'x']],
+  ] as Array<[string, IDBValidKey]>)('a page under a key that is none (%s): damaged in the calls that meet it, nothing written', async (_what, at) => {
+    const x = await paged()
+    const rec = await x.s.raw((os) => os.get(['p', x.at[1]!]))
+    await x.s.raw((os) => void os.put(rec, at))
+    await held(x.s, [
+      ['scan', () => everything(x.s)],
+      ['commit', () => x.s.connect().commit(x.v, write('h2', { del: [key(20), key(39)] }))],
+    ])
+  })
+
+  it.each(PAGE)('a page far ahead of a walk with a read-ahead, %s: the scans before it answer, the one that needs it says damaged', async (_what, f) => {
+    const x = await paged(14 * 30)
+    await put(x.s, ['p', x.at[20]!], f)
+    let ahead = 0
+    const a = x.s.connect({ ahead: () => void ahead++ })
+    let after: string | undefined
+    const ends: string[] = []
+    for (let i = 0; i < 9 && !ends.includes('damaged'); i++)
+      ends.push(
+        await end(
+          a.scan(after === undefined ? { from: 'c/', limit: 100 } : { from: 'c/', after, limit: 100 }, x.v).then((r) => {
+            if (!r.ok || r.rows[0]!.key !== key(i * 100)) throw new Error('not the rows of this scan')
+            after = r.rows[r.rows.length - 1]!.key
+          }),
+        ),
+      )
+    expect(ends).toEqual(['answered', 'answered', 'damaged'])
+    expect(ahead).toBeGreaterThan(0)
+  })
+  it('a head and a lock that lose their shape under a walk with a read-ahead: the next scan says damaged', async () => {
+    for (const at of [['m', 'head'], 'state'])
+      for (const f of [() => null, (r: Record<string, unknown>) => without(r, 'blob')]) {
+        const x = await paged(14 * 30)
+        const a = x.s.connect()
+        await a.scan({ from: 'c/', limit: 100 }, x.v)
+        await a.scan({ from: 'c/', after: key(99), limit: 100 }, x.v)
+        await put(x.s, at, f)
+        expect(await end(a.scan({ from: 'c/', after: key(199), limit: 100 }, x.v))).toBe('damaged')
+      }
+  })
+  it('a record that loses its shape between a commit\'s reading and its transaction: damaged, nothing written', async () => {
+    for (const at of [['m', 'head'], 'state', ['p', '']])
+      for (const f of [() => null, (r: Record<string, unknown>) => without(r, 'blob'), () => undefined]) {
+        const x = await paged()
+        const hold = x.s.driver.hold!('commit')
+        const p = (x.s.driver.connect() as RecordStore).commit(x.v, write('h2', { put: [{ key: key(1), value: 'new' }] }))
+        await hold.reached
+        await put(x.s, at, f)
+        const before = await x.s.dump()
+        hold.release()
+        expect(await end(p)).toBe('damaged')
+        expect(await x.s.dump()).toBe(before)
+      }
+  })
+})
+
+describe('a TypeError of a commit is the caller\'s request, nothing else', () => {
+  it('one thrown by the sealer or before the transaction is `failed`, nothing written', async () => {
+    const x = await paged()
+    const before = await x.s.dump()
+    const boom = () => {
+      throw new TypeError('not the caller')
+    }
+    const change = write('h2', { put: [{ key: key(1), value: 'new' }] })
+    const store = (sealer: object, seams = {}) => idbRecordStore({ idb: x.s.idb, keyRange: IDBKeyRange as never, name: x.s.name, sealer: { ...x.s.sealer, ...sealer } as Sealer, uuid: () => crypto.randomUUID(), clock: realClock, seams })
+    expect(await end(store({ sealBytes: boom }).commit(x.v, change))).toBe('failed')
+    expect(await end(store({ sealText: boom }).commit(x.v, change))).toBe('failed')
+    expect(await end(store({}, { beforeTransaction: boom }).commit(x.v, change))).toBe('failed')
+    expect(await x.s.dump()).toBe(before)
+  })
+  it('a malformed request, a change that does not fit the stock, and an end of a move that leaves rows are TypeErrors', async () => {
+    const x = await paged()
+    expect(await end(x.s.connect().commit(x.v, { kind: 'write' } as never))).toContain('TypeError')
+    expect(await end(x.s.connect().commit(x.v, { kind: 'stage', progress: 'p' }))).toContain('TypeError')
+    const y = await moving()
+    expect(await end(y.s.connect().commit(y.v, { kind: 'discard', progress: null }))).toContain('TypeError')
+  })
 })

@@ -91,6 +91,8 @@ export interface ReadAhead {
 
 /** `P`: a page as stored. */
 export function readAhead<P extends { readonly size: number }>(o: {
+  /** a record as the database gave it, held to its shape; throws when it is no page */
+  page(record: unknown): P
   /** opens a page and checks it */
   open(low: string, high: string | null, page: P): Promise<readonly PageRow[]>
   watch?: ((s: AheadState) => void) | undefined
@@ -128,21 +130,28 @@ export function readAhead<P extends { readonly size: number }>(o: {
   const part = (s: Stretch, at: number, n: number) => {
     const lows = s.lows.slice(at, at + n)
     const recs = new Promise<readonly P[]>((ok, no) => {
-      const r = s.os.getAll(s.range(lows[0] as string, lows[n - 1] as string)) as IDBRequest<P[]>
+      const r = s.os.getAll(s.range(lows[0] as string, lows[n - 1] as string)) as IDBRequest<unknown[]>
       r.onerror = () => no(r.error ?? new Error('IndexedDB request failed'))
       r.onsuccess = () => {
         if (dropped) return no(new Error('let go'))
         // the pages count from here with their own sizes, then this callback asks for what there is room for
         inFlight -= n
-        if (r.result.length === n) {
-          r.result.forEach((rec, i) => {
+        // a page that did not come or is none: the scan that needs one of these is answered elsewhere
+        let pages: P[] | null = null
+        try {
+          if (r.result.length === n) pages = r.result.map((x) => o.page(x))
+        } catch {
+          pages = null
+        }
+        if (pages !== null) {
+          pages.forEach((rec, i) => {
             const h = mine[i] as Held
             bytes += rec.size - h.bytes
             h.bytes = rec.size
             h.arrived = true
           })
           arrived += n
-          ok(r.result)
+          ok(pages)
         } else no(new Error('a page did not come'))
         ask()
       }
