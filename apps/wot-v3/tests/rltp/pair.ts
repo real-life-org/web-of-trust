@@ -21,22 +21,21 @@ export interface CodecState {
   effects: Record<string, { ack?: { digest: string; sent?: boolean; sentBy?: string; held?: unknown; due?: unknown } }>
 }
 
-export async function pair(wrap: (t: Transport) => Transport = (t) => t, wrapB: (t: Transport) => Transport = (t) => t, wrapClockA: (c: ReturnType<typeof virtualClock>) => ReturnType<typeof virtualClock> = (c) => c) {
+export async function pair(wrap: (t: Transport) => Transport = (t) => t, wrapB: (t: Transport) => Transport = (t) => t) {
   const clock = virtualClock(T0, 'UTC'), carrier = memoryCarrier(clock)
   const idb = new IDBFactory()
   const keysA = { rootIkm: new Uint8Array(64).fill(41), dek: new Uint8Array(32).fill(42) }
   const keysB = { rootIkm: new Uint8Array(64).fill(51), dek: new Uint8Array(32).fill(52) }
   const life = new Set<(s: 'active' | 'background') => void>()
   let seed = 800
-  const clockA = wrapClockA(clock)
-  const make = (transport: Transport, own = clockA) => rltpHolderHost({ ceremony: 'card',
-    idb, clock: own, entropy: fakeEntropy(seed++), transport,
+  const make = (transport: Transport) => rltpHolderHost({ ceremony: 'card',
+    idb, clock, entropy: fakeEntropy(seed++), transport,
     writer: { acquire: async () => ({ release: () => {}, exclusive: false }) },
     publish: () => {}, emit: () => {}, onCurrent: () => {},
     lifecycle: { onState(cb) { life.add(cb); return () => { life.delete(cb) } } },
   })
   let A = make(wrap(carrier.endpoint('A')))
-  const B = make(wrapB(carrier.endpoint('B')), clock)
+  const B = make(wrapB(carrier.endpoint('B')))
   const a = await A.open('A', keysA), b = await B.open('B', keysB)
   if (a.kind !== 'ok' || b.kind !== 'ok') throw Error('open')
   let ah: HolderHandle = a.holder
