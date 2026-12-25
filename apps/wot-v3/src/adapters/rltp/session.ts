@@ -714,15 +714,21 @@ async function build(deps: SessionDeps, r: { store: HolderStoreOf; app: AppDb; s
   }
 
   // ── timers, transport ───────────────────────────────────────────────────────────────────────
+  /** The timer of the next round: one at most. Only `endTimer` lets go of it, and it cancels it. Every round
+   *  begins with that, whatever brought it (`due`): it names anew all that is still to come. */
   let timer: { at: number; cancel: () => void } | null = null
+  const endTimer = () => {
+    timer?.cancel()
+    timer = null
+  }
   const schedule = (at: number | undefined) => {
     if (at === undefined || stopped) return
     if (timer && timer.at <= at) return
+    endTimer()
     try {
-      timer?.cancel()
       timer = { at, cancel: setTimer(at, () => void track(due())) }
     } catch {
-      timer = null
+      // no timer: the next round or return to the foreground names the time again
     }
   }
 
@@ -846,19 +852,74 @@ async function build(deps: SessionDeps, r: { store: HolderStoreOf; app: AppDb; s
   /** a resume of this opening completed: the holder's time is reconciled, open records may be settled
    *  (review 421 R10-1) */
   let resumed = false
+  /** THE RULE OF THE ROUNDS. A round (`due`) calls the holder's tick, then its resume. Each fails on its own and
+   *  then has a pause of its own: a second after the first failure, twice as long after every further one in a row
+   *  (a store that is full stays full), a minute at most (what a person waits, without coming back to the app, once
+   *  the cause is gone). A call whose pause runs is not run, whatever brings the round; the one timer comes back at
+   *  the end of the pause at the latest. A success, a return to the foreground and a new opening begin anew.
+   *
+   *  The other retries of a round keep their fixed second: they may make rounds fire during a pause, in which the
+   *  paused call is not run. */
+  const DUE_RETRY_MS = 1000
+  const DUE_RETRY_MAX_MS = 60_000
+  type HolderCall = 'tick' | 'resume'
+  const pauses: Record<HolderCall, { failures: number; until: number }> = { tick: { failures: 0, until: 0 }, resume: { failures: 0, until: 0 } }
+  /** a pause is never longer than the cap: a longer one means the device's clock was set back, and it is over */
+  const pausing = (call: HolderCall): boolean => {
+    const left = pauses[call].until - now()
+    return left > 0 && left <= DUE_RETRY_MAX_MS
+  }
+  const beginAnew = (call: HolderCall): void => {
+    pauses[call] = { failures: 0, until: 0 }
+  }
+  /** names the round at the end of the call's pause, also of one that ended meanwhile; none after a call that began
+   *  anew meanwhile: the round that did it names what comes */
+  const nameEnd = (call: HolderCall): void => {
+    if (pauses[call].failures > 0) schedule(pauses[call].until)
+  }
+  /** the calls running now: a second round meanwhile joins them */
+  const calling = new Map<HolderCall, Promise<boolean>>()
+  /** A round's call of the holder, by the rule: whether it succeeded. `fn` answers the due time the call named. */
+  const inRound = (call: HolderCall, fn: () => Promise<number | undefined>): Promise<boolean> => {
+    const running = calling.get(call)
+    if (running) return running
+    if (pausing(call)) return Promise.resolve(false)
+    const p = fn()
+      .then(
+        (at) => {
+          beginAnew(call)
+          schedule(at)
+          return true
+        },
+        // gate closed or storage failure
+        () => {
+          const { failures } = pauses[call]
+          pauses[call] = { failures: failures + 1, until: now() + Math.min(DUE_RETRY_MAX_MS, DUE_RETRY_MS * 2 ** failures) }
+          return false
+        },
+      )
+      .finally(() => calling.delete(call))
+    calling.set(call, p)
+    return p
+  }
   const due = async () => {
-    timer = null
-    try {
+    endTimer()
+    // a tick that fails (a store that takes no more, say) does not stop the sending, which only the resume decides
+    const ticked = await inRound('tick', async () => {
       const t = await gate.run((h) => h.tick(when()), 'timer tick')
-      if (t.ok) schedule(t.nextDueAt)
+      return t.ok ? t.nextDueAt : undefined
+    })
+    const resumedNow = await inRound('resume', async () => {
       const r = await gate.run((h) => h.resume(when()), 'timer resume')
-      schedule(r.nextDueAt)
       resumed = true
-    } catch {
-      // gate closed or storage failure: nothing is handed over until a resume of this opening
-      // completes (the holder refuses pendingTransport meanwhile); the next timer tries again. The
-      // journal's own retention holds anyway (R12-4)
-      schedule(now() + 1000)
+      return r.nextDueAt
+    })
+    // the end of a pause is named once both have ended: no round begins beside a slow resume
+    if (!ticked) nameEnd('tick')
+    if (!resumedNow) {
+      nameEnd('resume')
+      // nothing is handed over until a resume of this opening completes (the holder refuses
+      // pendingTransport meanwhile). The journal's own retention holds anyway (R12-4)
       if (!deregOnly) await expireOpen(true).catch(() => undefined)
       return
     }
@@ -1977,7 +2038,8 @@ async function build(deps: SessionDeps, r: { store: HolderStoreOf; app: AppDb; s
     const all = [...before.intents.values()] as IntentRecord[]
     // records of the contact order never expire: their recovery completes them (CONTACT-ORDER.md)
     const open = all.filter((r) => isOpen(r) && !ordered(r) && !executing.has(r.actId) && !knownAnswer.has(r.actId))
-    const due = purgeOnly ? [] : open.filter((r) => expiresAt(r) < timeNow())
+    const past = open.filter((r) => expiresAt(r) < timeNow())
+    const due = purgeOnly ? [] : past
     // every record at its limit is settled through the journal lookup, claimed before it starts (R13-3)
     for (const r of due) {
       const spec = ACTS[r.command as keyof typeof ACTS]
@@ -1994,7 +2056,8 @@ async function build(deps: SessionDeps, r: { store: HolderStoreOf; app: AppDb; s
       await queue(async () => app.write(purge.map((r) => ({ store: 'intents' as const, key: r.actId, value: null }))))
       await sync('journal purged').catch(() => undefined)
     }
-    const next = Math.min(...open.filter((r) => !due.includes(r)).map((r) => expiresAt(r) + 1), ...finished.filter((r) => !purge.includes(r)).map((r) => doneUntil(r) + 1))
+    // a record past its limit names no time: settled above, or left to the round whose resume completes
+    const next = Math.min(...open.filter((r) => !past.includes(r)).map((r) => expiresAt(r) + 1), ...finished.filter((r) => !purge.includes(r)).map((r) => doneUntil(r) + 1))
     if (Number.isFinite(next)) schedule(next)
   }
 
@@ -2222,6 +2285,9 @@ async function build(deps: SessionDeps, r: { store: HolderStoreOf; app: AppDb; s
       if (st !== 'active' || stopped) return
       // coming back: the groups' members are asked again (due runs the request)
       groupsDue = true
+      // and what failed is tried now, its pauses from the start
+      beginAnew('tick')
+      beginAnew('resume')
       void track(due())
       sharedConnect?.poke()
       void track(replayOpen()).catch(() => undefined)
@@ -2229,7 +2295,7 @@ async function build(deps: SessionDeps, r: { store: HolderStoreOf; app: AppDb; s
   undo.push(() => offLifecycle())
 
   // ── first bundle, recovery, catch-up ────────────────────────────────────────────────────────
-  undo.push(() => (timer as { cancel(): void } | null)?.cancel())
+  undo.push(endTimer)
   await syncStrict()
   if (!deregOnly) {
     // the deadlines first (tick; resume gives up what expired while closed), then the hand-over from
@@ -2258,8 +2324,7 @@ async function build(deps: SessionDeps, r: { store: HolderStoreOf; app: AppDb; s
       offLifecycle()
       offFront()
       retryTimer?.()
-      timer?.cancel()
-      timer = null
+      endTimer()
       // every timer of the opening, also the planned recoveries per contact (#428)
       cancelTimers()
       planned.clear()

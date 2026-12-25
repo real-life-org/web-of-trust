@@ -8,7 +8,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { IDBFactory, IDBKeyRange } from 'fake-indexeddb'
 import { RecordStoreError, type RecordChange, type RecordStore } from '@real-life/trust-protocol'
 import { RecordLayoutError, type RecordStoreSeams } from '../../src/adapters/rltp/record-store-idb'
-import { changePages, cut, decodePage, encodePage, holdToOpened, isResting, pack, PAGE_FILL, PAGE_TARGET, ROW_ALONE, ROW_FRAME, rowSize, type Page, type PageRow } from '../../src/adapters/rltp/record-pages'
+import { changed, changePages, cut, decodePage, encodePage, holdToOpened, inKeyOrder, isLarge, isResting, mayMerge, pack, PAGE_FILL, PAGE_TARGET, ROW_ALONE, ROW_FRAME, rowSize, WINDOW, type Near, type Page, type PageRow, type PageSource, type RowChanges } from '../../src/adapters/rltp/record-pages'
 import { checkPages, LOCK, pageBound, stock as stockOn } from './record-store-idb.driver'
 
 // many sealed commits per test: long under a loaded machine
@@ -46,6 +46,17 @@ async function rejects(p: Promise<unknown>, code: string): Promise<RecordStoreEr
 const key = (i: number) => `c/${String(i).padStart(4, '0')}`
 /** a value so that the row counts `size` in its page */
 const sized = (k: string, size: number, c = 'x'): Row => ({ key: k, value: c.repeat(size - k.length - ROW_FRAME) })
+/** a small generator with a seed (mulberry32) */
+const random = (seed: number) => {
+  let a = seed >>> 0
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0
+    let t = a
+    t = Math.imul(t ^ (t >>> 15), t | 1)
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61)
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296
+  }
+}
 const lows = async (s: Stock) => (await s.pages()).map((p) => p.low)
 
 describe('sizes', () => {
@@ -155,6 +166,355 @@ describe('sizes', () => {
       near: () => Promise.reject(new Error('asked for a neighbour')),
     })
     expect(got!.map((p) => [p.low, p.high, p.n, p.stored])).toEqual([['', 'm', 2, null]])
+  })
+})
+
+describe("a commit's changes on one page (changed)", () => {
+  /** the plain form: every change of the commit is looked at for the page, and the rows are sorted at the end */
+  const plain = (rows: readonly PageRow[], within: (key: string) => boolean, c: RowChanges) => {
+    let any = false
+    let lost = false
+    const seen = new Set<string>()
+    const out: PageRow[] = []
+    for (const r of rows) {
+      if (c.del.has(r.key)) {
+        any = lost = true
+        continue
+      }
+      const next = c.set.get(r.key)
+      if (next) {
+        seen.add(r.key)
+        any = true
+        if (next.bytes < r.bytes) lost = true
+      }
+      out.push(next ?? r)
+    }
+    for (const [key, r] of c.set)
+      if (!seen.has(key) && within(key)) {
+        any = true
+        out.push(r)
+      }
+    out.sort((a, b) => (a.key < b.key ? -1 : 1))
+    return { rows: out, any, lost }
+  }
+
+  it('agrees with the plain form over generated commits: the same rows in the same order, any and lost', () => {
+    // keys whose order differs between code units, code points and a locale; and one that begins another
+    const pool = ['', 'a', 'B', 'b', 'ä', 'z', '~', '\uE000', '\u{1F30D}'].flatMap((x) => ['0', '1', '1/', '10', '2', '9'].map((y) => x + y)).sort()
+    const reached = { outside: 0, atLow: 0, atHigh: 0, noEnd: 0, emptyPage: 0, added: 0, replaced: 0, smaller: 0, sameSize: 0, deleted: 0, deletedAbsent: 0, setAndDeleted: 0, nothing: 0, onlyGrown: 0 }
+    for (let seed = 1; seed <= 4000; seed++) {
+      const rnd = random(seed)
+      const int = (n: number) => Math.floor(rnd() * n)
+      const low = rnd() < 0.2 ? '' : pool[int(pool.length)]!
+      const after = pool.filter((k) => k > low)
+      const high = rnd() < 0.2 || after.length === 0 ? null : after[int(after.length)]!
+      const within = (k: string) => k >= low && (high === null || k < high)
+      const row = (k: string): PageRow => {
+        const bytes = int(4)
+        return { key: k, value: 'x'.repeat(bytes), bytes }
+      }
+      const full = rnd()
+      const rows = pool.filter((k) => within(k) && rnd() < full).map(row)
+      const standing = new Map(rows.map((r) => [r.key, r]))
+      const many = rnd() * rnd()
+      const picked = pool.filter((k) => rnd() < ((k === low || k === high) && rnd() < 0.5 ? 1 : many))
+      const set: PageRow[] = []
+      const del: string[] = []
+      for (const k of picked) {
+        const way = rnd()
+        if (way < 0.7) set.push(row(k))
+        if (way > 0.6) del.push(k)
+      }
+      for (const list of [set, del] as unknown[][])
+        for (let i = list.length - 1; i > 0; i--) {
+          const j = int(i + 1)
+          ;[list[i], list[j]] = [list[j], list[i]]
+        }
+      const c: RowChanges = { set: new Map(set.map((r) => [r.key, r])), del: new Set(del) }
+      const want = plain(rows, within, c)
+      const got = changed({ low, high, rows }, inKeyOrder(c))
+      const say = (x: typeof want) => `any=${x.any} lost=${x.lost} ${x.rows.map((r) => `${r.key}:${r.bytes}`).join(' ')}`
+      expect(say(got), `seed ${seed}`).toBe(say(want))
+      // the very rows: a page that stands is told by them
+      expect(got.rows.every((r, i) => r === want.rows[i]), `seed ${seed}: the same rows`).toBe(true)
+
+      if (high === null) reached.noEnd++
+      if (rows.length === 0) reached.emptyPage++
+      if (!want.any) reached.nothing++
+      if (want.any && !want.lost) reached.onlyGrown++
+      for (const r of set) {
+        const old = standing.get(r.key)
+        if (!within(r.key)) reached.outside++
+        else if (!old) reached.added++
+        else {
+          reached.replaced++
+          if (r.bytes < old.bytes) reached.smaller++
+          if (r.bytes === old.bytes) reached.sameSize++
+        }
+        if (r.key === low) reached.atLow++
+        if (r.key === high) reached.atHigh++
+        if (old && c.del.has(r.key)) reached.setAndDeleted++
+      }
+      for (const k of del) reached[standing.has(k) ? 'deleted' : 'deletedAbsent']++
+    }
+    for (const [what, n] of Object.entries(reached)) expect(n, `${what}: ${JSON.stringify(reached)}`).toBeGreaterThan(50)
+  })
+
+  it('twice the pages with twice the changes cost about twice the comparisons, not four times', async () => {
+    /** a key that counts how often it is compared */
+    let compared = 0
+    class Counted extends String {
+      [Symbol.toPrimitive]() {
+        compared++
+        return this.toString()
+      }
+    }
+    const PER_PAGE = 5
+    const cost = async (n: number): Promise<number> => {
+      const name = (i: number) => String(i).padStart(5, '0')
+      const small = (k: string): PageRow => ({ key: k, value: 'x', bytes: 1 })
+      const pages = Array.from({ length: n }, (_, i): Page<string> => {
+        const rows = [small(`${name(i)}/`)]
+        return { low: i === 0 ? '' : name(i), high: i + 1 < n ? name(i + 1) : null, n: 1, size: rowSize(rows[0]!), rows, stored: name(i) }
+      })
+      const added = pages.flatMap((_, i) => Array.from({ length: PER_PAGE }, (_, j) => small(new Counted(`${name(i)}/${j}`) as unknown as string)))
+      compared = 0
+      const after = await changePages(pages, { set: new Map(added.map((r) => [r.key, r])), del: new Set() }, { near: () => Promise.reject(new Error('asked for a neighbour')) })
+      expect(after!.map((p) => p.n).filter((rows) => rows !== 1 + PER_PAGE)).toEqual([])
+      return compared
+    }
+    const [one, two] = [await cost(200), await cost(400)]
+    expect(one).toBeGreaterThan(0)
+    expect(two / one, `${one} comparisons for 200 pages, ${two} for 400`).toBeLessThan(3)
+  })
+})
+
+describe('the planning goes on from the last step (changePages)', () => {
+  type Work = Page<string> & { readonly lost: boolean }
+  const sizeOf = (rows: readonly PageRow[]): number => rows.reduce((n, r) => n + rowSize(r), 0)
+  function pagesOver<S>(low: string, high: string | null, parts: readonly (readonly PageRow[])[]): Page<S>[] {
+    const lowOf = (i: number): string => (i === 0 ? low : (parts[i]![0] as PageRow).key)
+    return parts.map((rows, i) => ({ low: lowOf(i), high: i + 1 < parts.length ? lowOf(i + 1) : high, n: rows.length, size: sizeOf(rows), rows, stored: null }))
+  }
+  /** the plain form: after every step the whole strip is looked at again from its first page. `did`: what it came to */
+  const plain = async (touched: readonly Page<string>[], changes: RowChanges, source: PageSource<string>, did: (what: string) => void): Promise<Work[] | null> => {
+    const sorted = inKeyOrder(changes)
+    let strip: Work[] = touched.flatMap((p) => {
+      const { rows, any, lost } = changed(p, sorted)
+      // a deletion of keys without a row: the page stands as it is
+      if (!any) return [{ ...p, lost: false }]
+      const parts = cut<string>(p.low, p.high, rows)
+      // kept whole and nothing lost: the window rule holds as before, unless the page rests or rested alone
+      const dirty = lost || parts.length > 1 || isResting(p) || isResting(parts[0]!)
+      return parts.map((x) => ({ ...x, lost: dirty }))
+    })
+    const joined = (i: number): boolean => i >= 0 && i + 1 < strip.length && strip[i]!.high === strip[i + 1]!.low
+
+    /** neighbours still unknown that a window with a lost page could take in */
+    const missing = (): Near[] => {
+      const asks = new Map<string, Near>()
+      strip.forEach((p, at) => {
+        if (!p.lost || isLarge(p)) return
+        for (const step of [-1, 1] as const) {
+          let i = at
+          for (let left = WINDOW - 1; left > 0; left--) {
+            const edge = strip[i]!
+            if (step < 0 ? edge.low === '' : edge.high === null) break
+            if (!joined(step < 0 ? i - 1 : i)) {
+              const id = step < 0 ? `<${edge.low}` : `>${edge.high}`
+              if ((asks.get(id)?.count ?? 0) < left) asks.set(id, step < 0 ? { before: edge.low, count: left } : { from: edge.high as string, count: left })
+              break
+            }
+            i += step
+            // a large page ends every window; an empty page still needs its direct neighbour, which is this one
+            if (isLarge(strip[i]!)) break
+          }
+        }
+      })
+      return [...asks.values()]
+    }
+    const replace = (at: number, len: number, by: Page<string>[]) => {
+      const old = strip.slice(at, at + len)
+      // a part that is a stored page as it stands is not written again
+      const kept = by.map((p) => {
+        const same = old.find((o) => o.stored !== null && o.low === p.low && o.high === p.high && o.n === p.n && o.rows.every((r, i) => r === p.rows[i]))
+        return { ...(same ?? p), lost: true }
+      })
+      strip.splice(at, len, ...kept)
+    }
+
+    /** an empty page goes into the smaller of its neighbours (the cheaper one to write); true when one did */
+    const absorbEmpty = (): boolean => {
+      const at = strip.findIndex((p) => p.n === 0 && !(p.low === '' && p.high === null))
+      if (at < 0) return false
+      did('empty page')
+      const sides = [at - 1, at + 1].filter((i) => joined(Math.min(i, at)))
+      const into = sides.sort((a, b) => strip[a]!.size - strip[b]!.size)[0]!
+      const first = Math.min(at, into)
+      replace(first, 2, pagesOver(strip[first]!.low, strip[first + 1]!.high, [strip[into]!.rows]))
+      return true
+    }
+    /** one window that packs into fewer pages is packed; true when one was */
+    const mergeOne = (): boolean => {
+      for (let len = WINDOW; len >= 2; len--)
+        for (let at = 0; at + len <= strip.length; at++) {
+          const w = strip.slice(at, at + len)
+          if (!w.some((p) => p.lost)) continue
+          if (!w.every((_, i) => i === len - 1 || joined(at + i))) {
+            did('a window with a gap')
+            continue
+          }
+          if (!mayMerge(w)) {
+            did('may not merge')
+            continue
+          }
+          const parts = pack(w.flatMap((p) => p.rows), PAGE_FILL)
+          if (parts.length >= len) {
+            did('packs into no fewer')
+            continue
+          }
+          did(`merge of ${len}`)
+          replace(at, len, pagesOver(w[0]!.low, w[len - 1]!.high, parts))
+          return true
+        }
+      return false
+    }
+
+    for (;;) {
+      const asks = missing()
+      if (asks.length > 0) {
+        const got = await source.near(asks)
+        if (got === null) return null
+        const covered = (low: string) => strip.some((p) => p.low <= low && (p.high === null || low < p.high))
+        const fresh = new Map(got.filter((p) => !covered(p.low)).map((p) => [p.low, { ...p, lost: false }]))
+        if (fresh.size === 0) throw new Error('record pages: a neighbour asked for did not come')
+        strip = [...strip, ...fresh.values()].sort((a, b) => (a.low < b.low ? -1 : 1))
+        continue
+      }
+      if (absorbEmpty() || mergeOne()) continue
+      if (strip.length === 1 && strip[0]!.low === '' && strip[0]!.high === null) did(strip[0]!.n === 0 ? 'the whole range, empty' : 'the whole range')
+      return strip
+    }
+  }
+
+  it('agrees with the plain form over generated stocks and commits: the same pages in the same order, the same marks, the same questions to the source', { timeout: 600_000 }, async () => {
+    const reached: Record<string, number> = Object.fromEntries(
+      ['merge of 4', 'merge of 3', 'merge of 2', 'empty page', 'may not merge', 'packs into no fewer', 'a window with a gap', 'the whole range', 'the whole range, empty', 'asked', 'asked again', 'moved'].map((k) => [k, 0]),
+    )
+    const K = 1024
+    for (let seed = 1; seed <= Number(process.env.WOT_PAGES_RUNS ?? 60) * 20; seed++) {
+      const rnd = random(seed)
+      const int = (n: number) => Math.floor(rnd() * n)
+      const pick = <T,>(xs: readonly T[]): T => xs[int(xs.length)]!
+      // only the length counts here: nothing is written
+      const row = (k: string, size: number): PageRow => ({ key: k, value: '', bytes: size - k.length - ROW_FRAME })
+      const sizes = pick([[60, 200, 900], [900, 1500, 2500], [3 * K + 1, 3500, 4 * K, 200], [60, 900, 5 * K, 3 * K + 1], [4 * K, 4 * K + 1, 16 * K]])
+      // a stock as packed: every page cut where the sizes ask for it, or left loose
+      const all: PageRow[] = Array.from({ length: pick([3, 30, 200, 500]) }, (_, i) => row(`k${String(i * 2).padStart(5, '0')}`, pick(sizes)))
+      const parts: PageRow[][] = []
+      for (const r of all) {
+        const last = parts.at(-1)
+        const full = last === undefined || rowSize(r) > ROW_ALONE || rowSize(last[0]!) > ROW_ALONE || last.reduce((n, x) => n + rowSize(x), 0) + rowSize(r) > PAGE_FILL
+        if (full || rnd() < 0.03) parts.push([r])
+        else last.push(r)
+      }
+      const stockPages = parts.map((rows, i): Page<string> => {
+        const low = i === 0 ? '' : rows[0]!.key
+        return { low, high: parts[i + 1]?.[0]!.key ?? null, n: rows.length, size: rows.reduce((n, r) => n + rowSize(r), 0), rows, stored: low }
+      })
+      // deletes across most pages, or in a few; whole pages, all rows but some, or some rows; a few rows set
+      const share = pick([0.1, 0.5, 0.85, 1])
+      const gone = pick([0.2, 0.7, 0.9, 0.97, 1])
+      const [set, del] = [new Map<string, PageRow>(), new Set<string>()]
+      const touched = stockPages.filter((p) => {
+        if (rnd() >= share) return false
+        const whole = rnd() < 0.15
+        for (const r of p.rows) if (whole || rnd() < gone) del.add(r.key)
+        if (rnd() < 0.15) {
+          const r = pick(p.rows)
+          const k = rnd() < 0.5 ? r.key : `${r.key}+`
+          del.delete(k)
+          set.set(k, row(k, pick(sizes)))
+        }
+        // a key without a row: the page is looked at and stands
+        if (rnd() < 0.1) del.add(`${p.rows[0]!.key}-`)
+        return true
+      })
+      if (touched.length === 0) continue
+      const order = pick(['all', 'all', 'one at a time', 'the first question only', 'moves'] as const)
+      const movesAt = 1 + int(3)
+      const run = async (plan: (source: PageSource<string>) => Promise<Page<string>[] | null>) => {
+        const asked: string[] = []
+        const got = await plan({
+          near: async (asks) => {
+            asked.push(JSON.stringify(asks))
+            if (order === 'moves' && asked.length === movesAt) return null
+            return (order === 'the first question only' ? asks.slice(0, 1) : asks).flatMap((a) => {
+              const count = order === 'one at a time' ? 1 : a.count
+              if ('from' in a) {
+                const i = stockPages.findIndex((p) => p.low === a.from)
+                return stockPages.slice(i, i + count)
+              }
+              const i = stockPages.findIndex((p) => p.low === a.before)
+              return stockPages.slice(Math.max(0, i - count), i)
+            })
+          },
+        })
+        return { got: got as Work[] | null, asked }
+      }
+      const changes: RowChanges = { set, del }
+      const want = await run((source) => plain(touched, changes, source, (what) => (reached[what]!)++))
+      const is = await run((source) => changePages(touched, changes, source))
+      const say = (pages: readonly Work[] | null) => pages?.map((p) => `[${p.low},${p.high}) n=${p.n} size=${p.size} stored=${p.stored} lost=${p.lost}`) ?? ['moved']
+      const [a, b] = [say(is.got), say(want.got)]
+      const differs = a.findIndex((x, i) => x !== b[i])
+      expect(differs < 0 ? 'the same' : `page ${differs}: ${a[differs]}, not ${b[differs]}`, `seed ${seed}`).toBe('the same')
+      expect(a.length, `seed ${seed}: number of pages`).toBe(b.length)
+      expect((is.got ?? []).every((p, i) => p.rows.length === want.got![i]!.rows.length && p.rows.every((r, j) => r === want.got![i]!.rows[j])), `seed ${seed}: the same rows`).toBe(true)
+      expect(is.asked.length === want.asked.length && is.asked.every((x, i) => x === want.asked[i]), `seed ${seed}: the same questions`).toBe(true)
+      if (want.asked.length > 0) reached.asked!++
+      if (want.asked.length > 1) reached['asked again']!++
+      if (want.got === null) reached.moved!++
+    }
+    for (const [what, n] of Object.entries(reached)) expect(n, `${what}: ${JSON.stringify(reached)}`).toBeGreaterThan(20)
+  })
+
+  it.each(['merges', 'empty pages'] as const)('twice the pages with twice the %s look at about twice the pages, not four times', async (what) => {
+    /** the size of a page, counting how often the planning weighs it */
+    let weighed = 0
+    class Counted extends Number {
+      override valueOf() {
+        weighed++
+        return super.valueOf()
+      }
+    }
+    // `n` times: two pages that lose most of their rows, or one of them all, and go into one, and a large page that stands. The plain form
+    // weighs every large page again after every merge.
+    const cost = async (n: number): Promise<number> => {
+      const row = (k: string, bytes: number): PageRow => ({ key: k, value: '', bytes })
+      const del = new Set<string>()
+      const rows: PageRow[][] = []
+      for (let i = 0; i < n; i++) {
+        const k = String(i).padStart(5, '0')
+        for (const half of ['a', 'b']) {
+          rows.push(Array.from({ length: 10 }, (_, j) => row(`${k}${half}${j}`, 1000)))
+          for (let j = what === 'empty pages' && half === 'b' ? 0 : 1; j < 10; j++) del.add(`${k}${half}${j}`)
+        }
+        rows.push([row(`${k}c`, ROW_ALONE + 1)])
+      }
+      const pages = rows.map((of, i): Page<string> => {
+        const low = i === 0 ? '' : of[0]!.key
+        const size = of.reduce((sum, r) => sum + rowSize(r), 0)
+        return { low, high: rows[i + 1]?.[0]!.key ?? null, n: of.length, size: of.length === 1 ? (new Counted(size) as unknown as number) : size, rows: of, stored: low }
+      })
+      weighed = 0
+      const after = await changePages(pages, { set: new Map(), del }, { near: () => Promise.reject(new Error('asked for a neighbour')) })
+      expect(after!.length).toBe(2 * n)
+      return weighed
+    }
+    const [one, two] = [await cost(100), await cost(200)]
+    expect(one).toBeGreaterThan(0)
+    expect(two / one, `${one} pages weighed for 100 ${what}, ${two} for 200`).toBeLessThan(3)
   })
 })
 
@@ -597,17 +957,6 @@ describe('a commit that splits, merges, deletes a page and appends', () => {
 })
 
 describe('against a plain map', () => {
-  /** a small generator with a seed (mulberry32) */
-  const random = (seed: number) => {
-    let a = seed >>> 0
-    return () => {
-      a = (a + 0x6d2b79f5) >>> 0
-      let t = a
-      t = Math.imul(t ^ (t >>> 15), t | 1)
-      t ^= t + Math.imul(t ^ (t >>> 7), t | 61)
-      return ((t ^ (t >>> 14)) >>> 0) / 4294967296
-    }
-  }
   const seen = { split: 0, merge: 0, large: 0, resting: 0, empty: 0, crossedUp: 0, crossedDown: 0, front: 0, back: 0 }
 
   const sequence = async (seed: number) => {

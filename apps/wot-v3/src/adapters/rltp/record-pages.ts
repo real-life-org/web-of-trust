@@ -137,32 +137,50 @@ export interface RowChanges {
   readonly del: ReadonlySet<RecordKey>
 }
 
-/** the changes on the rows of one page, whether anything changed, and whether something was lost (a row gone or
- *  smaller) */
-function changed(rows: readonly PageRow[], within: (key: string) => boolean, c: RowChanges): { rows: PageRow[]; any: boolean; lost: boolean } {
+/** A commit's changes as `changed` reads them: the rows it sets in key order, sorted once for all of its pages. */
+export interface SortedChanges {
+  readonly set: readonly PageRow[]
+  readonly del: ReadonlySet<RecordKey>
+}
+export const inKeyOrder = (c: RowChanges): SortedChanges => ({ set: [...c.set.values()].sort((a, b) => (a.key < b.key ? -1 : 1)), del: c.del })
+
+/** where the first of `xs` stands that is not `before`; all that are `before` stand ahead of the others */
+function firstNot<T>(xs: readonly T[], before: (x: T) => boolean): number {
+  let from = 0
+  let to = xs.length
+  while (from < to) {
+    const mid = (from + to) >>> 1
+    if (before(xs[mid]!)) from = mid + 1
+    else to = mid
+  }
+  return from
+}
+
+/** The changes on the rows of one page, whether anything changed, and whether something was lost (a row gone or
+ *  smaller). Its rows and the set rows of its range are merged, both in key order: a commit costs each page its own
+ *  rows and changes, never all changes of the commit. A key both set and deleted is set. */
+export function changed(p: { readonly low: string; readonly high: string | null; readonly rows: readonly PageRow[] }, c: SortedChanges): { rows: PageRow[]; any: boolean; lost: boolean } {
   let any = false
   let lost = false
-  const seen = new Set<string>()
   const out: PageRow[] = []
-  for (const r of rows) {
-    if (c.del.has(r.key)) {
-      any = lost = true
-      continue
-    }
-    const next = c.set.get(r.key)
-    if (next) {
-      seen.add(r.key)
+  let at = firstNot(c.set, (r) => r.key < p.low)
+  /** the set rows before `end` that no row of the page stands for */
+  const addUntil = (end: string | null) => {
+    for (; at < c.set.length && (end === null || c.set[at]!.key < end); at++) {
       any = true
-      if (next.bytes < r.bytes) lost = true
+      out.push(c.set[at]!)
     }
-    out.push(next ?? r)
   }
-  for (const [key, r] of c.set)
-    if (!seen.has(key) && within(key)) {
-      any = true
-      out.push(r)
-    }
-  out.sort((a, b) => (a.key < b.key ? -1 : 1))
+  for (const r of p.rows) {
+    addUntil(r.key)
+    const next = c.set[at]?.key === r.key ? c.set[at++] : undefined
+    const gone = c.del.has(r.key)
+    if (next || gone) any = true
+    if (gone || (next && next.bytes < r.bytes)) lost = true
+    if (next) out.push(next)
+    else if (!gone) out.push(r)
+  }
+  addUntil(p.high)
   return { rows: out, any, lost }
 }
 
@@ -171,14 +189,36 @@ type Work<S> = Page<S> & {
   readonly lost: boolean
 }
 
+/** Pages still to be looked at, the leftmost first, each once. A page taken out of the strip meanwhile may be among
+ *  them: whoever takes one looks whether it still stands. */
+function toLookAt<P extends { readonly low: string }>(pages: readonly P[]): { add(p: P): void; next(): P | undefined } {
+  // the leftmost at the end: it is taken without moving the others, and what is added stands mostly near it
+  const left = [...pages].reverse()
+  return {
+    add(p) {
+      const at = firstNot(left, (x) => x.low > p.low)
+      left.splice(at, left[at]?.low === p.low ? 1 : 0, p)
+    },
+    next: () => left.pop(),
+  }
+}
+
 /**
  * The pages after a commit's changes, from the stored pages its keys fall in (`touched`, opened, in key order).
  * Answers every page looked at, in key order: those with `stored` null are to be written, a page looked at that
  * is not in the answer is gone. Null when the source says the stock moved.
+ *
+ * The order of the steps decides the pages: first every neighbour a window could need, then the leftmost empty page,
+ * then the leftmost window of the largest length that packs into fewer pages, and from the beginning after each step.
+ * What was looked at once and gave nothing gives nothing until a page it rests on changes: a page asks for neighbours
+ * by the WINDOW - 1 pages on either side of it, a window packs by its own pages. So after a step only the pages and
+ * windows around it are looked at again, in the same order, and what is looked at is pages plus
+ * steps, not pages times steps (a step still moves the references behind it in the arrays).
  */
 export async function changePages<S>(touched: readonly Page<S>[], changes: RowChanges, source: PageSource<S>): Promise<Page<S>[] | null> {
-  let strip: Work<S>[] = touched.flatMap((p) => {
-    const { rows, any, lost } = changed(p.rows, (k) => k >= p.low && (p.high === null || k < p.high), changes)
+  const sorted = inKeyOrder(changes)
+  const strip: Work<S>[] = touched.flatMap((p) => {
+    const { rows, any, lost } = changed(p, sorted)
     // a deletion of keys without a row: the page stands as it is
     if (!any) return [{ ...p, lost: false }]
     const parts = cut<S>(p.low, p.high, rows)
@@ -188,11 +228,32 @@ export async function changePages<S>(touched: readonly Page<S>[], changes: RowCh
   })
   const joined = (i: number): boolean => i >= 0 && i + 1 < strip.length && strip[i]!.high === strip[i + 1]!.low
 
+  /** where a page stands, or -1 when it was replaced */
+  const placeOf = (p: Work<S>): number => {
+    const at = firstNot(strip, (x) => x.low < p.low)
+    return strip[at] === p ? at : -1
+  }
+  const mayGoIn = (p: Page<S>): boolean => p.n === 0 && !(p.low === '' && p.high === null)
+
+  const asking = toLookAt(strip)
+  const empty = toLookAt(strip.filter(mayGoIn))
+  /** by the page a window begins at, the largest windows first */
+  const windows = Array.from({ length: WINDOW - 1 }, (_, i) => ({ len: WINDOW - i, starts: toLookAt(strip) }))
+  /** `count` pages from `at` on are new in the strip: they, and what rests on them, are to be looked at */
+  const renewed = (at: number, count: number) => {
+    const each = (from: number, to: number, look: (p: Work<S>) => void) => strip.slice(Math.max(0, from), to).forEach(look)
+    each(at - (WINDOW - 1), at + count + (WINDOW - 1), asking.add)
+    each(at, at + count, (p) => mayGoIn(p) && empty.add(p))
+    for (const { len, starts } of windows) each(at - (len - 1), at + count, starts.add)
+  }
+
   /** neighbours still unknown that a window with a lost page could take in */
   const missing = (): Near[] => {
     const asks = new Map<string, Near>()
-    strip.forEach((p, at) => {
-      if (!p.lost || isLarge(p)) return
+    const asked = new Set<Work<S>>()
+    for (let p = asking.next(); p; p = asking.next()) {
+      const at = placeOf(p)
+      if (at < 0 || !p.lost || isLarge(p)) continue
       for (const step of [-1, 1] as const) {
         let i = at
         for (let left = WINDOW - 1; left > 0; left--) {
@@ -201,6 +262,7 @@ export async function changePages<S>(touched: readonly Page<S>[], changes: RowCh
           if (!joined(step < 0 ? i - 1 : i)) {
             const id = step < 0 ? `<${edge.low}` : `>${edge.high}`
             if ((asks.get(id)?.count ?? 0) < left) asks.set(id, step < 0 ? { before: edge.low, count: left } : { from: edge.high as string, count: left })
+            asked.add(p)
             break
           }
           i += step
@@ -208,7 +270,9 @@ export async function changePages<S>(touched: readonly Page<S>[], changes: RowCh
           if (isLarge(strip[i]!)) break
         }
       }
-    })
+    }
+    // until its neighbours are there, a page asks again
+    asked.forEach(asking.add)
     return [...asks.values()]
   }
   const replace = (at: number, len: number, by: Page<S>[]) => {
@@ -219,25 +283,31 @@ export async function changePages<S>(touched: readonly Page<S>[], changes: RowCh
       return { ...(same ?? p), lost: true }
     })
     strip.splice(at, len, ...kept)
+    renewed(at, kept.length)
   }
 
   /** an empty page goes into the smaller of its neighbours (the cheaper one to write); true when one did */
   const absorbEmpty = (): boolean => {
-    const at = strip.findIndex((p) => p.n === 0 && !(p.low === '' && p.high === null))
-    if (at < 0) return false
-    const sides = [at - 1, at + 1].filter((i) => joined(Math.min(i, at)))
-    const into = sides.sort((a, b) => strip[a]!.size - strip[b]!.size)[0]!
-    const first = Math.min(at, into)
-    replace(first, 2, pagesOver(strip[first]!.low, strip[first + 1]!.high, [strip[into]!.rows]))
-    return true
+    for (let p = empty.next(); p; p = empty.next()) {
+      const at = placeOf(p)
+      if (at < 0) continue
+      const sides = [at - 1, at + 1].filter((i) => joined(Math.min(i, at)))
+      const into = sides.sort((a, b) => strip[a]!.size - strip[b]!.size)[0]!
+      const first = Math.min(at, into)
+      replace(first, 2, pagesOver(strip[first]!.low, strip[first + 1]!.high, [strip[into]!.rows]))
+      return true
+    }
+    return false
   }
   /** one window that packs into fewer pages is packed; true when one was */
   const mergeOne = (): boolean => {
-    for (let len = WINDOW; len >= 2; len--)
-      for (let at = 0; at + len <= strip.length; at++) {
+    for (const { len, starts } of windows)
+      for (let p = starts.next(); p; p = starts.next()) {
+        const at = placeOf(p)
+        if (at < 0 || at + len > strip.length) continue
         const w = strip.slice(at, at + len)
-        if (!w.some((p) => p.lost) || !w.every((_, i) => i === len - 1 || joined(at + i)) || !mayMerge(w)) continue
-        const parts = pack(w.flatMap((p) => p.rows), PAGE_FILL)
+        if (!w.some((x) => x.lost) || !w.every((_, i) => i === len - 1 || joined(at + i)) || !mayMerge(w)) continue
+        const parts = pack(w.flatMap((x) => x.rows), PAGE_FILL)
         if (parts.length >= len) continue
         replace(at, len, pagesOver(w[0]!.low, w[len - 1]!.high, parts))
         return true
@@ -250,10 +320,18 @@ export async function changePages<S>(touched: readonly Page<S>[], changes: RowCh
     if (asks.length > 0) {
       const got = await source.near(asks)
       if (got === null) return null
-      const covered = (low: string) => strip.some((p) => p.low <= low && (p.high === null || low < p.high))
+      /** the page before the place of `low` is the only one that could cover it */
+      const covered = (low: string) => {
+        const p = strip[firstNot(strip, (x) => x.low <= low) - 1]
+        return p !== undefined && (p.high === null || low < p.high)
+      }
       const fresh = new Map(got.filter((p) => !covered(p.low)).map((p) => [p.low, { ...p, lost: false }]))
       if (fresh.size === 0) throw new Error('record pages: a neighbour asked for did not come')
-      strip = [...strip, ...fresh.values()].sort((a, b) => (a.low < b.low ? -1 : 1))
+      for (const p of fresh.values()) {
+        const at = firstNot(strip, (x) => x.low < p.low)
+        strip.splice(at, 0, p)
+        renewed(at, 1)
+      }
       continue
     }
     if (absorbEmpty() || mergeOne()) continue
