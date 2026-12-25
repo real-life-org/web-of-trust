@@ -118,6 +118,16 @@ async function withOpenRecord(state: 'journaled' | 'outcome-unknown' = 'journale
   }
   return p
 }
+/** a person comes back to the app: what failed is tried now, and its pauses begin anew */
+async function anew(p: Pair): Promise<void> {
+  p.foreground()
+  await p.settle()
+}
+/** the act of the open record can start: it goes out */
+async function sendOpen(p: Pair): Promise<void> {
+  fault.running = false
+  await anew(p)
+}
 /** when the holder calls named ran in `steps` steps of the clock, by the number of the step */
 async function when(p: Pair, steps: number, ms: number, call: string): Promise<number[]> {
   const out: number[] = []
@@ -166,6 +176,7 @@ it.each(Object.entries(LASTING))('the journal fails for good (%s): six rounds in
     begin()
     p.clock.advance(90 * DAY)
     await p.settle()
+    await anew(p)
     expect(await when(p, 120, 1000, 'resume')).toEqual(PAUSED)
   } finally { calm(); await p.close() }
 })
@@ -180,18 +191,18 @@ async function unanswered(p: Pair, key = 'two'): Promise<void> {
 it.each([['submit', 'all'], ['submit', 'one'], ['report', 'all'], ['report', 'one']] as const)('the %s of a document fails for good (%s of them): at most nine rounds in two minutes', async (what, how) => {
   const p = await withOpenRecord()
   try {
-    fault.running = false
+    await sendOpen(p)
     fault[what] = how
     await unanswered(p)
     // by the pauses, and at 30, 90 and 91 seconds the holder's own due times (its resends)
-    expect(await when(p, 120, 1000, 'resume')).toEqual([1, 3, 7, 15, 30, 31, 63, 90, ...(how === 'all' ? [91] : [])])
+    expect(await when(p, 120, 1000, 'resume')).toEqual([1, 3, 7, 15, 30, 31, 63, 90])
   } finally { calm(); await p.close() }
 })
 
 it('once the journal worked again, its next failure is a first one', async () => {
   const p = await withOpenRecord()
   try {
-    fault.running = false
+    await sendOpen(p)
     await unanswered(p)
     fault.read = true
     p.foreground()
@@ -200,15 +211,15 @@ it('once the journal worked again, its next failure is a first one', async () =>
     fault.read = false
     await when(p, 11, 1000, 'resume')
     fault.read = true
-    // the holder's next due time brings the round that fails; then a second, two, four
-    const [first, ...rest] = await when(p, 75, 1000, 'resume')
-    expect(rest.slice(0, 3).map((s) => s - first!)).toEqual([1, 3, 7])
+    // the next pass, at a return of the network, is the one that fails
+    await network(p)
+    expect((await when(p, 8, 1000, 'resume')).slice(0, 3)).toEqual([1, 3, 7])
   } finally { calm(); await p.close() }
 })
 it.each(['submit', 'report'] as const)('once every %s worked again, the next failure is a first one', async (what) => {
   const p = await withOpenRecord()
   try {
-    fault.running = false
+    await sendOpen(p)
     fault[what] = 'all'
     await unanswered(p)
     expect(await when(p, 20, 1000, 'resume')).toEqual([1, 3, 7, 15])
@@ -267,9 +278,10 @@ it.each([
   const p = await withOpenRecord(state)
   try {
     begin()
-    fault.tried = []
     p.clock.advance(90 * DAY)
     await p.settle()
+    fault.tried = []
+    await anew(p)
     await oncePerPause(p, count(what))
   } finally { calm(); await p.close() }
 })
@@ -281,7 +293,7 @@ it('journal: the expiry write of a replay the library does not know, before the 
     fault.holder.clear()
     fault.expire = true
     fault.tried = []
-    await network(p)
+    await anew(p)
     await oncePerPause(p, count('expire'))
   } finally { calm(); await p.close() }
 })
@@ -317,7 +329,7 @@ it.each(['tick', 'resume'] as const)('%s: a round that begins while the call sti
 it.each(['submit', 'report'] as const)('%s: tried once for a document, then once at the end of each pause, whatever happens between; another document is not held up', async (what) => {
   const p = await withOpenRecord()
   try {
-    fault.running = false
+    await sendOpen(p)
     fault[what] = 'one'
     fault.tried = []
     await unanswered(p)
@@ -341,7 +353,7 @@ it.each(['submit', 'report'] as const)('%s: tried once for a document, then once
 it('report: one that comes by itself inside the pause of the document is not tried', async () => {
   const p = await withOpenRecord()
   try {
-    fault.running = false
+    await sendOpen(p)
     fault.report = 'one'
     fault.tried = []
     await unanswered(p)
