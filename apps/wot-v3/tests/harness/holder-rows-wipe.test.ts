@@ -9,7 +9,7 @@ import { rltpHolderHost } from '../../src/adapters/rltp/host'
 import type { HolderOpener } from '../../src/adapters/rltp/session'
 import { memoryCarrier } from '../../src/adapters/rltp/transport'
 import { fakeEntropy, virtualClock } from '../../src/platform/fake'
-import { holderOnRows, holderRowsDbName } from '../../harness/holder-rows'
+import { holderOnRows, holderRowKeyDbName, holderRowsDbName } from '../../harness/holder-rows'
 import { LOOPBACK_PHRASES, loopbackDevice, type LoopbackDevice } from '../../harness/loopback'
 
 const T0 = Date.parse('2026-12-24T10:00:00Z')
@@ -52,7 +52,7 @@ describe('the databases of a namespace on rows', () => {
     const made = await loopbackDevice({ ...base(), words: LOOPBACK_PHRASES[0], idb: seen })
     await made.port.runtime.lock('user')
     const A = await reopen(made, seen, opener())
-    expect(await names(idb)).toEqual([appDbName(A.ns), holderDbName(A.ns), holderRowsDbName(A.ns)].sort())
+    expect(await names(idb)).toEqual([appDbName(A.ns), holderDbName(A.ns), holderRowsDbName(A.ns), holderRowKeyDbName(A.ns)].sort())
     const verdict = await deleteIdentity(A)
     expect(verdict).toEqual({ ok: true })
     // without a listing the verification probes each name, and the probe deletes what it made without waiting
@@ -68,7 +68,7 @@ describe('the databases of a namespace on rows', () => {
     expect(await names(idb)).toContain(holderRowsDbName(ORPHAN))
     await plain.port.runtime.lock('user')
     const A = await reopen(plain, idb, opener())
-    expect(await names(idb)).toEqual([appDbName(A.ns), holderDbName(A.ns), holderRowsDbName(A.ns)].sort())
+    expect(await names(idb)).toEqual([appDbName(A.ns), holderDbName(A.ns), holderRowsDbName(A.ns), holderRowKeyDbName(A.ns)].sort())
     await A.port.runtime.lock('user')
   })
 })
@@ -88,11 +88,11 @@ describe('what the host names', () => {
       ...(holderOpener ? { holderOpener } : {}),
     })
   }
-  const foreign = ['wot-identity', 'wot-v3-rows', 'wot-v3-rows-', `x-wot-v3-rows-${ORPHAN}`, `wot-v3-other-${ORPHAN}`]
+  const foreign = ['wot-identity', 'wot-v3-rows', 'wot-v3-rows-', `x-wot-v3-rows-${ORPHAN}`, 'wot-v3-rowkey-', `x-wot-v3-rowkey-${ORPHAN}`, `wot-v3-other-${ORPHAN}`]
 
   it('with an opener: its databases after the host\'s own, each recognised', () => {
     const h = host(opener())
-    expect(h.databaseNames(ORPHAN)).toEqual([holderDbName(ORPHAN), appDbName(ORPHAN), holderRowsDbName(ORPHAN)])
+    expect(h.databaseNames(ORPHAN)).toEqual([holderDbName(ORPHAN), appDbName(ORPHAN), holderRowsDbName(ORPHAN), holderRowKeyDbName(ORPHAN)])
     for (const n of h.databaseNames(ORPHAN)) expect(h.namespaceOf(n), n).toBe(ORPHAN)
     for (const n of foreign) expect(h.namespaceOf(n), n).toBeNull()
   })

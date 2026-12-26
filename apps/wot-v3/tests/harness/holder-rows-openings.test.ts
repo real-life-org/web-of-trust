@@ -15,14 +15,51 @@ const seen = vi.hoisted(() => ({
   openings: [] as (number | null)[],
   /** opens the one value of A, once its first opening showed how */
   one: null as (() => { read(): Promise<{ version: string | null; state: unknown }>; commit(v: string | null, s: never): Promise<{ ok: boolean }>; close(): void }) | null,
+  /** the envelope of every outbox entry a holder wrote, by entry: codec 17 drops the one of a delivered star */
+  envelopes: new Map<string, unknown>(),
 }))
+
+vi.mock('@real-life/trust-protocol', async (original) => {
+  type Store = { commit(v: unknown, state: unknown): Promise<unknown> }
+  const real = await original<{ createHolder: (ports: { store: Store }, ...rest: unknown[]) => Promise<unknown> }>()
+  return {
+    ...real,
+    createHolder: (ports: { store: Store }, ...rest: unknown[]) => {
+      const store = ports.store
+      const commit = (v: unknown, state: unknown) => {
+        for (const [d, o] of Object.entries((state as { outbox?: Record<string, { envelope?: unknown }> } | null)?.outbox ?? {})) if (o.envelope !== undefined) seen.envelopes.set(d, o.envelope)
+        return store.commit(v, state)
+      }
+      return real.createHolder({ ...ports, store: { ...store, commit } }, ...rest)
+    },
+  }
+})
 
 /** the state as a library of codec 15 stored it */
 const older = (now: unknown): HolderState => {
-  const { recognition, effects, ...rest } = now as { recognition: { phase: string; register?: unknown; anchors?: unknown }; effects: Record<string, { ack: Record<string, unknown> | null }> }
+  type Side = { snapshotDigest: string | null; inflight: Record<string, { viewDigest: string }> }
+  type Now = {
+    recognition: { phase: string; register?: unknown; anchors?: unknown }
+    effects: Record<string, { ack: Record<string, unknown> | null }>
+    trustViews: Record<'star' | 'groupStar', Record<string, unknown[]>>
+    relationships: Record<string, { tuples: { starOut: Side; groupStarOut: Side }[] }>
+    outbox: Record<string, { envelope?: unknown }>
+  }
+  const { recognition, effects, trustViews, relationships, outbox, ...rest } = now as Now
+  // codec 17 keeps a view once, under its digest; before it every sender side held the view beside the digest
+  const side = (kind: 'star' | 'groupStar', o: Side) => ({
+    ...o,
+    snapshot: o.snapshotDigest === null ? null : trustViews[kind][o.snapshotDigest],
+    inflight: Object.fromEntries(Object.entries(o.inflight).map(([salt, f]) => [salt, { ...f, view: trustViews[kind][f.viewDigest] }])),
+  })
   const out = {
     ...rest,
     codec: OLDER,
+    relationships: Object.fromEntries(
+      Object.entries(relationships).map(([id, r]) => [id, { ...r, tuples: r.tuples.map((t) => ({ ...t, starOut: side('star', t.starOut), groupStarOut: side('groupStar', t.groupStarOut) })) }]),
+    ),
+    // and every entry of the outbox had its envelope, a delivered star too
+    outbox: Object.fromEntries(Object.entries(outbox).map(([d, o]) => [d, o.envelope !== undefined ? o : { ...o, envelope: seen.envelopes.get(d) }])),
     ...(recognition.phase === 'active' ? { recognition: { register: recognition.register, anchors: recognition.anchors } } : {}),
     effects: Object.fromEntries(
       Object.entries(effects).map(([d, e]) => {
@@ -74,6 +111,7 @@ vi.mock('../../harness/loopback', async (original) => {
 })
 
 beforeEach(() => void Object.assign(seen, { openings: [], one: null }))
+beforeEach(() => seen.envelopes.clear())
 
 it('on either holder A opens once before the measured opening, which finds a stock of an older codec migrated', async () => {
   const o: Options = { peers: 1, msgs: 1, pending: 0, realIdb: false, memoryReads: true, only: true }

@@ -244,7 +244,7 @@ async function carriedFrame(from: { did: string; edSecret: Uint8Array }, to: str
 
 interface CodecState {
   commitSeq?: unknown
-  outbox: Record<string, { type: string; envelope: unknown; recipient: { contactId: string }; history: { status: string; reason?: string }[] }>
+  outbox: Record<string, { type: string; envelope?: unknown; recipient: { contactId: string }; history: { status: string; reason?: string }[] }>
 }
 
 type Op = 'aSend' | 'bSend' | 'lock' | 'end' | 'offline' | 'online' | 'jump' | 'tick'
@@ -281,6 +281,7 @@ async function runSeed(seed: number, standing: Standing) {
   mlib.reset()
   mlib.chain = null
   mlib.received.clear()
+  mlib.envelopes.clear()
   const vc = virtualClock(T0, 'UTC')
   const med = mediatorDouble(undefined, () => vc.now())
   const other = mediatorDouble('did:example:another-mediator', () => vc.now())
@@ -319,6 +320,13 @@ async function runSeed(seed: number, standing: Standing) {
   const carried = new Map<string, { id: string; issuer: string; recipient: string }>()
   /** A's last observed status per envelope */
   const statusOf = new Map<string, string>()
+  /** the envelope (canonical) of an outbox entry: its own, or the one the entry was written with (the library drops
+   *  the envelope of a star once the document is delivered, lib 0.53.0, and the entry is still judged by it) */
+  const textOf = (d: string, o: { envelope?: unknown }): string => {
+    const envelope = o.envelope ?? mlib.envelopes.get(d)
+    if (envelope === undefined) violations.push(`${d.slice(0, 10)} has no envelope and was never written with one`)
+    return canon(envelope)
+  }
   /** relationships whose stored send state is direct (read from A's app-db each observation) */
   const switched = new Set<string>()
   /** deposits whose answer the harness holds; `owner`: the session of the opening that made it */
@@ -570,7 +578,7 @@ async function runSeed(seed: number, standing: Standing) {
     const st = (await store.read()).state as unknown as CodecState
     for (const [d, s] of ledger) if (!(d in st.outbox) && !FINAL.has(s)) violations.push(`I1: ${d.slice(0, 10)} left A's custody while ${s}`)
     for (const [d, o] of Object.entries(st.outbox)) {
-      const text = canon(o.envelope)
+      const text = textOf(d, o)
       const last = o.history.at(-1)
       if (!last) continue
       ledger.set(d, last.status)
@@ -670,7 +678,7 @@ async function runSeed(seed: number, standing: Standing) {
    *  fractional digits) */
   const answerFrame = async (d: string, kind: 'unsupportedType' | 'next-step' | 'indeterminate' | 'indeterminate-final') => {
     const o = (await observe()).outbox[d]
-    const doc = o ? carried.get(canon(o.envelope)) : undefined
+    const doc = o ? carried.get(textOf(d, o)) : undefined
     if (!doc) throw Error(`answer: no carried document of ${d.slice(0, 10)}`)
     const rels = (await mlib.holders.get('B')?.contacts())?.flatMap((c) => c.relationships) ?? []
     let peer: Awaited<ReturnType<typeof deriveWireIdentities>>['conn'] | null = null
@@ -1649,7 +1657,7 @@ async function runSeed(seed: number, standing: Standing) {
       const st = await observe()
       for (const [d, o] of Object.entries(st.outbox)) {
         const last = o.history.at(-1)?.status
-        const text = canon(o.envelope)
+        const text = textOf(d, o)
         if (uncarried.has(o.recipient.contactId)) {
           if (last !== 'submitted' && last !== 'awaiting-transport') violations.push(`${d.slice(0, 10)} to a relationship not carried is ${last}`)
         } else if (refusedDirect.has(o.recipient.contactId)) {

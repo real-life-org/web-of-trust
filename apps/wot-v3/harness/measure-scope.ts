@@ -16,7 +16,7 @@ export const STALE_AFTER_MS = 60 * 60 * 1000
  *  base 36, eight hex digits of salt) and one of the databases a session opens under it (the adapter's two, the
  *  rows of holder-rows.ts) for a namespace of the identity runtime (`n` and sixteen hex digits). Anything else
  *  under `wot-measure-` is not ours. */
-const OWN_NAME = /^(wot-measure-([0-9a-z]{8,9})-[0-9a-f]{8}-)wot-v3-(?:holder|app|rows)-n[0-9a-f]{16}$/
+const OWN_NAME = /^(wot-measure-([0-9a-z]{8,9})-[0-9a-f]{8}-)wot-v3-(?:holder|app|rows|rowkey)-n[0-9a-f]{16}$/
 /** no measurement run is older than this page (December 2026): an earlier time in a name is no time of ours */
 const FIRST_RUN_MS = Date.UTC(2026, 11, 1)
 

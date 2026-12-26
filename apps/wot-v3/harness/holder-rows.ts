@@ -4,7 +4,7 @@
 // nothing in src/ imports the harness (check:boundaries), and scripts/check-build.mjs refuses a store build whose
 // graph holds a harness module or the library's testing entry.
 //
-// The rows live in a database of their own (`holderRowsDbName`), not beside the one value: the adapter sees a
+// The rows live in a database of their own (`holderRowsDbName`), their row key in another (`holderRowKeyDbName`), not beside the one value: the adapter sees a
 // database that holds the one value as `legacy`, and the library's test format writes into an empty record
 // store only. A session whose rows database is empty, or holds a conversion that never finished (its head says so,
 // `FILLING`, until the last commit), converts first: the unfinished rows are cleared, and it reads the one value of the same
@@ -31,6 +31,32 @@ import { inSpan, mark, type PerfProbe } from '../src/adapters/rltp/perf'
 
 /** the database of the rows of a namespace (beside `wot-v3-holder-<ns>`, never the same) */
 export const holderRowsDbName = (ns: string) => `wot-v3-rows-${ns}`
+
+/** the database of the row key of a namespace: the library derives the key of every row from it, and refuses a stock
+ *  under another one (`store-row-key`) */
+export const holderRowKeyDbName = (ns: string) => `wot-v3-rowkey-${ns}`
+const KEY_OS = 'key'
+const KEY_AT = 'row'
+
+/** The row key of a namespace, made at its first opening and kept as a `CryptoKey` that cannot be extracted (the
+ *  database keeps the key object, never its bytes). One transaction reads the key that stands and writes this
+ *  opening's only where none does, so two openings that overlap end with the same key. */
+async function rowKeyOf(idb: IDBFactory, ns: string): Promise<CryptoKey> {
+  const mine = await crypto.subtle.generateKey({ name: 'HMAC', hash: 'SHA-256', length: 256 }, false, ['sign'])
+  const db = await openDb(idb, holderRowKeyDbName(ns), [KEY_OS])
+  try {
+    const tx = db.transaction(KEY_OS, 'readwrite', { durability: 'strict' })
+    const ended = done(tx)
+    ended.catch(() => undefined)
+    const os = tx.objectStore(KEY_OS)
+    const stands = (await req(os.get(KEY_AT))) as CryptoKey | undefined
+    if (stands === undefined) os.put(mine, KEY_AT)
+    await ended
+    return stands ?? mine
+  } finally {
+    db.close()
+  }
+}
 
 /** what the conversion of the one value into rows did */
 export interface RowsConversion {
@@ -166,7 +192,7 @@ function capacityWatched(holder: Holder, perf: PerfProbe | undefined): Holder {
 
 /** The head of a stock the library's `writeLogicalStockFrom` has not finished (rows-logical.ts LOGICAL_FILLING, in
  *  no entry of the package): no reader opens it, and the writer goes on with none, it only writes an empty store. */
-const FILLING = '{"format":"test-logical-1-filling"}'
+const FILLING = '{"format":"test-logical-4-filling"}'
 
 /** the object store of a record store and the key of its head, whose `version` is its token (record-store-idb.ts, Layout) */
 const OS = 'holder'
@@ -217,7 +243,7 @@ async function readOneValue(at: HolderOpening): Promise<unknown> {
 }
 
 /** Writes the one value of the namespace as rows into the record store, which must be empty. */
-async function convert(at: HolderOpening, records: RecordStore): Promise<RowsConversion> {
+async function convert(at: HolderOpening, records: RecordStore, rowKey: CryptoKey): Promise<RowsConversion> {
   const t0 = performance.now()
   const raw = await readOneValue(at)
   const readMs = performance.now() - t0
@@ -238,7 +264,7 @@ async function convert(at: HolderOpening, records: RecordStore): Promise<RowsCon
     },
   }
   const t2 = performance.now()
-  const { commits } = await writeLogicalStockFrom(counting, state)
+  const { commits } = await writeLogicalStockFrom(counting, state, { rowKey })
   const writeMs = performance.now() - t2
   return {
     codecBefore: (raw as { codec: number }).codec,
@@ -260,12 +286,13 @@ async function convert(at: HolderOpening, records: RecordStore): Promise<RowsCon
  *  `beforeClear`, which holds an opening that has seen an unfinished conversion and not yet acted on it. */
 export function holderOnRows(o: { keyRange?: typeof IDBKeyRange; onConversion?(c: RowsConversion): void; seams?: RecordStoreSeams; beforeClear?(): Promise<void> } = {}): HolderOpener {
   return {
-    databaseNames: (ns) => [holderRowsDbName(ns)],
-    namespaceOf: (name) => /^wot-v3-rows-(.+)$/.exec(name)?.[1] ?? null,
+    databaseNames: (ns) => [holderRowsDbName(ns), holderRowKeyDbName(ns)],
+    namespaceOf: (name) => /^wot-v3-(?:rows|rowkey)-(.+)$/.exec(name)?.[1] ?? null,
     async open(at, ports, opts) {
       const name = holderRowsDbName(at.ns)
       const store = idbRecordStore({ idb: at.idb, keyRange: o.keyRange ?? globalThis.IDBKeyRange, name, sealer: at.sealer, uuid: at.uuid, clock: at.clock, ...(o.seams ? { seams: o.seams } : {}) })
       try {
+        const rowKey = await rowKeyOf(at.idb, at.ns)
         let found = await rowsState(store)
         let cleared = false
         // looked at again after every attempt: each one that clears nothing has another writer's commit behind it
@@ -275,12 +302,12 @@ export function holderOnRows(o: { keyRange?: typeof IDBKeyRange; onConversion?(c
           found = await rowsState(store)
         }
         if (found.is === 'empty') {
-          const c = await convert(at, store)
+          const c = await convert(at, store, rowKey)
           mark(at.perf, 'rows.convert', () => `${c.rows} rows in ${c.commits} commits, ${c.bytes} bytes; codec ${c.codecBefore} → ${c.codecAfter}${cleared ? '; an unfinished conversion was cleared before' : ''}`)
           o.onConversion?.(c)
         }
         // one opening at a time per namespace (host.ts): the opening before this one has ended
-        const holder = await createLogicalHolderOn(counted(store, at.perf, at.owner), ports, opts, { predecessorEnded: true })
+        const holder = await createLogicalHolderOn(counted(store, at.perf, at.owner), ports, opts, { rowKey, predecessorEnded: true })
         return { holder: capacityWatched(holder, at.perf), store }
       } catch (e) {
         store.close()
