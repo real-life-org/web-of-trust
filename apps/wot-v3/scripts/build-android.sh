@@ -61,6 +61,7 @@ FILE_CODE=$(sed -n 's/^VERSION_CODE=//p' "$APP_DIR/android/version.properties")
 [ "$FILE_NAME" = "$VERSION_NAME" ] || abort "the tag says $VERSION_NAME, android/version.properties says VERSION_NAME=${FILE_NAME:-<none>}: bump the file before tagging"
 [ "$FILE_CODE" = "$VERSION_CODE" ] || abort "android/version.properties: VERSION_CODE=${FILE_CODE:-<none>}, the tag needs $VERSION_CODE"
 echo "    ok: $TAG -> versionName $VERSION_NAME, versionCode $VERSION_CODE (== android/version.properties)"
+"$APP_DIR/scripts/check-ota-floor.sh"
 
 [ -n "${VITE_MEDIATOR_DID:-}" ] || abort "VITE_MEDIATOR_DID is not set (repository variable VITE_MEDIATOR_DID)"
 export VITE_TARGET=play

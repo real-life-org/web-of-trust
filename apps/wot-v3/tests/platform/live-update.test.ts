@@ -47,9 +47,9 @@ async function manifest(env: Partial<Env> = {}, opts: { signer?: (t: string) => 
   }
 }
 
-function client(body: unknown, native = '3.2.0', status = 200) {
+function client(body: unknown, native = '3.2.0', status = 200, floor = 0) {
   const fetch = vi.fn(async () => new Response(JSON.stringify(body), { status }))
-  const lu = capacitorLiveUpdate({ server: 'https://web-of-trust.de', channel: 'v3-android', fetch, publicKey, nativeVersion: async () => native })
+  const lu = capacitorLiveUpdate({ server: 'https://web-of-trust.de', channel: 'v3-android', fetch, publicKey, nativeVersion: async () => native, floor })
   return { lu, fetch }
 }
 
@@ -103,6 +103,40 @@ describe('live update', () => {
     await client(await manifest({ bundleId: 'ota-v3-6', seq: 6 })).lu.check()
     expect(plugin.downloadBundle).not.toHaveBeenCalled()
     await client(await manifest({ bundleId: 'ota-v3-8', seq: 8 })).lu.check()
+    expect(plugin.downloadBundle).toHaveBeenCalledTimes(1)
+  })
+
+  it('a fresh native build takes no bundle at or below the sequence its source stands at', async () => {
+    // the shipped bundle runs (sequence 0); the server still holds a bundle built from older code
+    await client(await manifest(), '3.2.0', 200, 7).lu.check()
+    await client(await manifest({ bundleId: 'ota-v3-6', seq: 6 }), '3.2.0', 200, 7).lu.check()
+    expect(plugin.downloadBundle).not.toHaveBeenCalled()
+    await client(await manifest({ bundleId: 'ota-v3-8', seq: 8 }), '3.2.0', 200, 7).lu.check()
+    expect(plugin.downloadBundle).toHaveBeenCalledTimes(1)
+  })
+
+  it('a running bundle above the floor decides alone', async () => {
+    plugin.getCurrentBundle.mockResolvedValue({ bundleId: 'ota-v3-9' })
+    await client(await manifest({ bundleId: 'ota-v3-9', seq: 9 }), '3.2.0', 200, 7).lu.check()
+    expect(plugin.downloadBundle).not.toHaveBeenCalled()
+    await client(await manifest({ bundleId: 'ota-v3-10', seq: 10 }), '3.2.0', 200, 7).lu.check()
+    expect(plugin.downloadBundle).toHaveBeenCalledTimes(1)
+  })
+
+  it('without the option the floor is the one the build was made with (as app/compose.ts calls it)', async () => {
+    const { OTA_FLOOR } = await import('../../src/platform/capacitor/ota-floor')
+    const of = (body: unknown) =>
+      capacitorLiveUpdate({
+        server: 'https://web-of-trust.de',
+        channel: 'v3-android',
+        fetch: vi.fn(async () => new Response(JSON.stringify(body))),
+        publicKey,
+        nativeVersion: async () => '3.2.0',
+      })
+    expect(OTA_FLOOR).toBeGreaterThan(0)
+    await of(await manifest({ bundleId: `ota-v3-${OTA_FLOOR}`, seq: OTA_FLOOR })).check()
+    expect(plugin.downloadBundle).not.toHaveBeenCalled()
+    await of(await manifest({ bundleId: `ota-v3-${OTA_FLOOR + 1}`, seq: OTA_FLOOR + 1 })).check()
     expect(plugin.downloadBundle).toHaveBeenCalledTimes(1)
   })
 

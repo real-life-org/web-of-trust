@@ -386,7 +386,11 @@ and neither does the APK the official F-Droid repository builds from source
   on purpose: with one it checks only a zip signature and skips the checksum, so any other validly
   signed zip would pass. The private key stays with the signing service wot-release.
 - **Never back**: the sequence `<n>` of `ota-v3-<n>` only goes up; a shell takes no bundle at or below
-  the one it runs.
+  the one it runs, and none at or below the floor its build was made with
+  (`src/platform/capacitor/ota-floor.ts`). A fresh native build runs its shipped bundle, and the bundle
+  on the server may be older than it. After every OTA tag `ota-v3-<n>` the floor is raised to `<n>`;
+  a store build fails when an OTA tag in its history is above the floor
+  (`scripts/check-ota-floor.sh`).
 - **Fits the shell**: the envelope names `minNative`, the newest `app-v3.*` tag in the history of the
   bundle's commit. A shell older than that keeps its bundle. A change to the native side (a plugin, a
   permission, Swift or Kotlin) needs a store release before an OTA tag that relies on it.
