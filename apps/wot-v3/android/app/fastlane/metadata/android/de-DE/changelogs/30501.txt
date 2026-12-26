@@ -1,0 +1,3 @@
+* Die App bleibt bedienbar, während sie im Hintergrund arbeitet.
+* Nach einem Fehler beim Senden oder Empfangen wartet sie kurz, statt es sofort wieder zu versuchen.
+* Die gespeicherten Daten brauchen weniger Platz.

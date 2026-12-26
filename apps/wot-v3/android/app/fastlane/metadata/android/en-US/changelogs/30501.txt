@@ -1,0 +1,3 @@
+* The app stays responsive while it works in the background.
+* After a failure in sending or receiving it waits a moment instead of trying again at once.
+* The stored data takes less space.
