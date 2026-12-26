@@ -19,7 +19,7 @@ name: mediator
 
 services:
   redis:
-    image: redis:7.4.11-alpine@sha256:d9436322172a5b482c187bf1f363d3c4fea086fcca6b9c8a94de8f0f39ed3193
+    image: redis:7.4.12-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
     container_name: mediator-redis
     restart: unless-stopped
     command:
@@ -53,7 +53,7 @@ services:
         max-file: "3"
 
   mediator:
-    image: ghcr.io/affinidi/messaging-mediator:v0.66.0@sha256:6275ece05a24045644fcb4b8d6d363cfd776464eb614dbbb71c139d1cab61d10
+    image: ghcr.io/affinidi/messaging-mediator:v0.72.0@sha256:cf53b726c00cfc297bb78d904cf012cdab7072de2636407431946aba36d676b5
     container_name: mediator
     restart: unless-stopped
     # Run as the owner of ./secrets (anton), so the 0600 secrets file stays
@@ -151,7 +151,7 @@ services:
   # the mediator restarts, and stays at the published state while the
   # mediator's own copy is ahead (README "DID log").
   did-log:
-    image: caddy:2.11.7-alpine@sha256:eb4d35b7452d1ab6171fbdbe8d9275b2301dad6dad92115d91e19fb9b24d510f
+    image: caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
     container_name: mediator-did-log
     restart: unless-stopped
     user: "${MEDIATOR_UID}:${MEDIATOR_GID}"
