@@ -123,6 +123,23 @@ describe('live update', () => {
     expect(plugin.downloadBundle).toHaveBeenCalledTimes(1)
   })
 
+  it('without the option the floor is the one the build was made with (as app/compose.ts calls it)', async () => {
+    const { OTA_FLOOR } = await import('../../src/platform/capacitor/ota-floor')
+    const of = (body: unknown) =>
+      capacitorLiveUpdate({
+        server: 'https://web-of-trust.de',
+        channel: 'v3-android',
+        fetch: vi.fn(async () => new Response(JSON.stringify(body))),
+        publicKey,
+        nativeVersion: async () => '3.2.0',
+      })
+    expect(OTA_FLOOR).toBeGreaterThan(0)
+    await of(await manifest({ bundleId: `ota-v3-${OTA_FLOOR}`, seq: OTA_FLOOR })).check()
+    expect(plugin.downloadBundle).not.toHaveBeenCalled()
+    await of(await manifest({ bundleId: `ota-v3-${OTA_FLOOR + 1}`, seq: OTA_FLOOR + 1 })).check()
+    expect(plugin.downloadBundle).toHaveBeenCalledTimes(1)
+  })
+
   it('stays quiet when the server answers an error or the plugin refuses the zip', async () => {
     await client(await manifest(), '3.2.0', 404).lu.check()
     expect(plugin.downloadBundle).not.toHaveBeenCalled()

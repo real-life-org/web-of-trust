@@ -1,7 +1,7 @@
 // scripts/check-ota-floor.sh (store builds): the floor of the live update reaches the newest OTA tag in
 // the history of the build. Each case is a repository of its own with real tags.
 import { execFileSync, spawnSync } from 'node:child_process'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -85,6 +85,24 @@ describe('scripts/check-ota-floor.sh', () => {
     const out = spawnSync('bash', [SCRIPT], { cwd: shallow, env: { ...process.env, OTA_FLOOR_FILE: floorFile }, encoding: 'utf8' })
     expect(out.status).not.toBe(0)
     expect(out.stderr).toContain('shallow')
+  })
+
+  it('fails closed when git cannot list the tags: a failed query is not an empty list', () => {
+    const r = repo()
+    r.commit('a')
+    // the empty list passes
+    expect(r.run(floor(0)).status).toBe(0)
+    // a git that answers everything but fails at listing the tags
+    const bin = mkdtempSync(path.join(tmpdir(), 'ota-floor-git-'))
+    made.push(bin)
+    const real = execFileSync('bash', ['-c', 'command -v git'], { encoding: 'utf8' }).trim()
+    writeFileSync(path.join(bin, 'git'), `#!/usr/bin/env bash\nif [ "$1" = tag ]; then echo "fatal: bad object" >&2; exit 128; fi\nexec "${real}" "$@"\n`)
+    chmodSync(path.join(bin, 'git'), 0o755)
+    const floorFile = path.join(r.dir, 'ota-floor.ts')
+    writeFileSync(floorFile, floor(0))
+    const out = spawnSync('bash', [SCRIPT], { cwd: r.dir, env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, OTA_FLOOR_FILE: floorFile }, encoding: 'utf8' })
+    expect(out.status).not.toBe(0)
+    expect(out.stderr).toContain('cannot list the OTA tags')
   })
 
   it('the floor of this source reads as the script expects', () => {
