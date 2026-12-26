@@ -87,7 +87,8 @@ test('the ceremony: Noah shows his code, Jonas scans it; while the camera is ope
   await expect(noah.getByRole('button', { name: 'Confirm', exact: true })).toBeVisible({ timeout: 15_000 })
   await noah.getByRole('button', { name: 'Confirm', exact: true }).click()
   await expect(noah.getByRole('heading', { name: /^You and Jonas are now connected\.$/ })).toBeVisible({ timeout: 15_000 })
-  await expect(page.locator('.wb-edge.one')).toHaveCount(0)
+  // the graph's own lines: the legend draws a one-way line of its own
+  await expect(page.getByRole('group', { name: 'the trust graph' }).locator('.wb-edge.one')).toHaveCount(0)
 })
 
 test('a second meeting of Noah and Lea: one entry again on both phones, by itself as the clock runs', async ({ page }) => {
@@ -181,12 +182,16 @@ test('the wire can be dragged taller and shorter by its handle', async ({ page }
   await expect(page.frameLocator('iframe[name=jonas]').getByRole('heading', { name: 'Contacts' })).toBeVisible({ timeout: 60_000 })
   const wire = page.getByRole('region', { name: 'On the wire' })
   const before = (await wire.boundingBox())!.height
+  const phone = page.locator('[data-window=jonas] .wb-win-screen')
+  const phoneBefore = (await phone.boundingBox())!.height
   const handle = (await page.getByRole('separator', { name: 'Resize the wire' }).boundingBox())!
   await page.mouse.move(handle.x + handle.width / 2, handle.y + 4)
   await page.mouse.down()
   await page.mouse.move(handle.x + handle.width / 2, handle.y - 200, { steps: 5 })
   await page.mouse.up()
   await expect.poll(async () => (await wire.boundingBox())!.height).toBeGreaterThan(before + 150)
+  // the wire moves over the stage: no phone changes its size
+  expect((await phone.boundingBox())!.height).toBe(phoneBefore)
   await page.getByRole('separator', { name: 'Resize the wire' }).focus()
   await page.keyboard.press('ArrowDown')
   await expect.poll(async () => (await wire.boundingBox())!.height).toBeLessThan(before + 200)
@@ -205,4 +210,25 @@ test('a rename in the phone shows on its frame: the name, and the colour of the 
   await expect(win.locator('.wb-win-head .name')).toHaveText('Mia Weber')
   await expect(page.locator('.wb-chip', { hasText: 'Mia' })).toBeVisible()
   expect(await colour()).not.toBe(before)
+})
+
+test('the wire is filterable by task type: hiding the acknowledgements leaves the rest, all brings them back', async ({ page }) => {
+  await bench(page)
+  await expect(page.locator('[data-wire]').first()).toBeVisible()
+  const types = page.getByRole('group', { name: 'Task types shown' })
+  const ack = types.locator('[data-wire-type="delivery-ack/0.1"]')
+  await expect(ack).toHaveAttribute('aria-pressed', 'true')
+  const all = await page.locator('[data-wire]').count()
+  await ack.click()
+  await expect(ack).toHaveAttribute('aria-pressed', 'false')
+  await expect(page.locator('[data-wire] td.type', { hasText: 'delivery-ack/0.1' })).toHaveCount(0)
+  const rest = await page.locator('[data-wire]').count()
+  expect(rest).toBeGreaterThan(0)
+  expect(rest).toBeLessThan(all)
+  await expect(page.locator('.wb-wire-head .sub')).toContainText(`${rest} of ${all} entries`)
+  await types.getByRole('button', { name: 'none', exact: true }).click()
+  await expect(page.locator('[data-wire]')).toHaveCount(0)
+  await expect(page.getByText('every task type on the wire is hidden')).toBeVisible()
+  await types.getByRole('button', { name: 'all', exact: true }).click()
+  await expect(page.locator('[data-wire]')).toHaveCount(all)
 })
