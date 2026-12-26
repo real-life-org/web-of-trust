@@ -32,6 +32,8 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref }}
+          # the OTA tags in the history of the build (apps/wot-v3/scripts/check-ota-floor.sh)
+          fetch-depth: 0
 
       # KEIN version:-Input — packageManager in der package.json entscheidet.
       # v4 bricht sonst mit "Multiple versions of pnpm specified" ab (#314).
@@ -95,6 +97,8 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref }}
+          # the OTA tags in the history of the build (apps/wot-v3/scripts/check-ota-floor.sh)
+          fetch-depth: 0
 
       - uses: pnpm/action-setup@v4
 

@@ -9,7 +9,8 @@
 // downloads anything (#526). So a manifest host cannot lower minNative, hand this platform the other
 // platform's bundle, relabel a bundle or replay an older one: the sequence only goes up. The plugin
 // then checks the downloaded zip against the envelope's SHA-256 checksum, so only the exact zip the
-// envelope names is staged. The shell configuration sets no plugin publicKey on purpose: with one, the
+// envelope names is staged. A build takes no bundle at or below the sequence its own source stands at
+// (ota-floor.ts): the bundle on the server may be older than a fresh native build. The shell configuration sets no plugin publicKey on purpose: with one, the
 // plugin checks only a zip signature and skips the checksum, and any other validly signed zip would
 // pass under a valid envelope. The shell sets a nonzero `readyTimeout`: a bundle that never
 // reaches check() is rolled back. A new bundle is applied at the next start, never under a running
@@ -17,6 +18,7 @@
 
 import { App } from '@capacitor/app'
 import { LiveUpdate } from '@capawesome/capacitor-live-update'
+import { OTA_FLOOR } from './ota-floor'
 import { OTA_PUBLIC_KEY } from './ota-public-key'
 import type { LiveUpdatePort } from '../ports'
 
@@ -88,10 +90,13 @@ export function capacitorLiveUpdate(opts: {
   publicKey?: string
   /** the running shell's version (major.minor.patch); default: the app's version from the OS */
   nativeVersion?: () => Promise<string>
+  /** the sequence this build's source stands at; default: the one this build was made with */
+  floor?: number
 }): LiveUpdatePort {
   const get = opts.fetch ?? globalThis.fetch.bind(globalThis)
   const nativeVersion = opts.nativeVersion ?? (async () => (await App.getInfo()).version)
   const pem = opts.publicKey ?? OTA_PUBLIC_KEY
+  const floor = opts.floor ?? OTA_FLOOR
   return {
     enabled: true,
     async check() {
@@ -107,9 +112,11 @@ export function capacitorLiveUpdate(opts: {
         // signed, and meant for this app, this channel and this shell
         if (env.app !== APP_ID || env.channel !== opts.channel) return
         if (!fitsShell(env.minNative, await nativeVersion())) return
-        // never back: a bundle at or below the running one's sequence is not taken
+        // never back: a bundle at or below the running one's sequence is not taken, nor one at or below
+        // the sequence this build's source stands at (a fresh native build runs its shipped bundle,
+        // sequence 0, and the bundle on the server may be older than it)
         const current = await LiveUpdate.getCurrentBundle()
-        if (env.seq <= sequenceOf(current.bundleId)) return
+        if (env.seq <= Math.max(sequenceOf(current.bundleId), floor)) return
         // the file: where it lies is not signed, the signed checksum binds its bytes; the plugin checks it
         const { url } = raw
         if (typeof url !== 'string' || !url.startsWith('https://')) return

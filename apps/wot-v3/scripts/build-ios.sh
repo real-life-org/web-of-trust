@@ -40,6 +40,7 @@ eval "$("$APP_DIR/scripts/version-from-tag.sh" "$TAG")"
 cd "$ROOT"
 git tag --points-at HEAD | grep -qxF "$TAG" || abort "HEAD does not carry the tag '$TAG'. Check out the tag first."
 echo "    ok: $TAG -> MARKETING_VERSION $VERSION_NAME, CURRENT_PROJECT_VERSION $BUILD_NUMBER"
+"$APP_DIR/scripts/check-ota-floor.sh"
 [ -n "${VITE_MEDIATOR_DID:-}" ] || abort "VITE_MEDIATOR_DID is not set (repository variable VITE_MEDIATOR_DID)"
 command -v xcodebuild >/dev/null || abort "xcodebuild is needed (a Mac with Xcode; in CI the macOS runner of build-on-tag.yml)"
 # Capacitor 8 needs Xcode 26 or newer. The GitHub macOS images select an older Xcode by default and
