@@ -28,6 +28,9 @@ export const mlib = {
   failAnswerReports: false,
   /** called right after A's holder recorded a report of a counterpart's answer (a kill point) */
   afterAnswerReport: null as null | ((r: { digest: string; status: string }) => void),
+  /** the envelope of every entry A's holder ever wrote into its outbox, by entry: the library drops the envelope of
+   *  a star once the document is delivered (lib 0.53.0), which can be before the matrix looks at the outbox */
+  envelopes: new Map<string, unknown>(),
   /** the holders by device tag (the matrix reads the counterpart's relationships) */
   holders: new Map<string, HolderLike>(),
   reset() {
@@ -64,8 +67,18 @@ export async function mockLib(importOriginal: <T>() => Promise<T>) {
   return {
     ...real,
     createHolder: async (...args: unknown[]) => {
-      const h = await real.createHolder(...args)
       const tag = mlib.tag
+      const ports = args[0] as { store?: { commit(v: unknown, state: unknown): Promise<unknown> } } | undefined
+      if (tag === 'A' && ports?.store) {
+        const store = ports.store
+        const commit = (v: unknown, state: unknown) => {
+          const outbox = (state as { outbox?: Record<string, { envelope?: unknown }> } | null)?.outbox ?? {}
+          for (const [d, o] of Object.entries(outbox)) if (o.envelope !== undefined) mlib.envelopes.set(d, o.envelope)
+          return store.commit(v, state)
+        }
+        args = [{ ...ports, store: { ...store, commit } }, ...args.slice(1)]
+      }
+      const h = await real.createHolder(...args)
       /** the contact view as A's holder shows it while a chain is set */
       const fold = <C extends { id: string; relationships: Rel[] }>(cs: readonly C[]): readonly C[] => {
         const chain = tag === 'A' ? mlib.chain : null

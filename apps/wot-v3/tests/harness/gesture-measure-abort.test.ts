@@ -106,12 +106,12 @@ const drive = (step: string) => {
 const OPENINGS: { name: string; o: Partial<Options>; opening: number; databases: string[] }[] = [
   { name: 'the first opening on the one value, after a build', o: { holder: 'one' }, opening: 2, databases: ['app', 'holder'] },
   { name: 'the second opening on the one value, after a build', o: { holder: 'one' }, opening: 3, databases: ['app', 'holder'] },
-  { name: 'the first opening on rows (the copy), after a build', o: { holder: 'rows' }, opening: 2, databases: ['app', 'holder', 'rows'] },
-  { name: 'the second opening on rows, after a build', o: { holder: 'rows' }, opening: 3, databases: ['app', 'holder', 'rows'] },
+  { name: 'the first opening on rows (the copy), after a build', o: { holder: 'rows' }, opening: 2, databases: ['app', 'holder', 'rowkey', 'rows'] },
+  { name: 'the second opening on rows, after a build', o: { holder: 'rows' }, opening: 3, databases: ['app', 'holder', 'rowkey', 'rows'] },
   { name: 'the first opening on the one value, restored', o: { holder: 'one', stock: 's' }, opening: 1, databases: ['app', 'holder'] },
   { name: 'the second opening on the one value, restored', o: { holder: 'one', stock: 's' }, opening: 2, databases: ['app', 'holder'] },
-  { name: 'the first opening on rows (the copy), restored', o: { holder: 'rows', stock: 's' }, opening: 1, databases: ['app', 'holder', 'rows'] },
-  { name: 'the second opening on rows, restored', o: { holder: 'rows', stock: 's' }, opening: 2, databases: ['app', 'holder', 'rows'] },
+  { name: 'the first opening on rows (the copy), restored', o: { holder: 'rows', stock: 's' }, opening: 1, databases: ['app', 'holder', 'rowkey', 'rows'] },
+  { name: 'the second opening on rows, restored', o: { holder: 'rows', stock: 's' }, opening: 2, databases: ['app', 'holder', 'rowkey', 'rows'] },
 ]
 const CASES = OPENINGS.flatMap((x) => (['published', 'settle'] as const).map((at) => ({ ...x, at })))
 
