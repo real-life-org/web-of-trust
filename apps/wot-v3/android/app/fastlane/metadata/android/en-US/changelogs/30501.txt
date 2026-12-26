@@ -1,0 +1,3 @@
+* The app stays responsive while it works in the background.
+* If a background task keeps failing, the app increases the delay between retries up to one minute.
+* The stored data takes less space.

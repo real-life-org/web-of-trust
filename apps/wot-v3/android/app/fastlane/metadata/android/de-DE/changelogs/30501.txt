@@ -1,0 +1,3 @@
+* Die App bleibt bedienbar, während sie im Hintergrund arbeitet.
+* Wenn eine Hintergrundaufgabe wiederholt fehlschlägt, verlängert die App die Pause zwischen den Versuchen auf bis zu eine Minute.
+* Die gespeicherten Daten brauchen weniger Platz.
