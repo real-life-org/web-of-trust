@@ -414,6 +414,9 @@ and its wire are closed, and its socket never opened (it opens at the instance's
    ended deposit of its own; one turn of the event loop serves every request made before it runs. The
    turn reads each instance's ack state once, pumps only the instances that owe something (a report that
    changed, a submission gone, an ack state the store does not hold), and publishes the carriage once.
+   What happens to one line (its collection ended, its wire changed state, it was bound or built) asks
+   the same turn to publish: many lines that end together lead to one publish. What happens to the lease
+   as a whole (a contact view, the network, an activation, its end) publishes at once.
 
 The injection matrix `tests/crash/transport-mediator-*` (one seed per file, a vitest project of its own
 that runs after the rest of the suite, two files at a time) checks these against the real adapter and the

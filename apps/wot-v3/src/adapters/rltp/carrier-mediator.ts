@@ -236,9 +236,12 @@ export function mediatorTransport(cfg: MediatorCarrierConfig): MediatorCarrier {
       }
       return out
     }
-    /** The carriage and the status as they stand now. Each instance's ack state is read once per publish
-     *  (`ackState()` copies the whole state): `read` holds the states a pump turn read already, in the same
-     *  turn and with nothing between that changes them; the others are read here. */
+    /** The carriage and the status as they stand now, at once: for what happens to the lease as a whole (a
+     *  view, the network, an activation, its end). It walks every contact and every instance, so what
+     *  happens to one line or instance asks for it with `publishSoon` instead. Each instance's ack state is
+     *  read once per publish (`ackState()` copies the whole state): `read` holds the states a pump turn
+     *  read already, in the same turn and with nothing between that changes them; the others are read
+     *  here. */
     const publish = (read?: ReadonlyMap<Instance, AckState>) => {
       const states = new Map<Instance, AckState>()
       const ackOf = (i: Instance): AckState => {
@@ -270,9 +273,9 @@ export function mediatorTransport(cfg: MediatorCarrierConfig): MediatorCarrier {
         status.set({ network: network(), carrier })
       }
     }
-    /** A relationship build ended (made, not carried, failed, or too late): the carriage is published once
-     *  the last running build of the lease ended, not once per build (an opening builds one instance per
-     *  carried relationship). While other builds still run, what this one found is published at the latest
+    /** A relationship build ended (made, not carried, failed, or too late): the carriage is published
+     *  (`publishSoon`) once the last running build of the lease ended, not once per build (an opening builds
+     *  one instance per carried relationship). While other builds still run, what this one found is published at the latest
      *  CARRIER_BUILT_PUBLISH_MS later, by one timer for all builds that end meanwhile: a build that never
      *  ends hides no other's result, and an opening whose builds end quickly publishes once. */
     let builtTimer: (() => void) | null = null
@@ -280,7 +283,7 @@ export function mediatorTransport(cfg: MediatorCarrierConfig): MediatorCarrier {
       if (building.size === 0) {
         builtTimer?.()
         builtTimer = null
-        publish()
+        publishSoon()
         return
       }
       if (builtTimer || !live()) return
@@ -393,7 +396,8 @@ export function mediatorTransport(cfg: MediatorCarrierConfig): MediatorCarrier {
     /** the latest view names counterpart hints for this line */
     const hintsNamed = (relId: string): boolean => (lines.get(relId)?.counterpartDeliveryHints ?? []).length > 0
 
-    /** the instances this generation should run: build what is missing, close what the view no longer names */
+    /** the instances this generation should run: build what is missing, close what the view no longer names.
+     *  The caller publishes */
     const plan = () => {
       if (!live()) return
       const present = lines
@@ -438,7 +442,11 @@ export function mediatorTransport(cfg: MediatorCarrierConfig): MediatorCarrier {
       }
       planCardEnd()
       schedule()
-      publish()
+    }
+    /** planned again by itself (a timer of the lease, the displayed cards): what it changed is shown */
+    const replan = () => {
+      plan()
+      if (live()) publish()
     }
 
     /** one timer (device clock) to the first instant the library resolves the earliest open challenge
@@ -454,7 +462,7 @@ export function mediatorTransport(cfg: MediatorCarrierConfig): MediatorCarrier {
       const end = Math.min(...waiting.map((i) => challengeEnd(i.card as DisplayedCard)))
       cardTimer = clock.setTimer(clock.now() + Math.max(0, end - t), () => {
         cardTimer = null
-        plan()
+        replan()
       })
     }
 
@@ -485,7 +493,7 @@ export function mediatorTransport(cfg: MediatorCarrierConfig): MediatorCarrier {
       i.viewed = lines.has(rel.domain)
       instances.set(rel.domain, i)
       persist(i)
-      publish()
+      publishSoon()
       schedule()
       // a fresh custody view: the new relationship's documents (the bundle's acknowledgement) go now
       opening?.offer()
@@ -550,7 +558,7 @@ export function mediatorTransport(cfg: MediatorCarrierConfig): MediatorCarrier {
         collecting: null,
         collectAgain: false,
         offState: made.wire.onState(() => {
-          publish()
+          publishSoon()
           // back on the socket: what waited goes now; down with an expired token: the instance renews it
           if (made.wire.state() === 'connected') advance(i)
           else renew(i)
@@ -586,7 +594,7 @@ export function mediatorTransport(cfg: MediatorCarrierConfig): MediatorCarrier {
         if (g === gen && live()) {
           rebuild ??= clock.setTimer(clock.now() + CARRIER_TICK_MS, () => {
             rebuild = null
-            plan()
+            replan()
           })
         }
         return
@@ -596,14 +604,12 @@ export function mediatorTransport(cfg: MediatorCarrierConfig): MediatorCarrier {
       if (g !== gen || !live() || !challengeOpen(card, now())) {
         made.adapter.close()
         made.wire.close()
-        publish()
+        publishSoon()
         return
       }
-      const placed = install(ref, made, null, card, card.nonce)
-      publish()
-      if (!placed) return
       // recorded meanwhile (an optical capture): it binds now
-      plan()
+      if (install(ref, made, null, card, card.nonce)) plan()
+      publish()
     }
 
     const build = async (line: CarrierBindingView) => {
@@ -619,8 +625,8 @@ export function mediatorTransport(cfg: MediatorCarrierConfig): MediatorCarrier {
       const owns = () => g === gen && building.get(rel.id) === token
       const late = new Set<string>()
       answeredWhileBuilding.add(late)
-      // shown `starting` by the publish of the plan that started it (`build` runs only from `plan`, which
-      // publishes after its builds set their markers)
+      // shown `starting` by the publish after the plan that started it (`build` runs only from `plan`, whose
+      // caller publishes after the builds set their markers)
       let made: { adapter: MediatorCarrierAdapter; wire: VtiWire } | null = null
       /** the stored ack state as JSON, while no write of the relationship was asked for after the read */
       let read: { json: string; puts: number } | null = null
@@ -676,7 +682,7 @@ export function mediatorTransport(cfg: MediatorCarrierConfig): MediatorCarrier {
         if (g === gen && live()) {
           rebuild ??= clock.setTimer(clock.now() + CARRIER_TICK_MS, () => {
             rebuild = null
-            plan()
+            replan()
           })
         }
         return
@@ -685,11 +691,14 @@ export function mediatorTransport(cfg: MediatorCarrierConfig): MediatorCarrier {
         if (mine) building.delete(rel.id)
         if (!made) {
           answeredWhileBuilding.delete(late)
-          publishBuilt()
+          // the view this build read had no hints, and a later one (delivered while it ran, when plan()
+          // skipped the relationship as being built) names them: planned again on the latest view now, and
+          // shown as that plan leaves it
+          if (mine && g === gen && live() && uncarried.get(rel.id) === 'no-hint' && hintsNamed(rel.id)) {
+            plan()
+            publishSoon()
+          } else publishBuilt()
         }
-        // the view this build read had no hints, and a later one (delivered while it ran, when plan()
-        // skipped the relationship as being built) names them: planned again on the latest view now
-        if (!made && mine && g === gen && live() && uncarried.get(rel.id) === 'no-hint' && hintsNamed(rel.id)) plan()
       }
       // the answers committed while it was built (lease.answered reached no instance of it yet)
       answeredWhileBuilding.delete(late)
@@ -816,32 +825,54 @@ export function mediatorTransport(cfg: MediatorCarrierConfig): MediatorCarrier {
       persist(i, state)
     }
     /** instances whose pump was asked for, in the order first asked; one turn of the event loop serves
-     *  every request made before it runs */
+     *  every request made before it runs, also those to publish */
     const due = new Set<Instance>()
-    let pumpTurn = false
-    /** A pump of the instance, a turn of the event loop later (never time: the adapter applies an
-     *  outcome after its wire call). The turn reads each instance's ack state once, pumps the instances
-     *  that owe something, and publishes once, from the states it read; it publishes when it served a
-     *  live instance, as a pump of each did. */
+    let publishDue = false
+    let turnAsked = false
+    /** The one turn of the lease that passes on what happened to its instances, a turn of the event loop
+     *  later (never time: the adapter applies an outcome after its wire call; counted in `busy()`). It
+     *  reads the ack state of each instance to pump once, pumps those that owe something, and publishes
+     *  once, from the states it read: when it was asked to, or when it served a live instance, as a pump
+     *  of each did. The requests are taken before anything is read: one that comes later asks for the next
+     *  turn, so no change stays unpublished. A lease not live any more publishes nothing here (its end
+     *  published: `closeAll`). */
+    const askTurn = () => {
+      if (turnAsked) return
+      turnAsked = true
+      soon(() => {
+        turnAsked = false
+        const list = [...due]
+        due.clear()
+        const asked = publishDue
+        publishDue = false
+        if (!live() || !h) return
+        const read = new Map<Instance, AckState>()
+        try {
+          for (const x of list) {
+            if (x.closed) continue
+            const state = x.adapter.ackState()
+            read.set(x, state)
+            if (owes(x, state)) pump(x, state)
+          }
+        } finally {
+          // also when a pump failed: the other lines asked for this publish too
+          if (asked || read.size > 0) publish(read)
+        }
+      })
+    }
     const pumpSoon = (i: Instance | undefined) => {
       if (!i) return
       due.add(i)
-      if (pumpTurn) return
-      pumpTurn = true
-      soon(() => {
-        pumpTurn = false
-        const list = [...due]
-        due.clear()
-        if (!live() || !h) return
-        const read = new Map<Instance, AckState>()
-        for (const x of list) {
-          if (x.closed) continue
-          const state = x.adapter.ackState()
-          read.set(x, state)
-          if (owes(x, state)) pump(x, state)
-        }
-        if (read.size > 0) publish(read)
-      })
+      askTurn()
+    }
+    /** Something happened to one line or instance (its collection ended, its wire changed state, it was
+     *  bound or built): published by the next turn, once for all that happened before it. Many lines end
+     *  their collections together (every tick, every network return), and a publish of each would read
+     *  every instance per line. */
+    const publishSoon = () => {
+      if (!live()) return
+      publishDue = true
+      askTurn()
     }
 
     /** the line an instance's frames arrive on, as the holder is told: null while a displayed card's
@@ -937,7 +968,7 @@ export function mediatorTransport(cfg: MediatorCarrierConfig): MediatorCarrier {
         .catch(() => undefined)
         .finally(() => {
           i.collecting = null
-          publish()
+          publishSoon()
         })
       return i.collecting
     }
@@ -1017,6 +1048,8 @@ export function mediatorTransport(cfg: MediatorCarrierConfig): MediatorCarrier {
           advance(i)
         }
         plan()
+        // with the pumps of the instances just advanced
+        publishSoon()
       })
     }
 
@@ -1038,7 +1071,7 @@ export function mediatorTransport(cfg: MediatorCarrierConfig): MediatorCarrier {
           gen++
           inUse = self
         }
-        plan()
+        replan()
       },
       deactivate() {
         wanted = false
@@ -1171,7 +1204,7 @@ export function mediatorTransport(cfg: MediatorCarrierConfig): MediatorCarrier {
       },
       display(next) {
         displayed = next
-        plan()
+        replan()
       },
       answered(digests) {
         const at = now()
@@ -1199,6 +1232,7 @@ export function mediatorTransport(cfg: MediatorCarrierConfig): MediatorCarrier {
           advance(i)
         }
         plan()
+        publishSoon()
       },
     }
     return self
