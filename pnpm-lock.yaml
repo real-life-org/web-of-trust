@@ -529,7 +529,7 @@ importers:
         version: 4.1.11(@types/node@22.20.0)(happy-dom@21.0.4)(vite@7.3.8(@types/node@22.20.0)(jiti@2.6.1)(lightningcss@1.31.1)(terser@5.46.0)(tsx@4.21.0))
       ws:
         specifier: ^8.18.0
-        version: 8.23.0
+        version: 8.23.4
       yjs:
         specifier: ^13.6.30
         version: 13.6.30
@@ -547,7 +547,7 @@ importers:
         version: 11.10.0
       ws:
         specifier: ^8.18.0
-        version: 8.23.0
+        version: 8.23.4
     devDependencies:
       '@types/better-sqlite3':
         specifier: ^7.6.12
@@ -634,7 +634,7 @@ importers:
         version: 11.10.0
       ws:
         specifier: ^8.18.0
-        version: 8.23.0
+        version: 8.23.4
     devDependencies:
       '@types/better-sqlite3':
         specifier: ^7.6.12
@@ -4252,8 +4252,8 @@ packages:
       utf-8-validate:
         optional: true
 
-  ws@8.23.0:
-    resolution: {integrity: sha512-wCkmX8QMOrKjgO8HW2WyDbTSGeqkocxgDzS9iR79rEAexty6/2qzilx3Ag8Tqf9ykop3irLKle0MtVn5qjVnoQ==}
+  ws@8.23.4:
+    resolution: {integrity: sha512-fCvBW950sCPQdxt9hnxMvBNfEuoVX+yoX47AfFV1lrNkH2UVa51ek9M44MbNYqJ8yL6akB3JNdzSYGjeDv3DMw==}
     engines: {node: '>=10.0.0'}
     peerDependencies:
       bufferutil: ^4.0.1
@@ -7726,7 +7726,7 @@ snapshots:
 
   ws@8.22.0: {}
 
-  ws@8.23.0: {}
+  ws@8.23.4: {}
 
   xcode@3.0.1:
     dependencies:
